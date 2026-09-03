@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "wrangler dev",
     "build": "wrangler deploy --dry-run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply longdao-dev --local",
+    "db:seed:local": "wrangler d1 execute longdao-dev --local --file ../../scripts/seed-auth.sql --yes"
   },
   "dependencies": {
     "hono": "^4.13.5"

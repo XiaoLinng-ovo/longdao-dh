@@ -81,3 +81,31 @@ npm run build:api
 5. Phase 1-05：基础业务工作流、异常处理、日志与测试
 
 当前阶段暂不实现 RAG、MCP、Agent、A2A、BI、复杂 AI 能力或大模型业务能力。
+
+### 本地 D1 基础设施
+
+本阶段为 `apps/api` 配置了本地 D1 binding：
+
+- binding：`DB`
+- 本地数据库名：`longdao-dev`
+- migration 目录：`apps/api/migrations/`
+- 开发 seed：`scripts/seed-auth.sql`
+
+Wrangler 配置中的全零 UUID 是仅供本地开发使用的占位值，本轮没有创建或访问远程 D1 数据库。
+
+从项目根目录执行：
+
+```powershell
+npm run db:migrate:local --workspace @longdao/api
+npm run db:seed:local --workspace @longdao/api
+```
+
+也可以直接运行：
+
+```powershell
+cd apps/api
+npx wrangler d1 migrations apply longdao-dev --local
+npx wrangler d1 execute longdao-dev --local --file ../../scripts/seed-auth.sql --yes
+```
+
+`/api/health` 会执行最小数据库连通性检查：本地 D1 可用时返回 `database: "connected"`；没有绑定或检查失败时返回 `database: "unavailable"`，不会泄露数据库内部错误。

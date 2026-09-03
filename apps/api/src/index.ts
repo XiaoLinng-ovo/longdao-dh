@@ -1,11 +1,15 @@
 import { Hono } from 'hono';
+import type { D1Database } from '@cloudflare/workers-types';
+import { checkDatabase } from './db';
 
 type AppVariables = {
   requestId: string;
 };
 
 type AppEnv = {
-  Bindings: Record<string, never>;
+  Bindings: {
+    DB?: D1Database;
+  };
   Variables: AppVariables;
 };
 
@@ -18,11 +22,14 @@ app.use('*', async (context, next) => {
   await next();
 });
 
-app.get('/api/health', (context) => {
+app.get('/api/health', async (context) => {
+  const database = await checkDatabase(context.env.DB);
+
   return context.json({
     code: 'OK',
     data: {
-      status: 'healthy',
+      status: database === 'connected' ? 'healthy' : 'degraded',
+      database,
     },
     requestId: context.get('requestId'),
   });
