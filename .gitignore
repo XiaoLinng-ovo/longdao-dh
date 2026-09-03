@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build and test output
+dist/
+build/
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+*.tsbuildinfo
+
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+
+# Cloudflare local state and generated deployment snapshots
+.wrangler/
+.cloudflare/
+.cloudflare-pages-*/
+
+# Temporary analysis artifacts
+code-sections*.txt
+code-slices*.txt
+snippet.txt
+tmp-*.txt
+taobao-dom.html
+taobao-groups.txt
+taobao-summary.txt
+taobao-categories-extracted*.json
+
+# Logs
+*.log
+logs/
+
+# IDE and OS files
+.codex/
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+Desktop.ini
