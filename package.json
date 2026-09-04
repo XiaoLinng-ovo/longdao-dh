@@ -21,6 +21,9 @@
     "build:api": "npm run build --workspace @longdao/api",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "typecheck:web": "npm run typecheck --workspace @longdao/web",
-    "typecheck:api": "npm run typecheck --workspace @longdao/api"
+    "typecheck:api": "npm run typecheck --workspace @longdao/api",
+    "db:create-local-user": "node scripts/create-local-auth-user.mjs",
+    "test:auth": "node --test tests/auth-api.test.mjs",
+    "test": "npm run test:auth"
   }
 }
