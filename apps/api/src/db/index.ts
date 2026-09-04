@@ -1,5 +1,10 @@
 import type { D1Database } from '@cloudflare/workers-types';
 
+/**
+ * Historical local D1 binding used by the current authentication Demo/API
+ * regression path. Formal business persistence is being prepared separately
+ * behind the MySQL adapter boundary in this phase.
+ */
 export type DatabaseBindings = {
   DB?: D1Database;
 };
@@ -22,3 +27,20 @@ export async function checkDatabase(database: D1Database | undefined): Promise<D
     return 'unavailable';
   }
 }
+
+export {
+  createMySqlAdapter,
+  DatabaseTransportNotConfiguredError,
+} from './adapter';
+export type {
+  DatabaseAdapter,
+  DatabaseHealth as MySqlDatabaseHealth,
+  MySqlTransport,
+  QueryResult,
+  SqlRequest,
+  SqlValue,
+} from './adapter';
+export { readMySqlConfig } from './config';
+export type { MySqlConfig, MySqlConfigResult, MySqlEnvironment } from './config';
+export { createMySqlRuntime } from './runtime';
+export type { MySqlRuntime } from './runtime';
