@@ -1,4 +1,7 @@
 import { createRequire } from 'node:module';
+import { loadLocalEnv } from './load-local-env.mjs';
+
+await loadLocalEnv();
 
 const require = createRequire(import.meta.url);
 const root = process.cwd();
@@ -34,22 +37,24 @@ try {
   process.exit(2);
 }
 
-const connection = await mysql.createConnection({
-  host,
-  port,
-  user,
-  password,
-  database,
-  multipleStatements: false,
-  connectTimeout: 10_000,
-});
+let connection;
 try {
+  connection = await mysql.createConnection({
+    host,
+    port,
+    user,
+    password,
+    database,
+    multipleStatements: false,
+    connectTimeout: 10_000,
+  });
   const [rows] = await connection.query('SELECT 1 AS ok, DATABASE() AS database_name, VERSION() AS version');
   const row = rows[0];
   if (!row || Number(row.ok) !== 1 || row.database_name !== database) {
     throw new Error('Connected database identity did not match DB_NAME.');
   }
-  console.log('MySQL integration check: CONNECTED');
+  console.log('MySQL integration check: SUCCESS');
+  console.log('SELECT 1: PASSED');
   console.log(`Database: ${row.database_name}`);
   console.log(`Server version: ${String(row.version).split(' ')[0]}`);
 
@@ -60,9 +65,9 @@ try {
   await connection.rollback();
   console.log('Transaction rollback check: PASSED (temporary test object; no persistent data changed)');
 } catch (error) {
-  try { await connection.rollback(); } catch {}
+  try { await connection?.rollback(); } catch {}
   console.error(`MySQL integration check: FAILED (${error instanceof Error ? error.message : 'unknown error'})`);
   process.exitCode = 1;
 } finally {
-  await connection.end();
+  try { await connection?.end(); } catch {}
 }

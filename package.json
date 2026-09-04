@@ -27,5 +27,8 @@
     "test": "npm run test:auth",
     "db:check:mysql": "node scripts/check-mysql-connection.mjs",
     "db:migrate:mysql": "node scripts/migrate-mysql.mjs"
+  },
+  "devDependencies": {
+    "mysql2": "^3.24.3"
   }
 }

@@ -1,6 +1,9 @@
 import { createRequire } from 'node:module';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { loadLocalEnv } from './load-local-env.mjs';
+
+await loadLocalEnv();
 
 const require = createRequire(import.meta.url);
 const root = process.cwd();
@@ -39,16 +42,17 @@ const files = (await readdir(migrationDirectory))
   .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 if (!files.length) throw new Error('No MySQL migration files were found.');
 
-const connection = await mysql.createConnection({
-  host,
-  port,
-  user,
-  password,
-  database,
-  multipleStatements: true,
-  connectTimeout: 10_000,
-});
+let connection;
 try {
+  connection = await mysql.createConnection({
+    host,
+    port,
+    user,
+    password,
+    database,
+    multipleStatements: true,
+    connectTimeout: 10_000,
+  });
   await connection.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -82,5 +86,5 @@ try {
   console.error(`MySQL migration failed: ${error instanceof Error ? error.message : 'unknown error'}`);
   process.exitCode = 1;
 } finally {
-  await connection.end();
+  try { await connection?.end(); } catch {}
 }
