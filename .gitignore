@@ -24,6 +24,7 @@ playwright-report/
 .cloudflare-pages-*/
 
 # Temporary analysis artifacts
+.worktrees/
 code-sections*.txt
 code-slices*.txt
 snippet.txt
