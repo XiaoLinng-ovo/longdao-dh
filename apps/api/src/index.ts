@@ -7,6 +7,7 @@ import { logAuthEvent } from './auth/log';
 import { verifyPassword } from './auth/password';
 import { createSession, resolveSession, revokeSession } from './auth/session';
 import { findUserForLogin } from './auth/service';
+import { buildAuthContext } from './auth/context';
 import { getDefaultWorkspace, listAccessibleWorkspaces, switchWorkspace, WorkspaceAccessError } from './workspace/service';
 import type { LoginRequest } from './auth/types';
 import type { WorkspaceType } from '@longdao/domain';
@@ -182,6 +183,17 @@ async function requireWorkspaceSession(context: Context<AppEnv>) {
   }
   return { database: context.env.DB, session: resolved.session };
 }
+
+app.get('/api/auth/context', async (context) => {
+  const auth = await requireWorkspaceSession(context);
+  if ('response' in auth) return auth.response;
+  const authContext = await buildAuthContext(auth.database, auth.session);
+  return context.json({
+    code: 'OK',
+    data: authContext,
+    requestId: context.get('requestId'),
+  });
+});
 
 app.get('/api/auth/workspaces', async (context) => {
   const auth = await requireWorkspaceSession(context);
