@@ -82,3 +82,16 @@ export interface WorkspaceContext {
   membershipId: EntityId | null;
   projectId: EntityId | null;
 }
+
+export interface Workspace {
+  type: WorkspaceType;
+  id: EntityId;
+  name: string;
+  code: string;
+  group: { id: EntityId; name: string; code: string } | null;
+  company: { id: EntityId; name: string; code: string } | null;
+  project: { id: EntityId; name: string; code: string } | null;
+  membershipId: EntityId | null;
+}
+
+export type ActiveWorkspace = Workspace | null;

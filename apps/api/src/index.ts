@@ -7,7 +7,9 @@ import { logAuthEvent } from './auth/log';
 import { verifyPassword } from './auth/password';
 import { createSession, resolveSession, revokeSession } from './auth/session';
 import { findUserForLogin } from './auth/service';
+import { getDefaultWorkspace, listAccessibleWorkspaces, switchWorkspace, WorkspaceAccessError } from './workspace/service';
 import type { LoginRequest } from './auth/types';
+import type { WorkspaceType } from '@longdao/domain';
 
 type AppVariables = {
   requestId: string;
@@ -29,7 +31,7 @@ app.use('*', async (context, next) => {
   await next();
 });
 
-function responseError(context: Context<AppEnv>, code: string, status: 400 | 401 | 503) {
+function responseError(context: Context<AppEnv>, code: string, status: 400 | 401 | 403 | 404 | 503) {
   return context.json({ code, data: null, requestId: context.get('requestId') }, status);
 }
 
@@ -150,11 +152,88 @@ app.get('/api/auth/me', async (context) => {
     return responseError(context, 'AUTH_REQUIRED', 401);
   }
 
+  const activeWorkspace = await getDefaultWorkspace(
+    context.env.DB,
+    resolved.session.user.id,
+    resolved.session.id,
+  );
+
   return context.json({
     code: 'OK',
-    data: { user: resolved.session.user, expiresAt: resolved.session.expiresAt },
+    data: { user: resolved.session.user, activeWorkspace, expiresAt: resolved.session.expiresAt },
     requestId: context.get('requestId'),
   });
+});
+
+function isWorkspaceType(value: unknown): value is WorkspaceType {
+  return value === 'platform' || value === 'group' || value === 'company' || value === 'project';
+}
+
+async function requireWorkspaceSession(context: Context<AppEnv>) {
+  if (!context.env.DB) {
+    return { response: responseError(context, 'DATABASE_UNAVAILABLE', 503) };
+  }
+  const token = readSessionCookie(context);
+  if (!token) return { response: responseError(context, 'AUTH_REQUIRED', 401) };
+  const resolved = await resolveSession(context.env.DB, token);
+  if (resolved.status !== 'valid') {
+    clearSessionCookie(context);
+    return { response: responseError(context, 'AUTH_REQUIRED', 401) };
+  }
+  return { database: context.env.DB, session: resolved.session };
+}
+
+app.get('/api/auth/workspaces', async (context) => {
+  const auth = await requireWorkspaceSession(context);
+  if ('response' in auth) return auth.response;
+  const workspaces = await listAccessibleWorkspaces(auth.database, auth.session.user.id);
+  return context.json({
+    code: 'OK',
+    data: { workspaces },
+    requestId: context.get('requestId'),
+  });
+});
+
+app.get('/api/auth/workspace', async (context) => {
+  const auth = await requireWorkspaceSession(context);
+  if ('response' in auth) return auth.response;
+  const workspace = await getDefaultWorkspace(auth.database, auth.session.user.id, auth.session.id);
+  return context.json({
+    code: 'OK',
+    data: { workspace },
+    requestId: context.get('requestId'),
+  });
+});
+
+app.post('/api/auth/workspace/switch', async (context) => {
+  const auth = await requireWorkspaceSession(context);
+  if ('response' in auth) return auth.response;
+  let body: { workspaceType?: unknown; workspaceId?: unknown };
+  try {
+    body = await context.req.json();
+  } catch {
+    return responseError(context, 'WORKSPACE_INVALID_REQUEST', 400);
+  }
+  const workspaceType = body.workspaceType;
+  const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
+  if (!isWorkspaceType(workspaceType) || !workspaceId || workspaceId.length > 255) {
+    return responseError(context, 'WORKSPACE_INVALID_REQUEST', 400);
+  }
+  try {
+    const workspace = await switchWorkspace(
+      auth.database, auth.session.user.id, auth.session.id, workspaceType, workspaceId,
+    );
+    return context.json({
+      code: 'OK',
+      data: { workspace },
+      requestId: context.get('requestId'),
+    });
+  } catch (error) {
+    if (error instanceof WorkspaceAccessError && error.code === 'platform_workspace_forbidden') {
+      return responseError(context, 'WORKSPACE_FORBIDDEN', 403);
+    }
+    return responseError(context, 'WORKSPACE_NOT_FOUND', 404);
+  }
 });
 
 app.notFound((context) => {
