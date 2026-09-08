@@ -24,6 +24,8 @@
     "typecheck:api": "npm run typecheck --workspace @longdao/api",
     "db:create-local-user": "node scripts/create-local-auth-user.mjs",
     "test:auth": "node --test tests/auth-api.test.mjs",
+    "test:web": "npm run test --workspace @longdao/web",
+    "test:e2e": "npm run test:e2e --workspace @longdao/web",
     "test": "npm run test:auth",
     "db:check:mysql": "node scripts/check-mysql-connection.mjs",
     "db:migrate:mysql": "node scripts/migrate-mysql.mjs"
