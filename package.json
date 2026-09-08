@@ -24,9 +24,11 @@
     "typecheck:api": "npm run typecheck --workspace @longdao/api",
     "db:create-local-user": "node scripts/create-local-auth-user.mjs",
     "test:auth": "node --test tests/auth-api.test.mjs",
-    "test": "npm run test:auth",
+    "test": "npm run test:auth && npm run test:organization-model",
     "db:check:mysql": "node scripts/check-mysql-connection.mjs",
-    "db:migrate:mysql": "node scripts/migrate-mysql.mjs"
+    "db:migrate:mysql": "node scripts/migrate-mysql.mjs",
+    "test:organization-model": "node --test tests/organization-model.test.mjs",
+    "db:verify:organization:mysql": "node scripts/verify-organization-model-mysql.mjs"
   },
   "devDependencies": {
     "mysql2": "^3.24.3"
