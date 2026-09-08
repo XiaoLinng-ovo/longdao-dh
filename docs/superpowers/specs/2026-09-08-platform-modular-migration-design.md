@@ -19,13 +19,13 @@
 
 - React 19 + TypeScript + Vite。
 - React Router 负责页面路由和 URL 状态。
-- ECharts 负责趋势图、漏斗、渠道贡献和营销分析图表；图表数据由页面模型提供，不直接读取 DOM。
+- ECharts 负责趋势图、漏斗、渠道贡献和营销分析图表；图表数据由页面模型提供，不直接读取 DOM。迁移期间建立 Chart.js → ECharts 对照表，保留图表标题、图例、Tooltip、时间范围和点击跳转行为；ECharts 作为新增前端依赖统一锁定版本。
 - 先使用自定义设计令牌和基础组件，保留 Demo 的深色侧栏、白色顶栏、`#FE2C55` 主色、`#25F4EE` 辅色、浅灰页面背景和白色内容卡片。
 - Mock API 通过服务接口提供，页面不能直接依赖硬编码业务数组；真实 API 替换时保持页面调用接口不变。
 
 ### 后端目标架构
 
-- Node.js 20 LTS 或更高 LTS + TypeScript。
+- Node.js 22.12+ LTS + TypeScript，与当前根项目 engines 约束一致。
 - NestJS + Fastify 作为自有服务器 API 的模块化单体基础。
 - MySQL 8 作为业务数据库；保留 Repository/Adapter 边界，避免业务服务直接依赖 ORM 查询细节。
 - Redis 提供缓存、幂等键、限流和队列状态。
@@ -42,11 +42,13 @@ apps/web/src/
 ├─ layouts/             # AppShell、顶栏、侧栏、流程导航
 ├─ pages/               # 页面级组合，不承载跨页面业务状态
 │  ├─ dashboard/        # 运营看板
+│  ├─ operations/       # 运营流程总览
 │  ├─ product-selection/ # 数据选品
 │  ├─ video-materials/  # 短视频素材筛选
 │  ├─ content-fission/  # 裂变短视频
 │  ├─ adflow/           # 智能投流
 │  ├─ analytics/        # 营销分析
+│  ├─ finance/          # 财务/经营数据
 │  └─ settings/         # 品牌、成员、角色、平台账号
 ├─ components/          # 可复用展示组件和交互控件
 ├─ features/            # 按业务域组织的状态、hooks、模型和动作
@@ -74,6 +76,7 @@ apps/web/src/
 - 流程条显示当前步骤、已完成步骤和可跳转步骤。
 - 角色切换只影响导航可见性和权限提示，不删除已有数据。
 - 页面刷新后恢复工作流、筛选器、选择项和当前项目状态。
+- 路由固定为 `/dashboard`、`/product-selection`、`/video-materials`、`/content-fission`、`/adflow`、`/analytics`、`/operations`、`/finance`、`/settings`；未知路由进入可返回的 404 页面。
 
 ### 运营看板
 
@@ -123,6 +126,56 @@ apps/web/src/
 - 角色至少包括品牌/商家运营、达人/主播、代运营/营销机构、平台管理员。
 - 第一阶段重点实现品牌/商家运营权限，其余角色提供可扩展权限定义和基础导航隔离。
 
+### 运营和财务页面
+
+- `operations` 保留 Demo 的运营进度、流程完成度、跨步骤跳转和总览图表。
+- `finance` 保留管理员可见的经营/财务指标入口、时间范围切换和汇总表格；品牌运营角色默认无权访问。
+
+## Demo 功能迁移矩阵
+
+下表是 React 迁移的最低功能清单。每一行都必须有对应页面、feature action 和测试用例；“保留”表示用户可观察行为保持一致，不要求内部实现继续使用 DOM 或全局函数。
+
+| Demo 能力 | React 归属 | 必须保留的行为 |
+| --- | --- | --- |
+| 类目树、多级类目、类目路径、清除叶子类目 | `products` | 逐级选择、路径显示、清除后恢复默认筛选 |
+| 榜单类型、统计周期、TOP20、关键词搜索 | `product-selection` | 筛选、加载态、空态、商品指标格式化 |
+| 商品单选/多选、全选当前榜单、数量反馈 | `products` | 选中样式、数量限制、确认前校验 |
+| 商品加入项目、重新选品、流程状态保存 | `projects` | 选择后进入视频页，刷新可恢复 |
+| 视频匹配、平台/排序/关键词筛选 | `videos` | 批量查询、筛选、排序、空态 |
+| 视频收藏、选择、播放预览、达人信息 | `video-materials` | 预览弹窗、关闭、来源降级、选择状态 |
+| AI 单帧分析、帧切换、分析字段编辑 | `content` | 编辑、取消、保存、按商品和帧隔离 |
+| 分镜脚本生成、素材上传模拟 | `content` | 加载状态、完成状态、失败提示、再次生成 |
+| 商品专属视频生成、版本号和生成状态 | `content` | 生成前置条件、版本递增、刷新恢复 |
+| 裂变数量步进、高级配置、替换商品 | `content` | 最小/最大值、展开收起、输入校验 |
+| 裂变生成、结果预览、审核通过 | `content-fission` | 任务进度、结果列表、审核前置条件 |
+| 批量导出、推送智能投流 | `content` / `services` | 导出反馈、推送后进入投流页并保留上下文 |
+| 投流计划创建、编辑、预算、日期、目标 ROI | `campaigns` | 表单校验、预算重算、草稿保存、编辑回填 |
+| 账户/商品/视频一致性校验 | `campaigns` | 商品和视频不匹配时阻止保存/投放 |
+| 一键投放、暂停、恢复、状态表格 | `campaigns` | 状态转换、按钮可用性、操作反馈 |
+| 止损规则、受众画像、预算分配 | `campaigns` | 配置展示、规则开关、汇总同步 |
+| 分析商品切换、GMV/ROI/退款/成本 | `analytics` | 选择变化后所有指标和图表同步 |
+| 内容漏斗、投放漏斗、ROI 趋势、渠道贡献 | `analytics` | 图表、图例、Tooltip、时间范围和空态 |
+| 分析建议应用、复盘摘要、报告导出 | `analytics` | 应用后状态变化、导出反馈 |
+| 运营看板、流程进度、管理员财务入口 | `operations` / `finance` | 角色可见性、跳转、汇总数据 |
+| 角色切换、权限提示、Toast、状态恢复 | `auth` / `stores` | 四类角色可切换，受限操作有明确提示 |
+
+Demo 的函数、事件和持久化逻辑必须在迁移提交中映射到本表，不允许只完成静态视觉页面。
+
+## 角色权限矩阵
+
+| 能力 | 品牌/商家运营 | 达人/主播 | 代运营/营销机构 | 平台管理员 |
+| --- | --- | --- | --- | --- |
+| 运营看板 | 查看 | 查看关联项目 | 查看授权项目 | 查看全局 |
+| 数据选品 | 查看、创建项目 | 查看推荐 | 查看授权项目 | 管理数据源 |
+| 素材筛选 | 查看、选择 | 管理自己的素材 | 查看授权素材 | 管理违规素材 |
+| 裂变内容 | 创建、编辑、审核 | 提交素材 | 创建、编辑、提交审核 | 审核和配置规则 |
+| 投流计划 | 创建、编辑、启动、暂停 | 无权投放 | 按授权范围操作 | 查看和干预 |
+| 营销分析 | 查看所属品牌 | 查看自身内容数据 | 查看授权项目 | 查看全局 |
+| 财务页面 | 按授权查看 | 无权访问 | 按授权查看 | 全部访问 |
+| 成员/平台账号 | 管理本品牌 | 管理个人账号 | 管理机构成员 | 全局管理 |
+
+页面权限和动作权限必须同时校验；前端隐藏导航不是安全边界，最终由后端返回 401/403。
+
 ## 无损迁移策略
 
 1. 冻结 `demo/index.html`，建立功能清单和验收矩阵。
@@ -132,9 +185,37 @@ apps/web/src/
 5. 每个模块完成后执行页面级交互回归，并与 Demo 对照。
 6. 所有迁移功能通过后，正式 Web 才成为主入口；Demo 永久作为回归参考。
 
+## 分阶段实施边界
+
+### Phase A：React 无损迁移与 Mock API
+
+- 只修改 `apps/web` 和共享前端类型。
+- 完成 AppShell、路由、状态持久化、五步主链路、运营/财务页面和功能迁移矩阵。
+- Mock API 以 Promise 接口模拟加载、失败、空数据和任务进度。
+- 不引入 MySQL、Redis、BullMQ 或真实平台 SDK。
+
+### Phase B：自有服务器 API
+
+- 新建独立的 `apps/server`（NestJS + Fastify）和 `apps/worker`。
+- 复用 `packages/contracts` 的领域类型，API 先实现 auth、workspace、projects、products、videos、campaigns、analytics。
+- 使用 MySQL 8 和 Repository/Adapter；Web 通过环境变量切换 Mock API 或服务器 API。
+
+### Phase C：异步任务和媒体
+
+- 引入 Redis、BullMQ 和 MinIO/S3。
+- 将视频分析、脚本生成、批量同步、报表导出从 API 请求中移到 Worker。
+- 增加任务状态查询、失败重试、取消和审计记录。
+
+### Phase D：外部平台适配
+
+- 为商品、视频、广告和账号分别定义 Provider 接口。
+- 按平台逐个实现适配器和限流、重试、凭证加密，不修改页面领域接口。
+
+当前实现计划只覆盖 Phase A；Phase B-D 只锁定边界，不与前端迁移并行展开。
+
 ## 业务数据和接口边界
 
-核心对象：`Workspace`、`Project`、`Product`、`VideoMaterial`、`Creator`、`ContentTask`、`FissionAsset`、`Campaign`、`CampaignMetric`、`AnalyticsReport`、`Notification`、`AuditLog`。
+核心对象：`Workspace`、`WorkspaceMember`、`RolePolicy`、`Project`、`Product`、`CategoryTree`、`LeaderboardSnapshot`、`VideoMaterial`、`Creator`、`PlatformAccount`、`MediaAsset`、`ContentTask`、`Storyboard`、`ContentVersion`、`FissionAsset`、`Campaign`、`CampaignBudgetAllocation`、`CampaignRule`、`CampaignMetric`、`AnalyticsReport`、`AnalyticsSuggestion`、`Notification`、`ExportTask`、`AuditLog`。
 
 前端服务接口按领域划分：
 
@@ -152,6 +233,39 @@ integrations  外部平台适配器
 
 所有业务请求带 `workspace_id` 或等价租户上下文；重要写操作带幂等键和审计记录。外部平台通过 Provider/Adapter 统一接口接入，业务服务不直接依赖平台 SDK。
 
+### 状态持久化契约
+
+Mock 和正式 API 都使用同一份工作流状态模型。浏览器本地状态使用版本化键：
+
+```text
+longdao.workflow.v1
+```
+
+持久化内容包括当前步骤、工作空间、筛选器、选中商品/视频、裂变版本、投流计划摘要和分析商品；视频临时 URL、Blob、任务进度和服务端指标不写入本地存储。恢复流程必须先做 schema version 检查、字段白名单校验和损坏数据清理；未来版本通过迁移函数升级，不直接解析旧对象。
+
+### 图表迁移契约
+
+每个图表先定义平台无关数据模型，例如 `TrendSeries`、`FunnelStage`、`ChannelContribution`。Chart.js 和 ECharts 只作为渲染适配器。迁移验收比较数据点、单位、时间范围、图例、Tooltip 和点击跳转，不要求 SVG/Canvas 实现相同。
+
+## GitHub 参考项目记录
+
+外部项目只借鉴产品结构、交互模式和可验证的技术实现，不直接复制未确认许可证允许的代码。每个参考项目进入实现前必须记录到 `docs/references/github-capability-matrix.md`，至少包含：仓库 URL、许可证、活跃状态、借鉴能力、对应本平台模块、计划改造点和未采用原因。没有完成记录的项目不得成为生产依赖或复制来源。
+
+当前规格不预设未经核验的仓库名称；参考项目清单确认后再写入该矩阵。
+
+## 测试与验收矩阵
+
+- 单元测试：Vitest，覆盖状态 reducer、筛选、指标格式化、预算分配、权限判断、状态迁移和 Mock API 错误分支。
+- 浏览器测试：Playwright，覆盖导航、弹窗、媒体预览、导出反馈、刷新恢复和角色切换。
+- 主链路：选品 → 素材 → 裂变 → 投流 → 分析，至少覆盖成功、缺少前置选择和任务失败三条路径。
+- 选品：类目逐级选择、清除、搜索、全选、确认前校验、刷新恢复。
+- 素材：筛选、选择、预览打开/关闭、达人信息、无结果状态。
+- 裂变：分析编辑保存/取消、脚本生成、版本递增、数量边界、审核前置条件、导出和推送。
+- 投流：商品/视频一致性、预算最低值、日期校验、保存草稿、启动、暂停、恢复和 ROI 异常。
+- 分析：产品切换、时间范围、图表数据更新、建议应用和报告导出。
+- 权限：四类角色访问页面和执行动作的允许/拒绝矩阵；前端路由和 API 403 均测试。
+- 回归：每次迁移任务更新 Demo 功能矩阵，附对应 Playwright 或 Vitest 测试证据；`demo/index.html` 单独保留手工回归入口。
+
 ## 验收标准
 
 - `demo/index.html` 文件和行为保持不变。
@@ -159,6 +273,7 @@ integrations  外部平台适配器
 - Demo 中列出的按钮、筛选器、弹窗、图表、角色切换、状态恢复、Toast 和导出入口均有对应 React 行为。
 - React 页面不直接读写 DOM 作为业务状态，不直接访问 Mock 数组。
 - 前端类型检查、构建和页面级测试通过。
+- `npm run typecheck`、`npm run build:web`、Vitest 和 Playwright 在 Phase A 通过；认证集成测试必须显式提供本地测试凭证后执行。
 - API/Worker/数据库模块可在不改变页面调用接口的情况下从 Mock 实现替换为自有服务器实现。
 - 每次迁移提交都包含功能清单更新或对应测试证据。
 
