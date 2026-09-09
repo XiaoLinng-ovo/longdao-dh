@@ -11,6 +11,31 @@ export type GroupMembershipStatus = 'active' | 'suspended' | 'revoked';
 export type RoleStatus = 'active' | 'disabled' | 'archived';
 export type RoleScope = 'platform' | 'organization' | 'group' | 'company' | 'project';
 export type WorkspaceType = 'platform' | 'group' | 'company' | 'project';
+export type AuthorizedTenantScope =
+  | {
+      scopeType: 'platform';
+      groupId: null;
+      companyId: null;
+      projectId: null;
+    }
+  | {
+      scopeType: 'group';
+      groupId: EntityId;
+      companyId: null;
+      projectId: null;
+    }
+  | {
+      scopeType: 'company';
+      groupId: EntityId | null;
+      companyId: EntityId;
+      projectId: null;
+    }
+  | {
+      scopeType: 'project';
+      groupId: EntityId | null;
+      companyId: EntityId;
+      projectId: EntityId;
+    };
 
 export interface Group {
   id: EntityId;

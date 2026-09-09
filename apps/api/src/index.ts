@@ -8,6 +8,7 @@ import { verifyPassword } from './auth/password';
 import { createSession, resolveSession, revokeSession } from './auth/session';
 import { findUserForLogin } from './auth/service';
 import { buildAuthContext } from './auth/context';
+import { getAuthorizedTenantScope } from './tenant/service';
 import { getDefaultWorkspace, listAccessibleWorkspaces, switchWorkspace, WorkspaceAccessError } from './workspace/service';
 import type { LoginRequest } from './auth/types';
 import type { WorkspaceType } from '@longdao/domain';
@@ -190,7 +191,7 @@ app.get('/api/auth/context', async (context) => {
   const authContext = await buildAuthContext(auth.database, auth.session);
   return context.json({
     code: 'OK',
-    data: authContext,
+    data: { ...authContext, tenantScope: getAuthorizedTenantScope(authContext) },
     requestId: context.get('requestId'),
   });
 });
