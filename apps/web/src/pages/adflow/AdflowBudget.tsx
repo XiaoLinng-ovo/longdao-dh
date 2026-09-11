@@ -1,0 +1,3 @@
+import { Card } from '../../components/ui';
+const allocation = [['测评对比', 36, '#fe2c55'], ['种草推荐', 26, '#ff8a00'], ['场景种草', 20, '#2563eb'], ['其余素材', 18, '#00b853']] as const;
+export function AdflowBudget({ budget, onSave }: { budget: number; onSave: () => void }) { return <Card title="AI 预算分配方案" subtitle="按素材预测效果自动分配"><div className="budget-bars">{allocation.map(([label, value, color]) => <div key={label}><span>{label}<b>¥{Math.round(budget * value / 100).toLocaleString()} ({value}%)</b></span><i style={{ width: `${value}%`, background: color }} /></div>)}</div><button className="btn primary full" onClick={onSave}>保存预算方案</button></Card>; }

@@ -72,7 +72,7 @@ Wrangler 配置中的全零 UUID 是仅供本地开发使用的占位值，本�
 
 ### 正式 MySQL 数据库（Phase 1-04A）
 
-正式业务数据库目标为 `smart_commerce`。MySQL 配置只通过环境变量提供，模板见 `.env.example`；真实 `.env`、密码和完整连接字符串不会提交到 Git。当前 API 运行目标仍是 Cloudflare Workers，项目已建立不绑定具体驱动的 Database Adapter / Repository 边界和独立的 MySQL migration 目录，但当前没有配置可供 Workers 使用的 MySQL HTTP/HTTPS transport，因此不会伪造 MySQL 连接，也不会把 D1 伪装成 MySQL。
+正式业务数据库为 PostgreSQL 数据库 `smart_commerce`，平台业务表位于独立的 `commerce` schema。图片和视频使用 MinIO/S3 对象存储，数据库只保存资产元数据和权限引用。真实 `.env`、密码和完整连接字符串不会提交到 Git；现有 D1/Hono 仅保留认证兼容能力，不新增正式业务数据。
 
 本地 Node.js 检查和 migration 命令：
 

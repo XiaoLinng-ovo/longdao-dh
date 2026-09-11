@@ -1,0 +1,132 @@
+import type { WorkflowStep } from '@longdao/contracts';
+
+export type AnalysisDraft = { scene: string; person: string; product: string; mood: string; hook: string; audience: string; direction: string; reason: string };
+export type PersistedFission = {
+  frameIndex: number;
+  analysisByFrame: Record<string, AnalysisDraft>;
+  storyboard: boolean;
+  storyboardVersion: number;
+  generatedVideoReady: boolean;
+  generatedVideoVersion: number;
+  results: string[];
+  advancedOpen: boolean;
+};
+
+export type CampaignStatus = '草稿' | '待投放' | '投放中' | '放量投放' | 'ROI异常' | '已暂停' | '已结束';
+
+export type CampaignRecord = {
+  id: string;
+  name: string;
+  video: string;
+  budget: number;
+  spend: number;
+  views: number;
+  conversion: number;
+  roi: number;
+  status: CampaignStatus;
+  stopLoss: boolean;
+  autoScale: boolean;
+};
+
+export type PersistedWorkflow = {
+  version: 1;
+  selectedProductIds: string[];
+  selectedVideoIds: string[];
+  currentStep: WorkflowStep;
+  approved: boolean;
+  count: number;
+  campaigns: CampaignRecord[];
+  fission: PersistedFission;
+  filters: Record<string, string>;
+};
+
+export const WORKFLOW_STORAGE_KEY = 'longdao.workflow.v1';
+
+export const defaultPersistedWorkflow: PersistedWorkflow = {
+  version: 1,
+  selectedProductIds: [],
+  selectedVideoIds: [],
+  currentStep: 'product',
+  approved: false,
+  count: 5,
+  campaigns: [],
+  fission: {
+    frameIndex: 0,
+    analysisByFrame: {},
+    storyboard: false,
+    storyboardVersion: 0,
+    generatedVideoReady: false,
+    generatedVideoVersion: 0,
+    results: [],
+    advancedOpen: false,
+  },
+  filters: {},
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const stringArray = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+const finiteInt = (value: unknown, fallback: number, min: number, max: number): number => typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.floor(value))) : fallback;
+
+function migrateWorkflow(input: unknown): PersistedWorkflow | null {
+  if (!isRecord(input) || !Array.isArray(input.selectedProductIds) || !Array.isArray(input.selectedVideoIds)) return null;
+  const fissionInput = isRecord(input.fission) ? input.fission : {};
+  const legacyCampaigns = isRecord(input.campaigns) && Array.isArray(input.campaigns.campaigns) ? input.campaigns.campaigns : input.campaigns;
+  const campaigns = Array.isArray(legacyCampaigns) ? legacyCampaigns.filter(isRecord).map((item, index) => ({
+    id: typeof item.id === 'string' ? item.id : `legacy-${index + 1}`,
+    name: typeof item.name === 'string' ? item.name : '历史投流计划',
+    video: typeof item.video === 'string' ? item.video : typeof item.videoId === 'string' ? item.videoId : '历史素材',
+    budget: typeof item.budget === 'number' && Number.isFinite(item.budget) ? item.budget : 0,
+    spend: typeof item.spend === 'number' && Number.isFinite(item.spend) ? item.spend : 0,
+    views: typeof item.views === 'number' && Number.isFinite(item.views) ? item.views : 0,
+    conversion: typeof item.conversion === 'number' && Number.isFinite(item.conversion) ? item.conversion : 0,
+    roi: typeof item.roi === 'number' && Number.isFinite(item.roi) ? item.roi : 0,
+    status: (['草稿', '待投放', '投放中', '放量投放', 'ROI异常', '已暂停', '已结束'] as const).includes(item.status as any) ? item.status as CampaignStatus : '草稿',
+    stopLoss: item.stopLoss === true,
+    autoScale: item.autoScale === true,
+  } as CampaignRecord)) : [];
+  const analysisByFrame = isRecord(fissionInput.analysisByFrame)
+    ? Object.fromEntries(Object.entries(fissionInput.analysisByFrame).map(([key, value]) => [key, isRecord(value) ? {
+      scene: typeof value.scene === 'string' ? value.scene : '居家生活', person: typeof value.person === 'string' ? value.person : '25-30岁女性',
+      product: typeof value.product === 'string' ? value.product : '主推商品特写', mood: typeof value.mood === 'string' ? value.mood : '真实可信',
+      hook: typeof value.hook === 'string' ? value.hook : '', audience: typeof value.audience === 'string' ? value.audience : '',
+      direction: typeof value.direction === 'string' ? value.direction : '', reason: typeof value.reason === 'string' ? value.reason : '',
+    } : { scene: '居家生活', person: '25-30岁女性', product: '主推商品特写', mood: '真实可信', hook: '', audience: '', direction: '', reason: '' }]))
+    : {};
+  return {
+    ...defaultPersistedWorkflow,
+    version: 1,
+    selectedProductIds: stringArray(input.selectedProductIds),
+    selectedVideoIds: stringArray(input.selectedVideoIds),
+    currentStep: ['product', 'video', 'fission', 'adflow', 'analysis'].includes(String(input.currentStep)) ? input.currentStep as WorkflowStep : 'product',
+    approved: typeof input.approved === 'boolean' ? input.approved : typeof fissionInput.approved === 'boolean' ? fissionInput.approved : false,
+    count: finiteInt(input.count ?? fissionInput.count, 5, 1, 20),
+    campaigns,
+    fission: {
+      frameIndex: finiteInt(fissionInput.frameIndex, 0, 0, 3), analysisByFrame,
+      storyboard: typeof fissionInput.storyboard === 'boolean' ? fissionInput.storyboard : fissionInput.storyboardStatus === 'succeeded',
+      storyboardVersion: finiteInt(fissionInput.storyboardVersion, 0, 0, 999),
+      generatedVideoReady: typeof fissionInput.generatedVideoReady === 'boolean' ? fissionInput.generatedVideoReady : fissionInput.generatedVideoStatus === 'succeeded',
+      generatedVideoVersion: finiteInt(fissionInput.generatedVideoVersion, 0, 0, 999),
+      results: Array.isArray(fissionInput.results) ? fissionInput.results.filter((item): item is string => typeof item === 'string') : [],
+      advancedOpen: typeof fissionInput.advancedOpen === 'boolean' ? fissionInput.advancedOpen : false,
+    },
+    filters: isRecord(input.filters) ? Object.fromEntries(Object.entries(input.filters).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) : {},
+  };
+}
+
+export function loadPersistedWorkflow(): PersistedWorkflow {
+  try {
+    const raw = window.localStorage.getItem(WORKFLOW_STORAGE_KEY);
+    if (!raw) return defaultPersistedWorkflow;
+    const migrated = migrateWorkflow(JSON.parse(raw));
+    if (!migrated) throw new Error('invalid workflow');
+    return migrated;
+  } catch {
+    window.localStorage.removeItem(WORKFLOW_STORAGE_KEY);
+    return defaultPersistedWorkflow;
+  }
+}
+
+export function savePersistedWorkflow(state: PersistedWorkflow): void {
+  window.localStorage.setItem(WORKFLOW_STORAGE_KEY, JSON.stringify(migrateWorkflow(state) ?? defaultPersistedWorkflow));
+}

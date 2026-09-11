@@ -1,0 +1,1 @@
+export const operationSteps = [{ label: '数据选品', path: '/product-selection' }, { label: '匹配视频', path: '/video-materials' }, { label: '裂变生成', path: '/content-fission' }, { label: '智能投流', path: '/adflow' }] as const;

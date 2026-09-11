@@ -1,0 +1,48 @@
+import type { FastifyInstance } from 'fastify';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createSession, getSessionUser, revokeSession } from '../../infrastructure/session.js';
+import { query } from '../../infrastructure/postgres.js';
+import { uuidSchema } from '../../infrastructure/http.js';
+import { fail, ok } from '../../types.js';
+
+type LoginBody = { email?: string; password?: string; workspaceId?: string };
+
+function validPassword(password: string, stored: string | null) {
+  if (!stored) return false;
+  const [algorithm, expected] = stored.split('$', 2);
+  if (algorithm !== 'sha256' || !expected) return false;
+  const actual = createHash('sha256').update(password).digest('hex');
+  return expected.length === actual.length && timingSafeEqual(Buffer.from(expected), Buffer.from(actual));
+}
+
+export async function registerAuthRoutes(app: FastifyInstance) {
+  app.post<{ Body: LoginBody }>('/api/auth/login', { schema: { body: { type: 'object', required: ['email', 'password'], additionalProperties: false, properties: { email: { type: 'string', minLength: 1, maxLength: 254 }, password: { type: 'string', minLength: 1, maxLength: 1024 }, workspaceId: uuidSchema } } } }, async (request, reply) => {
+    if (!request.body?.email || !request.body.password) return fail(request, reply, 400, 'INVALID_LOGIN', 'email and password are required');
+    const result = await query<{ id: string; email: string; displayName: string; passwordHash: string | null; workspaceId: string | null }>(
+      `SELECT u.id, u.email, u.display_name AS "displayName", u.password_hash AS "passwordHash",
+              (SELECT workspace_id FROM memberships m WHERE m.user_id = u.id ORDER BY m.created_at LIMIT 1) AS "workspaceId"
+         FROM users u WHERE lower(u.email) = lower($1) LIMIT 1`, [request.body.email.trim()]);
+    const user = result?.rows[0];
+    if (!user || !validPassword(request.body.password, user.passwordHash)) return fail(request, reply, 401, 'INVALID_CREDENTIALS', 'Invalid email or password');
+    const workspaceId = request.body.workspaceId ?? user.workspaceId;
+    if (workspaceId) {
+      const membership = await query('SELECT 1 FROM memberships WHERE user_id=$1 AND workspace_id=$2', [user.id, workspaceId]);
+      if (!membership?.rowCount) return fail(request, reply, 403, 'WORKSPACE_ACCESS_DENIED');
+    }
+    const session = await createSession(user.id, workspaceId);
+    reply.header('set-cookie', `ld_session=${encodeURIComponent(session.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
+    return ok(request, { user: { id: user.id, email: user.email, displayName: user.displayName }, workspaceId: request.body.workspaceId ?? user.workspaceId, expiresAt: session.expiresAt.toISOString() });
+  });
+
+  app.get('/api/auth/me', async (request, reply) => {
+    const user = await getSessionUser(request);
+    if (!user) return fail(request, reply, 401, 'UNAUTHENTICATED', 'Authentication required');
+    return ok(request, user);
+  });
+
+  app.post('/api/auth/logout', async (request, reply) => {
+    await revokeSession(request);
+    reply.header('set-cookie', 'ld_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+    return ok(request, { loggedOut: true });
+  });
+}

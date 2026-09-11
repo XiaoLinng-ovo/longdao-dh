@@ -106,6 +106,10 @@ export interface WorkspaceContext {
   companyId: EntityId | null;
   membershipId: EntityId | null;
   projectId: EntityId | null;
+  /** The concrete workspace selected for the current request. */
+  workspaceId?: EntityId;
+  userId?: EntityId;
+  organizationId?: EntityId | null;
 }
 
 export interface Workspace {
@@ -120,3 +124,264 @@ export interface Workspace {
 }
 
 export type ActiveWorkspace = Workspace | null;
+// Frontend workflow primitives are kept alongside the shared API contracts.
+// AppRole is distinct from the persisted organization Role entity.
+export type AppRole = 'brand_operator' | 'creator' | 'agency_operator' | 'platform_admin';
+export type WorkflowStep = 'product' | 'video' | 'fission' | 'adflow' | 'analysis';
+export type AsyncTaskStatus = 'idle' | 'running' | 'succeeded' | 'failed';
+
+export interface ProductRef { id: string; name: string; category: string; }
+export interface VideoRef { id: string; title: string; productId: string; creatorName: string; }
+export interface CampaignRef { id: string; productId: string; videoId: string; status: string; }
+
+// ---------------------------------------------------------------------------
+// Versioned API and business contracts. These types are intentionally kept
+// transport-friendly so the web app, server and workers can share them.
+// ---------------------------------------------------------------------------
+
+export interface ApiError {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface ApiResponse<T> {
+  data: T | null;
+  error: ApiError | null;
+  requestId: string;
+}
+
+export interface PageInfo {
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage?: boolean;
+}
+
+export interface PaginatedResult<T> {
+  items: T[];
+  total: number;
+  pageInfo: PageInfo;
+}
+
+export type MembershipKind = 'user' | 'service_account';
+
+export interface Membership {
+  id: EntityId;
+  userId: EntityId;
+  workspaceId: EntityId;
+  status: MembershipStatus;
+  kind?: MembershipKind;
+  invitedAt?: ISODateString | null;
+  joinedAt?: ISODateString | null;
+  leftAt?: ISODateString | null;
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+}
+
+export type PermissionAction =
+  | 'read'
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'approve'
+  | 'publish'
+  | 'manage';
+
+export type PermissionResource =
+  | 'workspace'
+  | 'brand'
+  | 'product'
+  | 'video_material'
+  | 'generation_task'
+  | 'campaign'
+  | 'analytics'
+  | 'finance';
+
+export interface RoleBinding {
+  id: EntityId;
+  membershipId: EntityId;
+  workspaceId: EntityId;
+  roleId: EntityId;
+  resource?: PermissionResource | null;
+  resourceId?: EntityId | null;
+  actions: PermissionAction[];
+  createdAt: ISODateString;
+  expiresAt?: ISODateString | null;
+}
+
+export interface BrandAccessGrant {
+  id: EntityId;
+  brandId: EntityId;
+  grantingWorkspaceId: EntityId;
+  granteeWorkspaceId: EntityId;
+  actions: PermissionAction[];
+  startsAt: ISODateString;
+  endsAt?: ISODateString | null;
+  revokedAt?: ISODateString | null;
+  createdBy: EntityId;
+  createdAt: ISODateString;
+}
+
+export interface ProductMetric {
+  id?: EntityId;
+  productId: EntityId;
+  periodStart: ISODateString;
+  periodEnd: ISODateString;
+  gmv: number;
+  sales: number;
+  conversionRate: number;
+  growthRate: number;
+  settlement?: number;
+  commissionRate?: number;
+  score?: number;
+  source?: string;
+  capturedAt: ISODateString;
+}
+
+export interface Product {
+  id: EntityId;
+  workspaceId: EntityId;
+  brandId?: EntityId | null;
+  name: string;
+  category: string;
+  subcategory?: string;
+  leafCategory?: string;
+  price?: number;
+  currency?: string;
+  externalPlatform?: string;
+  externalId?: string;
+  metrics?: ProductMetric;
+  createdAt?: ISODateString;
+  updatedAt?: ISODateString;
+}
+
+export interface SelectionSnapshot {
+  id: EntityId;
+  workspaceId: EntityId;
+  name?: string;
+  productIds: EntityId[];
+  filters: Record<string, unknown>;
+  sourcePeriod?: string;
+  createdBy: EntityId;
+  createdAt: ISODateString;
+}
+
+export type VideoReviewStatus = 'pending' | 'approved' | 'rejected';
+
+export interface VideoMaterial {
+  id: EntityId;
+  workspaceId: EntityId;
+  productId?: EntityId | null;
+  title: string;
+  creatorId?: EntityId | null;
+  creatorName: string;
+  platform: string;
+  views: number;
+  conversionRate: number;
+  durationSeconds: number;
+  coverUrl?: string;
+  sourceUrl?: string;
+  reviewStatus?: VideoReviewStatus;
+  createdAt?: ISODateString;
+  updatedAt?: ISODateString;
+}
+
+export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+export type GenerationTaskType =
+  | 'frame-analysis'
+  | 'storyboard'
+  | 'product-video'
+  | 'batch-fission';
+
+export interface GenerationTask {
+  id: EntityId;
+  workspaceId: EntityId;
+  type: GenerationTaskType;
+  status: TaskStatus;
+  progress: number;
+  idempotencyKey?: string;
+  inputAssetIds?: EntityId[];
+  productId?: EntityId | null;
+  videoId?: EntityId | null;
+  currentVersionId?: EntityId | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  retryCount?: number;
+  createdBy: EntityId;
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+}
+
+export interface GenerationVersion {
+  id: EntityId;
+  taskId: EntityId;
+  version: number;
+  provider: string;
+  model: string;
+  promptVersion?: string;
+  inputAssetIds: EntityId[];
+  outputAssetIds: EntityId[];
+  parameters?: Record<string, unknown>;
+  cost?: number;
+  createdAt: ISODateString;
+}
+
+export type CampaignStatus =
+  | 'draft'
+  | 'pending_review'
+  | 'approved'
+  | 'active'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'rejected';
+
+export interface Campaign {
+  id: EntityId;
+  workspaceId: EntityId;
+  brandId?: EntityId | null;
+  adAccountId?: EntityId | null;
+  productId: EntityId;
+  videoId?: EntityId | null;
+  name: string;
+  status: CampaignStatus;
+  dailyBudget: number;
+  totalBudget?: number | null;
+  targetRoi?: number | null;
+  startAt?: ISODateString | null;
+  endAt?: ISODateString | null;
+  spend?: number;
+  gmv?: number;
+  createdBy: EntityId;
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+}
+
+export interface AnalyticsMetricValue {
+  value: number;
+  unit?: string;
+  source?: string;
+  updatedAt?: ISODateString;
+}
+
+export interface AnalyticsReport {
+  workspaceId: EntityId;
+  periodStart: ISODateString;
+  periodEnd: ISODateString;
+  currency?: string;
+  metrics: Record<string, AnalyticsMetricValue>;
+  dimensions?: Record<string, unknown>;
+  generatedAt: ISODateString;
+}
+
+export type CampaignCommand =
+  | 'submitForReview'
+  | 'approve'
+  | 'reject'
+  | 'launch'
+  | 'pause'
+  | 'resume'
+  | 'complete';

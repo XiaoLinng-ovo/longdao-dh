@@ -1,0 +1,2 @@
+import { Card, Status } from '../../components/ui';
+export function AdflowAudience() { return <Card title="AI 人群画像分析" subtitle="基于爆款产品 + 源视频数据自动生成"><div className="audience"><div className="audience-ring">72%<small>女性</small></div><div><b>核心兴趣</b><div className="tag-list"><Status tone="red">美妆护肤</Status><Status tone="orange">国货品牌</Status><Status tone="blue">生活方式</Status></div><b>高活跃时段</b><div className="tag-list"><Status tone="gray">12:00-14:00</Status><Status tone="gray">20:00-23:00</Status></div></div></div></Card>; }
