@@ -60,6 +60,23 @@ describe('AdflowPage', () => {
     expect(screen.getByText('投放中')).toBeInTheDocument();
   });
 
+  it('backfills a saved draft into the editing form', () => {
+    const notify = vi.fn();
+    function Harness() {
+      const [state, setState] = useState<PersistedWorkflow>({ ...baseState, campaigns: [{
+        id: 'campaign-p1', name: '花知晓小雏菊腮红 · 智能增长计划', video: '黄皮腮红怎么选？这块真的显白', budget: 9999, spend: 0, views: 0, conversion: 0, roi: 0, status: '草稿' as const, stopLoss: false, autoScale: true, productId: 'p1', videoId: 'v1', targetRoi: 3.3, startDate: '2026-09-20', endDate: '2026-09-27',
+      }]});
+      return <AdflowPage state={state} patch={(next) => setState((current) => ({ ...current, ...next }))} notify={notify} />;
+    }
+    render(<Harness />);
+    fireEvent.click(screen.getByTestId('campaign.edit'));
+    expect(screen.getByDisplayValue('9999')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('3.3')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('2026-09-20')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('2026-09-27')).toBeInTheDocument();
+    expect(notify).toHaveBeenCalledWith('草稿已回填到编辑区');
+  });
+
   it('guards product and video consistency before saving', () => {
     const notify = vi.fn();
     const patch = vi.fn();

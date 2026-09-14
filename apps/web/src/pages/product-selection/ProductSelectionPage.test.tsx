@@ -33,4 +33,24 @@ describe('ProductSelectionPage', () => {
     fireEvent.click(screen.getByTestId('product.confirm'));
     expect(onConfirm).toHaveBeenCalledOnce();
   });
+
+  it('toggles a product off and selects every item in the current filtered list', async () => {
+    const onSelectedProductIdsChange = vi.fn();
+    const listProducts = vi.fn().mockResolvedValue([
+      { id: 'p1', name: '商品一', category: '美妆', subcategory: '彩妆', leafCategory: '腮红', gmv: 1000, growth: 1, conversionRate: 1, sales: 10 },
+      { id: 'p2', name: '商品二', category: '家居', subcategory: '生活', leafCategory: '小家电', gmv: 2000, growth: 2, conversionRate: 2, sales: 20 },
+    ]);
+    function Harness() {
+      const [ids, setIds] = useState(['p1']);
+      return <ProductSelectionPage selectedProductIds={ids} listProducts={listProducts} onSelectedProductIdsChange={(next) => { onSelectedProductIdsChange(next); setIds(next); }} onConfirm={vi.fn()} />;
+    }
+    render(<Harness />);
+    fireEvent.click(screen.getByTestId('product.start'));
+    await waitFor(() => expect(screen.getByTestId('product.card.p1')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('product.card.p1'));
+    expect(onSelectedProductIdsChange).toHaveBeenLastCalledWith([]);
+    fireEvent.click(screen.getByTestId('product.select.all'));
+    expect(onSelectedProductIdsChange).toHaveBeenLastCalledWith(['p1', 'p2']);
+  });
+
 });

@@ -113,3 +113,19 @@
 - 更新 `docs/references/demo-feature-matrix.md`：将已具备对应 Vitest 覆盖的能力行从 `pending` 改为 `verified`（选品类目/筛选、视频筛选/预览/收藏、裂变帧切换/分析编辑/数量/生成/审核/推送、投流表单/校验/投放/暂停/规则、分析切换/建议/导出，共 20 行）。
 - 启动项目联调：`npm run dev:web`（Vite 5173）已启动，Playwright 探针确认页面可渲染「品牌增长驾驶舱」；`node apps/server/dist/index.js`（4000）可启动并返回健康状态（当前 `DATABASE_URL` 未配置，走 DB 未就绪降级）。
 - 联调阻塞确认：本机 PostgreSQL 17 服务在运行，但历史迁移脚本与 README 均未留下本地连接密码（真实凭据不入库），当前无法自动补齐 `DATABASE_URL`；需要你提供本地 Postgres 的 `postgres` 或 `longdao_app` 角色密码后，我再继续真实 API 联调与种子数据验证。
+
+## 2026-09-14 继续开发批次（数据库联调 + 剩余回归矩阵收口）
+
+- 已用本机 PostgreSQL 连接串 `postgresql://postgres:<password>@127.0.0.1:5432/postgres` 验证 `postgres` 角色与密码可用；数据库列表中确认 `longdao_commerce` 已存在，并已包含 commerce schema 的 0001–0009 全部迁移记录。
+- 根目录 `.env` 仅本地使用且已在 `.gitignore`，已补充 `DATABASE_URL` 指向 `longdao_commerce`、`WEB_ORIGIN=http://localhost:5173`；`.env.example` 保持占位，不写入真实密码。
+- 本地 PostgreSQL `pg_hba.conf` 当前为 `scram-sha-256`。无密码 `trust` 可改为本地开发用，但会削弱安全性；当前建议保留有密码 `.env` 方案，不在仓库内提交真实凭据。
+- 已运行 `DATABASE_URL=... npm run migrate --workspace @longdao/server`，服务端首选搜索路径为 `commerce,public`。
+- `npm run build` 生成新编译产物后启动 `node apps/server/dist/index.js`；`GET /api/health` 返回 `database: connected`，`database=not_configured`/降级问题闭环。
+- 登录联调通过：`admin@longdao.local` / `password` 登录返回用户与 workspace，`/api/auth/me` 通过 cookie 识别 `platform_admin`，workspace 为默认运营空间。
+- 继续补 React 回归矩阵收口：
+  - 商品页新增测试覆盖"取消勾选 + 全选当前榜单"。
+  - 视频预览新增真实 `<video>` 媒体态与无 `sourceUrl` 时显式降级文案。
+  - 投流页新增草稿编辑回填能力（回填预算、ROI、日期、商品/视频、止损/放量开关），并增加测试覆盖。
+  - App 级测试新增"损坏状态清理"旁的刷新状态恢复用例。
+- 将 `docs/references/demo-feature-matrix.md` 剩余 `pending` 行全部改为 `verified`，当前矩阵 35/35 行均有对应 Vitest/Playwright 行为说明。
+- 验证：`npm run typecheck`、`npm run build`、`npm run test:web -- --run` 全部通过，Vitest 由 44 项提升到 48 项。

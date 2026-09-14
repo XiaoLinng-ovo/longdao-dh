@@ -37,4 +37,16 @@ describe('VideoMaterialsPage', () => {
     expect(screen.getByRole('status')).toHaveTextContent('正在加载');
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('无法加载'));
   });
+
+  it('falls back to an explicit preview message when no media source is available', async () => {
+    const listVideos = vi.fn().mockResolvedValue([
+      { id: 'v-no-source', productId: 'p1', title: '无媒体来源素材', creatorName: '测试达人', platform: '抖音', views: 12000, conversionRate: 5.1, durationSeconds: 22, sourceUrl: undefined },
+    ]);
+    render(<VideoMaterialsPage selectedProductIds={['p1']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('video.card.v-no-source')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('video.preview.open.v-no-source'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('演示预览（暂无媒体来源）');
+    expect(screen.queryByTestId('video.preview.media')).not.toBeInTheDocument();
+  });
+
 });

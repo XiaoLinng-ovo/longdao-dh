@@ -23,6 +23,11 @@ export type AdflowCampaign = {
   status: CampaignStatus;
   stopLoss: boolean;
   autoScale: boolean;
+  productId?: string;
+  videoId?: string;
+  targetRoi?: number;
+  startDate?: string;
+  endDate?: string;
 };
 
 export type AdflowState = {
@@ -90,6 +95,11 @@ export function AdflowPage({ state, patch, notify }: Props) {
       status: '草稿',
       stopLoss,
       autoScale,
+      productId,
+      videoId,
+      targetRoi: target,
+      startDate,
+      endDate,
     };
   };
 
@@ -122,8 +132,13 @@ export function AdflowPage({ state, patch, notify }: Props) {
           status: '草稿',
           stopLoss,
           autoScale,
+          productId: product,
+          videoId: video,
+          targetRoi: target,
+          startDate,
+          endDate,
         };
-        patch({ campaigns: [...state.campaigns.filter((c) => c.id !== record.id), { ...record, stopLoss, autoScale }] });
+        patch({ campaigns: [...state.campaigns.filter((c) => c.id !== record.id), record] });
         notify('草稿已保存到服务端');
       } else {
         const record = buildCampaign();
@@ -137,6 +152,20 @@ export function AdflowPage({ state, patch, notify }: Props) {
       setSaving(false);
     }
   }, [activeProduct.name, activeVideo.title, budget, buildCampaign, notify, patch, product, startDate, endDate, state.campaigns, target, video, stopLoss, autoScale]);
+
+  const editCampaign = useCallback((id: string) => {
+    const campaign = state.campaigns.find((c) => c.id === id);
+    if (!campaign || campaign.status !== '草稿') return;
+    if (campaign.productId) setProduct(campaign.productId);
+    if (campaign.videoId) setVideo(campaign.videoId);
+    if (campaign.targetRoi) setTarget(campaign.targetRoi);
+    if (campaign.startDate) setStartDate(campaign.startDate);
+    if (campaign.endDate) setEndDate(campaign.endDate);
+    setBudget(campaign.budget);
+    setStopLoss(campaign.stopLoss);
+    setAutoScale(campaign.autoScale);
+    notify('草稿已回填到编辑区');
+  }, [notify, state.campaigns]);
 
   const launchCampaign = useCallback(async (id: string) => {
     const campaign = state.campaigns.find((c) => c.id === id);
@@ -201,6 +230,7 @@ export function AdflowPage({ state, patch, notify }: Props) {
       onLaunch={launchCampaign}
       onToggle={togglePause}
       onToggleRule={toggleRule}
+      onEdit={editCampaign}
     />
     {saving && <div className="status blue">正在保存…</div>}
   </>;

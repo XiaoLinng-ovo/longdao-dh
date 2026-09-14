@@ -35,4 +35,24 @@ describe('platform workflow', () => {
     await waitFor(() => expect(screen.queryByText('正在加载经营数据...')).not.toBeInTheDocument());
     expect(window.localStorage.getItem('longdao.workflow.v1')).not.toBe('{broken');
   });
+
+  it('restores persisted workflow state after refresh', async () => {
+    window.localStorage.setItem('longdao.workflow.v1', JSON.stringify({
+      version: 1,
+      selectedProductIds: ['p1'],
+      selectedVideoIds: [],
+      currentStep: 'product',
+      approved: false,
+      count: 5,
+      campaigns: [],
+      fission: { frameIndex: 0, analysisByFrame: {}, storyboard: false, storyboardVersion: 0, generatedVideoReady: false, generatedVideoVersion: 0, results: [], advancedOpen: false },
+      filters: {},
+    }));
+    render(<App />);
+    fireEvent.click(screen.getByRole('link', { name: /数据选品/ }));
+    fireEvent.click(screen.getByTestId('product.start'));
+    await waitFor(() => expect(screen.getByTestId('product.card.p1')).toBeInTheDocument());
+    expect(screen.getByTestId('product.card.p1')).toHaveClass('checked');
+  });
+
 });

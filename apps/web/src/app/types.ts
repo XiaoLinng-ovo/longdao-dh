@@ -26,6 +26,11 @@ export type CampaignRecord = {
   status: CampaignStatus;
   stopLoss: boolean;
   autoScale: boolean;
+  productId?: string;
+  videoId?: string;
+  targetRoi?: number;
+  startDate?: string;
+  endDate?: string;
 };
 
 export type PersistedWorkflow = {
@@ -83,6 +88,11 @@ function migrateWorkflow(input: unknown): PersistedWorkflow | null {
     status: (['草稿', '待投放', '投放中', '放量投放', 'ROI异常', '已暂停', '已结束'] as const).includes(item.status as any) ? item.status as CampaignStatus : '草稿',
     stopLoss: item.stopLoss === true,
     autoScale: item.autoScale === true,
+    productId: typeof item.productId === 'string' ? item.productId : undefined,
+    videoId: typeof item.videoId === 'string' ? item.videoId : undefined,
+    targetRoi: typeof item.targetRoi === 'number' && Number.isFinite(item.targetRoi) ? item.targetRoi : undefined,
+    startDate: typeof item.startDate === 'string' ? item.startDate : undefined,
+    endDate: typeof item.endDate === 'string' ? item.endDate : undefined,
   } as CampaignRecord)) : [];
   const analysisByFrame = isRecord(fissionInput.analysisByFrame)
     ? Object.fromEntries(Object.entries(fissionInput.analysisByFrame).map(([key, value]) => [key, isRecord(value) ? {
