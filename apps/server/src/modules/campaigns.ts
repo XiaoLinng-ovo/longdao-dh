@@ -2,15 +2,19 @@ import type { FastifyInstance } from 'fastify';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError, workspaceUser, writerRoles, reviewerRoles, uuidSchema, idParams, pageProperties, pageResult, audit } from '../infrastructure/http.js';
 import { ok } from '../types.js';
+import { isRedisConfigured } from '../infrastructure/redis.js';
+import { getQueue } from '../infrastructure/jobs/queues.js';
+import { loadCampaignSyncContext, setCampaignSyncStatus, resolveCampaignPlatform, upsertCampaignMetrics } from './campaign-sync-service.js';
+import { getPlatformAdapter } from '../infrastructure/platform-adapters/index.js';
 import { campaignStatuses, campaignTransition, type CampaignStatus, type CampaignCommand } from './campaign-state.js';
 
-const fields = `id, workspace_id AS "workspaceId", name, status, budget AS "dailyBudget",
+const fields = `id, workspace_id AS "workspaceId", name, status, sync_status AS "syncStatus", budget AS "dailyBudget",
   total_budget AS "totalBudget", target_roi AS "targetRoi", start_at AS "startAt", end_at AS "endAt",
   spend, gmv, product_id AS "productId", video_id AS "videoId", ad_account_id AS "adAccountId",
-  created_by AS "createdBy", reject_reason AS "rejectReason", metadata,
+  created_by AS "createdBy", reject_reason AS "rejectReason", platform_code AS "platformCode", source_platform_id AS "sourcePlatformId", metadata,
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 
-const commands = ['submit', 'approve', 'reject', 'launch', 'pause', 'resume', 'complete'] as const satisfies readonly CampaignCommand[];
+const commands = ['submit', 'approve', 'reject', 'launch', 'pause', 'resume', 'complete', 'withdraw', 'fail'] as const satisfies readonly CampaignCommand[];
 
 function roleFor(command: CampaignCommand): string[] {
   return command === 'approve' || command === 'reject' ? reviewerRoles : writerRoles;
@@ -27,6 +31,8 @@ const createSchema = {
     targetRoi: { anyOf: [{ type: 'number', minimum: 0 }, { type: 'null' }] },
     startAt: { type: 'string', format: 'date-time' },
     endAt: { type: 'string', format: 'date-time' },
+    platformCode: { type: 'string', maxLength: 64 },
+    sourcePlatformId: uuidSchema,
   },
 };
 
@@ -39,6 +45,8 @@ type CreateCampaign = {
   targetRoi?: number | null;
   startAt?: string;
   endAt?: string;
+  platformCode?: string;
+  sourcePlatformId?: string;
 };
 
 type ListQuery = { page: number; pageSize: number; status?: string; productId?: string };
@@ -56,10 +64,10 @@ export async function registerCampaignRoutes(app: FastifyInstance) {
       }
       if (body.startAt && body.endAt && body.endAt < body.startAt) throw new HttpError(400, 'INVALID_DATE_RANGE', 'endAt must not be before startAt');
       const created = await client.query(`INSERT INTO campaigns
-        (workspace_id, product_id, video_id, name, budget, total_budget, target_roi, start_at, end_at, created_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        (workspace_id, product_id, video_id, name, budget, total_budget, target_roi, start_at, end_at, created_by, platform_code, source_platform_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
         RETURNING ${fields}`,
-        [user.workspaceId, body.productId, body.videoId ?? null, body.name.trim(), body.dailyBudget, body.totalBudget ?? null, body.targetRoi ?? null, body.startAt ?? null, body.endAt ?? null, user.id]);
+        [user.workspaceId, body.productId, body.videoId ?? null, body.name.trim(), body.dailyBudget, body.totalBudget ?? null, body.targetRoi ?? null, body.startAt ?? null, body.endAt ?? null, user.id, body.platformCode?.trim() || null, body.sourcePlatformId ?? null]);
       const campaign = created.rows[0];
       await client.query("INSERT INTO campaign_events(campaign_id,actor_user_id,action,to_status) VALUES($1,$2,'created','draft')", [campaign.id, user.id]);
       await audit(client, user.workspaceId, user.id, 'campaign.create', 'campaign', campaign.id, request.requestId);
@@ -117,4 +125,24 @@ export async function registerCampaignRoutes(app: FastifyInstance) {
       return ok(request, campaign);
     });
   }
+
+  app.post<{ Params: { id: string } }>('/api/v1/campaigns/:id/sync', { schema: { params: idParams } }, async (request, reply) => {
+    const user = await workspaceUser(request, writerRoles);
+    if (!isRedisConfigured()) throw new HttpError(503, 'SYNC_UNAVAILABLE', 'Redis is required for asynchronous campaign sync');
+    const queue = getQueue('campaign-sync');
+    if (!queue) throw new HttpError(503, 'SYNC_UNAVAILABLE', 'Redis is required for asynchronous campaign sync');
+    const outcome = await withTransaction(async (client) => {
+      const found = await client.query(`SELECT id, platform_code AS "platformCode" FROM campaigns WHERE id=$1 AND workspace_id=$2 FOR SHARE`, [request.params.id, user.workspaceId]);
+      const campaign = found.rows[0];
+      if (!campaign) throw new HttpError(404, 'CAMPAIGN_NOT_FOUND');
+      const job = await queue.add('sync-campaign', {
+        campaignId: campaign.id,
+        workspaceId: user.workspaceId,
+      }, { jobId: `campaign-sync:${campaign.id}` });
+      await audit(client, user.workspaceId, user.id, 'campaign.sync_request', 'campaign', campaign.id, request.requestId);
+      return { accepted: true, jobId: job.id, campaignId: campaign.id, platformCode: resolveCampaignPlatform(campaign.platformCode) };
+    });
+    reply.code(202);
+    return ok(request, outcome);
+  });
 }

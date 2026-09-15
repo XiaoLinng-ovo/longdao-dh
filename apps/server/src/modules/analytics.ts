@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { query } from '../infrastructure/postgres.js';
 import { ok, fail } from '../types.js';
 import { getSessionUser } from '../infrastructure/session.js';
+import { metricDefinitions, metricFreshness } from './metric-definitions.js';
+import { buildCampaignPerformance, summarizeCampaignPerformance, type CampaignPerformanceRow, refundRate } from './commerce-metrics.js';
 
 type AnalyticsQuery = { period?: '7d' | '30d'; productId?: string };
 
@@ -46,8 +48,9 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
     const days = daysFor(period);
     const pid = safeUuid(productId);
 
-    const campaign = await query<{ spend: string; gmv: string; count: string }>(
-      `SELECT coalesce(sum(spend),0)::text AS spend, coalesce(sum(gmv),0)::text AS gmv, count(*)::text AS count
+    const campaign = await query<{ spend: string; gmv: string; count: string; updatedAt: string | null }>(
+      `SELECT coalesce(sum(spend),0)::text AS spend, coalesce(sum(gmv),0)::text AS gmv, count(*)::text AS count,
+              max(updated_at)::text AS "updatedAt"
          FROM campaigns WHERE workspace_id=$1 AND created_at >= now() - ($2::int || ' days')::interval
         AND ($3::uuid IS NULL OR product_id=$3)`,
       [user.workspaceId, days, pid],
@@ -58,18 +61,34 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
     const campaignCount = asNumber(row?.count);
 
     const roi = spend > 0 ? Number((gmv / spend).toFixed(3)) : 0;
+    const freshness = metricFreshness(row?.updatedAt);
 
     return ok(request, {
       workspaceId: user.workspaceId,
       periodStart: days === 30 ? '30d' : '7d',
       periodEnd: 'now',
       currency: 'CNY',
+      timezone: 'Asia/Shanghai',
+      freshness,
+      attributionWindow: '点击 7 天、曝光 1 天',
       metrics: {
         gmv: { value: gmv, unit: 'CNY' },
         spend: { value: spend, unit: 'CNY' },
         roi: { value: roi },
         campaignCount: { value: campaignCount, unit: 'count' },
       },
+      generatedAt: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/v1/analytics/metric-definitions', async (request, reply) => {
+    const user = await getSessionUser(request);
+    if (!user?.workspaceId) return fail(request, reply, 401, 'UNAUTHENTICATED', 'Authentication required');
+    return ok(request, {
+      workspaceId: user.workspaceId,
+      timezone: 'Asia/Shanghai',
+      currency: 'CNY',
+      definitions: metricDefinitions,
       generatedAt: new Date().toISOString(),
     });
   });
@@ -108,7 +127,7 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
     const days = daysFor(period);
     const pid = safeUuid(productId);
 
-    const [campaignResult, productResult, materialResult, channelResult, trendResult] = await Promise.all([
+    const [campaignResult, productResult, materialResult, channelResult, trendResult, orderResult] = await Promise.all([
       query<{ spend: string; gmv: string; count: string; targetRoi: string; converted: string }>(
         `SELECT coalesce(sum(spend),0)::text AS spend, coalesce(sum(gmv),0)::text AS gmv, count(*)::text AS count,
                 coalesce(avg(nullif(target_roi,0)),0)::text AS "targetRoi",
@@ -140,13 +159,31 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
           GROUP BY d ORDER BY d`,
         [user.workspaceId, days, pid],
       ),
+      query<{ orders: string; grossGmv: string; netGmv: string; refundAmount: string }>(
+        `SELECT count(*)::text AS orders,
+                coalesce(sum(amount),0)::text AS "grossGmv",
+                coalesce(sum(greatest(amount - refund_amount,0)),0)::text AS "netGmv",
+                coalesce(sum(refund_amount),0)::text AS "refundAmount"
+           FROM orders
+          WHERE workspace_id=$1
+            AND coalesce(ordered_at, created_at) >= now() - ($2::int || ' days')::interval
+            AND ($3::uuid IS NULL OR product_id=$3)`,
+        [user.workspaceId, days, pid],
+      ),
     ]);
 
     const campaignRow = campaignResult?.rows[0];
     const spend = asNumber(campaignRow?.spend);
-    const gmv = asNumber(campaignRow?.gmv);
+    const storedGmv = asNumber(campaignRow?.gmv);
     const targetRoi = asNumber(campaignRow?.targetRoi);
     const converted = asNumber(campaignRow?.converted);
+
+    const orderRow = orderResult?.rows[0];
+    const orders = asNumber(orderRow?.orders);
+    const grossGmv = asNumber(orderRow?.grossGmv);
+    const netGmv = asNumber(orderRow?.netGmv);
+    const refundAmount = asNumber(orderRow?.refundAmount);
+    const gmv = grossGmv > 0 ? netGmv : storedGmv;
     const roi = spend > 0 ? Number((gmv / spend).toFixed(3)) : 0;
 
     const productCount = asNumber(productResult?.rows[0]?.count);
@@ -213,12 +250,64 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
     }
 
     return ok(request, {
-      summary: { gmv, orders: 0, spend, roi, refundRate: 0 },
+      summary: { gmv, orders, spend, roi, refundRate: refundRate(refundAmount, grossGmv) },
       contentFunnel,
       trafficFunnel: [],
       roiTrend,
       channelContribution,
       suggestions: suggestions.slice(0, 3),
+    });
+  });
+
+  app.get('/api/v1/analytics/campaign-performance', async (request, reply) => {
+    const user = await getSessionUser(request);
+    if (!user?.workspaceId) return fail(request, reply, 401, 'UNAUTHENTICATED', 'Authentication required');
+
+    const result = await query<CampaignPerformanceRow & { id: string; name: string; status: string; stored_gmv: string; net_gmv: string; refund_amount: string; updated_at: string }>(
+      `WITH order_stats AS (
+         SELECT campaign_id,
+                count(*) FILTER (WHERE status IN ('paid','partial_refund','refunded'))::text AS orders,
+                coalesce(sum(CASE WHEN status IN ('paid','partial_refund','refunded')
+                             THEN greatest(amount - refund_amount, 0) ELSE 0 END), 0)::text AS net_gmv,
+                coalesce(sum(refund_amount) FILTER (WHERE status IN ('refunded','partial_refund')), 0)::text AS refund_amount,
+                max(updated_at)::text AS updated_at
+           FROM orders
+          WHERE workspace_id=$1
+          GROUP BY campaign_id
+       )
+       SELECT c.id, c.name, c.status,
+              c.spend::text AS spend,
+              c.gmv::text AS stored_gmv,
+              coalesce(os.orders,'0') AS orders,
+              coalesce(os.net_gmv,'0') AS net_gmv,
+              coalesce(os.refund_amount,'0') AS refund_amount,
+              coalesce(os.updated_at, c.updated_at::text) AS updated_at
+         FROM campaigns c
+         LEFT JOIN order_stats os ON os.campaign_id = c.id
+        WHERE c.workspace_id=$1
+        ORDER BY c.created_at DESC, c.id DESC`,
+      [user.workspaceId],
+    );
+
+    const items = (result?.rows ?? []).map((row) => buildCampaignPerformance({
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      spend: row.spend,
+      storedGmv: row.stored_gmv,
+      orders: row.orders,
+      netGmv: row.net_gmv,
+      refundAmount: row.refund_amount,
+      updatedAt: row.updated_at,
+    }));
+
+    return ok(request, {
+      workspaceId: user.workspaceId,
+      currency: 'CNY',
+      timezone: 'Asia/Shanghai',
+      generatedAt: new Date().toISOString(),
+      summary: summarizeCampaignPerformance(items),
+      items,
     });
   });
 }

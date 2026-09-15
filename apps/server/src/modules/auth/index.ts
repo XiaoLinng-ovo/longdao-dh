@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { createSession, getSessionUser, revokeSession } from '../../infrastructure/session.js';
+import { createSession, getSessionUser, revokeSession, issueCsrfToken, CSRF_COOKIE } from '../../infrastructure/session.js';
 import { query } from '../../infrastructure/postgres.js';
 import { uuidSchema } from '../../infrastructure/http.js';
 import { fail, ok } from '../../types.js';
@@ -13,6 +13,16 @@ function validPassword(password: string, stored: string | null) {
   if (algorithm !== 'sha256' || !expected) return false;
   const actual = createHash('sha256').update(password).digest('hex');
   return expected.length === actual.length && timingSafeEqual(Buffer.from(expected), Buffer.from(actual));
+}
+
+function sessionCookie(token: string) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `ld_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`;
+}
+
+function csrfCookie(token: string) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `${CSRF_COOKIE}=${encodeURIComponent(token)}; SameSite=Lax; Path=/; Max-Age=604800${secure}`;
 }
 
 export async function registerAuthRoutes(app: FastifyInstance) {
@@ -30,8 +40,17 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       if (!membership?.rowCount) return fail(request, reply, 403, 'WORKSPACE_ACCESS_DENIED');
     }
     const session = await createSession(user.id, workspaceId);
-    reply.header('set-cookie', `ld_session=${encodeURIComponent(session.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
+    const csrfToken = issueCsrfToken();
+    reply.header('set-cookie', [sessionCookie(session.token), csrfCookie(csrfToken)]);
+    reply.header('x-csrf-token', csrfToken);
     return ok(request, { user: { id: user.id, email: user.email, displayName: user.displayName }, workspaceId: request.body.workspaceId ?? user.workspaceId, expiresAt: session.expiresAt.toISOString() });
+  });
+
+  app.get('/api/auth/csrf', async (request, reply) => {
+    const csrfToken = issueCsrfToken();
+    reply.header('set-cookie', csrfCookie(csrfToken));
+    reply.header('x-csrf-token', csrfToken);
+    return ok(request, { csrfToken });
   });
 
   app.get('/api/auth/me', async (request, reply) => {

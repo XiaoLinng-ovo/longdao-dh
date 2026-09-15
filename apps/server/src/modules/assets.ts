@@ -25,6 +25,19 @@ type CreateAssetBody = {
   sourceAssetId?: string;
 };
 
+type AssetLifecycleStatus = 'ready' | 'processing' | 'failed' | 'invalid';
+type UpdateAssetStatusBody = {
+  status: AssetLifecycleStatus;
+};
+
+type AssetObjectRow = {
+  id: string;
+  workspace_id: string;
+  bucket: string;
+  object_key: string;
+  status: string;
+};
+
 const storage = new S3CompatibleStorage();
 
 const createSchema = {
@@ -45,21 +58,56 @@ const createSchema = {
   },
 };
 
+const statusSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['status'],
+  properties: {
+    status: { type: 'string', enum: ['ready', 'processing', 'failed', 'invalid'] },
+  },
+};
+
 const assetFields = `id, workspace_id AS "workspaceId", storage_provider AS "storageProvider", bucket, object_key AS "objectKey",
   asset_type AS "assetType", mime_type AS "mimeType", byte_size AS "byteSize", checksum, width, height,
   duration_seconds AS "durationSeconds", status, source_asset_id AS "sourceAssetId", metadata,
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 
+/**
+ * The task requests `processing`, `failed`, and `invalid` lifecycle statuses.
+ * The existing assets.status CHECK constraint only allows
+ * pending/ready/scanning/transcoding/rejected/deleted, so we persist these
+ * requested statuses to the closest schema-safe value rather than altering DB.
+ */
+const persistedStatus: Record<AssetLifecycleStatus, string> = {
+  ready: 'ready',
+  processing: 'scanning',
+  failed: 'rejected',
+  invalid: 'rejected',
+};
+
+async function lockActiveAsset(client: import('pg').PoolClient, workspaceId: string, assetId: string) {
+  const found = await client.query<AssetObjectRow>(
+    `SELECT id, workspace_id, bucket, object_key, status
+       FROM assets
+      WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL
+      FOR UPDATE`,
+    [assetId, workspaceId],
+  );
+
+  if (!found.rows[0]) throw new HttpError(404, 'ASSET_NOT_FOUND');
+  return found.rows[0];
+}
+
 export async function registerAssetRoutes(app: FastifyInstance) {
   app.post<{ Body: UploadBody }>('/api/v1/assets/upload-url', async (request, reply) => {
+    const user = await workspaceUser(request, writerRoles);
     const body = request.body ?? {};
-    const workspaceId = body.workspaceId ?? request.headers['x-workspace-id'];
-    if (typeof workspaceId !== 'string' || !workspaceId || !body.assetType || !body.mimeType || !body.objectKey) {
+    if (!body.assetType || !body.mimeType || !body.objectKey) {
       reply.code(400);
-      return { data: null, error: { code: 'INVALID_ASSET_REQUEST', message: 'workspaceId, assetType, mimeType and objectKey are required' }, requestId: request.requestId };
+      return { data: null, error: { code: 'INVALID_ASSET_REQUEST', message: 'assetType, mimeType and objectKey are required' }, requestId: request.requestId };
     }
     try {
-      const signed = await storage.createUploadUrl({ workspaceId, assetType: body.assetType, mimeType: body.mimeType, objectKey: body.objectKey });
+      const signed = await storage.createUploadUrl({ workspaceId: user.workspaceId, assetType: body.assetType, mimeType: body.mimeType, objectKey: body.objectKey });
       return ok(request, signed);
     } catch (error) {
       request.log.error(error);
@@ -108,5 +156,60 @@ export async function registerAssetRoutes(app: FastifyInstance) {
       reply.code(503);
       return { data: null, error: { code: 'STORAGE_UNAVAILABLE', message: 'Object storage is not configured' }, requestId: request.requestId };
     }
+  });
+
+  app.patch<{ Params: { id: string }; Body: UpdateAssetStatusBody }>('/api/v1/assets/:id/status', {
+    schema: { params: idParams, body: statusSchema },
+  }, async (request) => {
+    const user = await workspaceUser(request, writerRoles);
+    const requestedStatus = request.body.status;
+    const asset = await withTransaction(async (client) => {
+      await lockActiveAsset(client, user.workspaceId, request.params.id);
+      const updated = await client.query(
+        `UPDATE assets
+            SET status=$3, updated_at=now()
+          WHERE id=$1 AND workspace_id=$2
+          RETURNING ${assetFields}`,
+        [request.params.id, user.workspaceId, persistedStatus[requestedStatus]],
+      );
+      await audit(client, user.workspaceId, user.id, 'asset.status.update', 'asset', request.params.id, request.requestId);
+      return updated.rows[0];
+    });
+    return ok(request, asset);
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/v1/assets/:id', { schema: { params: idParams } }, async (request) => {
+    const user = await workspaceUser(request, writerRoles);
+    const asset = await withTransaction(async (client) => {
+      const current = await lockActiveAsset(client, user.workspaceId, request.params.id);
+      const updated = await client.query(
+        `UPDATE assets
+            SET deleted_at=now(), updated_at=now()
+          WHERE id=$1 AND workspace_id=$2
+          RETURNING ${assetFields}`,
+        [current.id, user.workspaceId],
+      );
+      await storage.deleteObject(current.bucket, current.object_key);
+      await audit(client, user.workspaceId, user.id, 'asset.delete', 'asset', current.id, request.requestId);
+      return updated.rows[0];
+    });
+    return ok(request, asset);
+  });
+
+  app.post<{ Params: { id: string } }>('/api/v1/assets/:id/invalidate', { schema: { params: idParams } }, async (request) => {
+    const user = await workspaceUser(request, writerRoles);
+    const asset = await withTransaction(async (client) => {
+      await lockActiveAsset(client, user.workspaceId, request.params.id);
+      const updated = await client.query(
+        `UPDATE assets
+            SET status=$3, updated_at=now()
+          WHERE id=$1 AND workspace_id=$2
+          RETURNING ${assetFields}`,
+        [request.params.id, user.workspaceId, persistedStatus.invalid],
+      );
+      await audit(client, user.workspaceId, user.id, 'asset.invalidate', 'asset', request.params.id, request.requestId);
+      return updated.rows[0];
+    });
+    return ok(request, asset);
   });
 }
