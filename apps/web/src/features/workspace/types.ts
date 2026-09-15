@@ -233,6 +233,51 @@ export interface FinanceReport {
   items: FinanceCampaignItem[];
 }
 
+
+export interface PlatformConnection {
+  id: string;
+  platformCode: string;
+  displayName: string;
+  status: string;
+  authState: string;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  metadata?: Record<string, unknown>;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PlatformConnectionCreateInput {
+  platformCode: string;
+  displayName: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface PlatformConnectionListInput {
+  page?: number;
+  pageSize?: number;
+  status?: string;
+  platformCode?: string;
+  empty?: boolean;
+  fail?: boolean;
+  latencyMs?: number;
+}
+
+export interface PlatformConnectionSyncMaterialsResult {
+  accepted: boolean;
+  jobId: string;
+  connectionId: string;
+  platformCode: string;
+}
+
+export interface PlatformConnectionSyncStatus {
+  id?: string;
+  status: string;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  details?: unknown;
+}
+
 export interface DashboardSnapshot {
   gmv: number;
   orders: number;
@@ -242,4 +287,162 @@ export interface DashboardSnapshot {
   productCount: number;
   activeCampaignCount: number;
   pendingMaterialCount: number;
+}
+
+export interface CampaignPerformanceItem {
+  id: string;
+  name: string;
+  status: string;
+  spend: number;
+  storedGmv: number;
+  orders: number;
+  netGmv: number;
+  grossGmv: number;
+  refundAmount: number;
+  refundRate: number;
+  roi: number;
+  updatedAt: string | null;
+}
+
+export interface CampaignPerformanceSummary {
+  spend: number;
+  storedGmv: number;
+  netGmv: number;
+  grossGmv: number;
+  refundAmount: number;
+  refundRate: number;
+  orders: number;
+  roi: number;
+}
+
+export interface CampaignPerformanceReport {
+  workspaceId: string;
+  currency: string;
+  timezone: string;
+  generatedAt: string;
+  summary: CampaignPerformanceSummary;
+  items: CampaignPerformanceItem[];
+}
+
+export type AnalyticsViewType = 'line' | 'bar' | 'funnel' | 'table' | 'metric';
+
+export interface AnalyticsView {
+  id: string;
+  workspaceId: string;
+  name: string;
+  viewType: AnalyticsViewType;
+  config: Record<string, unknown>;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AnalyticsViewCreateInput {
+  name: string;
+  viewType: AnalyticsViewType;
+  config: Record<string, unknown>;
+}
+
+export interface AnalyticsViewUpdateInput {
+  name?: string;
+  viewType?: AnalyticsViewType;
+  config?: Record<string, unknown>;
+}
+
+export interface AnalyticsViewListInput {
+  page?: number;
+  pageSize?: number;
+  viewType?: AnalyticsViewType;
+}
+
+export interface OrderRefundInput {
+  status: 'partial_refund' | 'refunded';
+  refundAmount?: number;
+}
+
+
+export type PromptKind = 'frame-analysis' | 'storyboard' | 'product-video' | 'batch-fission' | 'review';
+export type PromptStatus = 'active' | 'archived';
+
+export interface PromptVersion {
+  id: string;
+  workspaceId: string;
+  templateId: string;
+  version: number;
+  systemPrompt: string;
+  userPrompt: string;
+  variables: unknown[];
+  changelog: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface PromptTemplate {
+  id: string;
+  workspaceId: string;
+  name: string;
+  kind: PromptKind;
+  description: string | null;
+  status: PromptStatus;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  versions?: PromptVersion[];
+  latestVersion?: PromptVersion;
+}
+
+export interface PromptTemplateListInput {
+  page?: number;
+  pageSize?: number;
+  kind?: PromptKind;
+  status?: PromptStatus;
+}
+
+export interface PromptTemplateCreateInput {
+  name: string;
+  kind: PromptKind;
+  description?: string;
+  systemPrompt?: string;
+  userPrompt?: string;
+  variables?: unknown[];
+  changelog?: string;
+}
+
+export interface PromptTemplateUpdateInput {
+  name?: string;
+  description?: string;
+  status?: PromptStatus;
+}
+
+export interface PromptVersionCreateInput {
+  systemPrompt?: string;
+  userPrompt?: string;
+  variables?: unknown[];
+  changelog?: string;
+}
+
+export interface AiCostItem {
+  provider: string;
+  model: string;
+  promptVersion: string | null;
+  tasks: number;
+  succeeded: number;
+  failed: number;
+  costAmount: number;
+  costCurrency: string;
+}
+
+export interface AiCostSummary {
+  totalTasks: number;
+  totalSucceeded: number;
+  totalFailed: number;
+  totalCostAmount: number;
+  currency: string;
+}
+
+export interface AiCostReport {
+  workspaceId: string;
+  generatedAt: string;
+  summary: AiCostSummary;
+  items: AiCostItem[];
 }

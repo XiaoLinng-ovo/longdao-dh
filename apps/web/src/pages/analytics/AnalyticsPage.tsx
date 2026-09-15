@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { logOperation } from '../../services/operation-log';
 import { PageHeader } from '../../components/PageHeader';
 import { apiClient, apiMode } from '../../services/api-client';
-import type { AnalyticsReport, AnalyticsQuery } from '../../features/workspace/types';
+import type { AiCostReport, AnalyticsReport, AnalyticsQuery, AnalyticsView, AnalyticsViewCreateInput } from '../../features/workspace/types';
 
 type AnalyticsGetter = (query: AnalyticsQuery) => Promise<AnalyticsReport>;
 
@@ -14,6 +14,10 @@ type AnalyticsPageProps = {
   TrendChart: React.ComponentType<any>;
   Funnel: React.ComponentType<any>;
   getAnalytics?: AnalyticsGetter;
+  getAiCost?: () => Promise<AiCostReport>;
+  getViews?: () => Promise<AnalyticsView[]>;
+  saveView?: (input: AnalyticsViewCreateInput) => Promise<AnalyticsView>;
+  deleteView?: (id: string) => Promise<{ deleted: boolean; id: string }>;
 };
 
 function formatMoney(value: number): string {
@@ -30,11 +34,15 @@ function formatRoi(value: number): string {
   return value === 0 ? '0' : value.toFixed(2);
 }
 
-export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel, getAnalytics = apiClient.analytics.get }: AnalyticsPageProps) {
+export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel, getAnalytics = apiClient.analytics.get, getAiCost = apiClient.analytics.aiCost, getViews = apiClient.analytics.views.list, saveView = apiClient.analytics.views.save, deleteView = apiClient.analytics.views.remove }: AnalyticsPageProps) {
   const [period, setPeriod] = useState('近7天');
   const [product, setProduct] = useState('全部已选商品');
   const [applied, setApplied] = useState<string[]>([]);
   const [report, setReport] = useState<AnalyticsReport | null>(null);
+  const [aiCost, setAiCost] = useState<AiCostReport | null>(null);
+  const [views, setViews] = useState<AnalyticsView[]>([]);
+  const [viewName, setViewName] = useState('');
+  const [savingView, setSavingView] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -54,6 +62,22 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
     return () => { active = false; };
   }, [query, getAnalytics]);
 
+  useEffect(() => {
+    let active = true;
+    getAiCost()
+      .then((next) => { if (active) setAiCost(next); })
+      .catch(() => { if (active) setAiCost(null); });
+    return () => { active = false; };
+  }, [getAiCost]);
+
+  useEffect(() => {
+    let active = true;
+    getViews()
+      .then((next) => { if (active) setViews(next ?? []); })
+      .catch(() => { if (active) setViews([]); });
+    return () => { active = false; };
+  }, [getViews]);
+
   const summary = report?.summary;
   const metrics = [
     ['成交 GMV', summary ? formatMoney(summary.gmv) : '--', '实时累计'],
@@ -68,6 +92,31 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
   const suggestions = report?.suggestions ?? [];
   const channels = report?.channelContribution ?? [];
   const applySuggestion = (id: string) => { setApplied((current) => current.includes(id) ? current : [...current, id]); };
+
+  const handleSaveView = async () => {
+    if (!viewName.trim() || savingView) return;
+    setSavingView(true);
+    try {
+      const view = await saveView({ name: viewName.trim(), viewType: 'metric', config: { period, product } });
+      setViews((current) => [view, ...current.filter((item) => item.id !== view.id)]);
+      setViewName('');
+      notify('分析视图已保存');
+    } catch {
+      notify('分析视图保存失败');
+    } finally {
+      setSavingView(false);
+    }
+  };
+
+  const handleDeleteView = async (id: string) => {
+    try {
+      await deleteView(id);
+      setViews((current) => current.filter((item) => item.id !== id));
+      notify('分析视图已删除');
+    } catch {
+      notify('分析视图删除失败');
+    }
+  };
 
   return <>
     <PageHeader
@@ -123,6 +172,44 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
       ) : (
         <div className="channel-empty" role="status">暂无渠道贡献数据</div>
       )}
+    </Card>
+
+    <Card title="保存的分析视图" subtitle="将当前维度组合保存为可复用评价视图">
+      <div className="inline-form">
+        <input aria-label="分析视图名称" placeholder="例如：近7天全局 ROI" value={viewName} onChange={(event) => setViewName(event.target.value)} />
+        <button className="btn" onClick={() => void handleSaveView()} disabled={savingView || !viewName.trim()} data-testid="analytics.views.save">{savingView ? '保存中...' : '保存视图'}</button>
+      </div>
+      {views.length ? (
+        <div className="table-panel">
+          <table>
+            <thead><tr><th>名称</th><th>类型</th><th>操作</th></tr></thead>
+            <tbody>
+              {views.map((view) => (
+                <tr key={view.id}>
+                  <td>{view.name}</td>
+                  <td>{view.viewType}</td>
+                  <td><button className="btn outline" onClick={() => void handleDeleteView(view.id)}>删除</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <div className="empty" role="status">暂无保存的分析视图</div>}
+    </Card>
+
+    <Card title="AI 成本分析" subtitle="按供应商、模型与 Prompt 版本聚合生成任务的成本与成功率">
+      {aiCost?.items?.length ? (
+        <div className="table-panel">
+          <table>
+            <thead><tr><th>供应商</th><th>模型</th><th>Prompt 版本</th><th>任务</th><th>成功</th><th>失败</th><th>成本</th></tr></thead>
+            <tbody>
+              {aiCost.items.map((item, index) => (
+                <tr key={index}><td>{item.provider}</td><td>{item.model}</td><td>{item.promptVersion || '—'}</td><td>{item.tasks}</td><td>{item.succeeded}</td><td>{item.failed}</td><td>¥{item.costAmount.toFixed(2)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <div className="empty" role="status">暂无 AI 成本数据</div>}
     </Card>
 
     <Card title="智能增长建议" subtitle="基于当前数据自动生成">

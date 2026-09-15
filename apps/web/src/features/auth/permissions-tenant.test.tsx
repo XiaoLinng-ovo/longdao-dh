@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { PERMISSIONS, can } from './permissions';
+import type { Role } from './roles';
+import { RoleProvider } from './useRole';
+import { AuthSessionProvider } from './auth-session';
+import { PlatformStateProvider } from '../../app/usePlatformState';
+import { PlatformDataProvider } from '../../services/data/platform-data-provider';
+import { PlatformRouter } from '../../app/router';
+import { AppShell } from '../../layouts/AppShell/AppShell';
+import { defaultPersistedWorkflow } from '../../app/types';
+
+function renderRouterAt(role: Role, path: string) {
+  return render(<PlatformRouter />, {
+    wrapper: ({ children }) => (
+      <RoleProvider initialRole={role}>
+        <AuthSessionProvider>
+          <PlatformStateProvider>
+            <PlatformDataProvider>
+              <MemoryRouter initialEntries={[path]}>{children}</MemoryRouter>
+            </PlatformDataProvider>
+          </PlatformStateProvider>
+        </AuthSessionProvider>
+      </RoleProvider>
+    ),
+  });
+}
+
+describe('role permission matrix', () => {
+  it('grants brand operators product write but not finance', () => {
+    expect(can('brand_operator', PERMISSIONS.productsWrite)).toBe(true);
+    expect(can('brand_operator', PERMISSIONS.financeRead)).toBe(false);
+  });
+
+  it('keeps creators out of campaign writes', () => {
+    expect(can('creator', PERMISSIONS.campaignsWrite)).toBe(false);
+  });
+
+  it('grants agency operators finance access', () => {
+    expect(can('agency_operator', PERMISSIONS.financeRead)).toBe(true);
+  });
+
+  it('grants the platform admin every known permission', () => {
+    expect(Object.values(PERMISSIONS).every((permission) => can('platform_admin', permission))).toBe(true);
+  });
+});
+
+describe('platform state finance exposure', () => {
+  function renderAppShellAt(role: Role, path: string) {
+    return render(
+      <MemoryRouter initialEntries={[path]}>
+        <AppShell role={role} setRole={() => undefined} state={defaultPersistedWorkflow} notify={() => undefined}>
+          {null}
+        </AppShell>
+      </MemoryRouter>,
+    );
+  }
+
+  it('hides the finance nav from brand operators', () => {
+    renderAppShellAt('brand_operator', '/dashboard');
+    expect(screen.queryByRole('link', { name: /财务看板/ })).not.toBeInTheDocument();
+  });
+
+  it('exposes the finance nav to agency operators', () => {
+    renderAppShellAt('agency_operator', '/dashboard');
+    expect(screen.getByRole('link', { name: /财务看板/ })).toBeInTheDocument();
+  });
+
+  it('exposes the finance nav to platform admins', () => {
+    renderAppShellAt('platform_admin', '/dashboard');
+    expect(screen.getByRole('link', { name: /财务看板/ })).toBeInTheDocument();
+  });
+
+  it('renders a finance denial page for brand operators', async () => {
+    renderRouterAt('brand_operator', '/finance');
+    await waitFor(() => expect(screen.getByRole('heading', { name: '暂无财务看板权限' })).toBeInTheDocument());
+  });
+
+  it('renders the finance dashboard for agency operators', async () => {
+    renderRouterAt('agency_operator', '/finance');
+    await waitFor(() => expect(screen.getByRole('heading', { name: '经营与财务看板' })).toBeInTheDocument());
+  });
+
+  it('renders the finance dashboard for platform admins', async () => {
+    renderRouterAt('platform_admin', '/finance');
+    await waitFor(() => expect(screen.getByRole('heading', { name: '经营与财务看板' })).toBeInTheDocument());
+  });
+});

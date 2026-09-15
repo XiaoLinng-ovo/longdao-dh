@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { apiMode } from '../../services/api-client';
-import { serverAuth, type SessionState } from '../../services/server-api';
+import { serverAuth, type ServerAuth, type SessionState } from '../../services/server-api';
 
 export type AuthStatus = 'idle' | 'checking' | 'authenticated' | 'anonymous';
 
@@ -13,9 +13,14 @@ export interface AuthSessionValue {
   logout(): Promise<void>;
 }
 
+export interface AuthSessionProviderProps extends PropsWithChildren {
+  /** Test seam for server-mode auth switching; defaults to the env-driven serverAuth client. */
+  auth?: ServerAuth;
+}
+
 const AuthSessionContext = createContext<AuthSessionValue | null>(null);
 
-export function AuthSessionProvider({ children }: PropsWithChildren) {
+export function AuthSessionProvider({ children, auth = serverAuth }: AuthSessionProviderProps) {
   const [status, setStatus] = useState<AuthStatus>(apiMode === 'server' ? 'checking' : 'authenticated');
   const [session, setSession] = useState<SessionState | null>(null);
   const [error, setError] = useState('');
@@ -23,32 +28,32 @@ export function AuthSessionProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     if (apiMode !== 'server') return;
     let active = true;
-    serverAuth.me()
+    auth.me()
       .then((me) => { if (!active) return; setSession(me); setStatus(me ? 'authenticated' : 'anonymous'); })
       .catch(() => { if (active) { setSession(null); setStatus('anonymous'); } });
     return () => { active = false; };
-  }, []);
+  }, [auth]);
 
   const login = useCallback(async (email: string, password: string) => {
     setError('');
     try {
-      const next = await serverAuth.login(email, password);
+      const next = await auth.login(email, password);
       setSession(next);
       setStatus('authenticated');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '登录失败，请检查账号或密码。');
       throw cause;
     }
-  }, []);
+  }, [auth]);
 
   const logout = useCallback(async () => {
     try {
-      await serverAuth.logout();
+      await auth.logout();
     } finally {
       setSession(null);
       setStatus('anonymous');
     }
-  }, []);
+  }, [auth]);
 
   const value = useMemo<AuthSessionValue>(() => ({ mode: apiMode, status, session, error, login, logout }), [status, session, error, login, logout]);
   return <AuthSessionContext.Provider value={value}>{children}</AuthSessionContext.Provider>;

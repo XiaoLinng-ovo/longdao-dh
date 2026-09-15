@@ -8,6 +8,26 @@ import type {
   GenerationTask,
   GenerationTaskListInput,
   PlatformAsset,
+  PlatformConnection,
+  PlatformConnectionCreateInput,
+  PlatformConnectionListInput,
+  PlatformConnectionSyncMaterialsResult,
+  PlatformConnectionSyncStatus,
+  CampaignPerformanceReport,
+  AnalyticsView,
+  AnalyticsViewCreateInput,
+  AnalyticsViewListInput,
+  AnalyticsViewUpdateInput,
+  OrderRefundInput,
+  PromptKind,
+  PromptStatus,
+  PromptTemplate,
+  PromptVersion,
+  PromptTemplateListInput,
+  PromptTemplateCreateInput,
+  PromptTemplateUpdateInput,
+  PromptVersionCreateInput,
+  AiCostReport,
   FissionAsset,
   FissionInput,
   Product,
@@ -15,6 +35,15 @@ import type {
   VideoFilters,
   VideoMaterial,
 } from '../features/workspace/types';
+import type {
+  Budget,
+  Category,
+  Channel,
+  Creator,
+  Order,
+  AttributionRecord,
+  Workflow,
+} from '@longdao/contracts';
 import type { MockApi, MockRequestOptions } from './mock-api';
 
 type ApiEnvelope<T> = { data: T; error: null | { code?: string; message?: string; details?: unknown }; requestId?: string };
@@ -116,6 +145,37 @@ type ServerFinanceResponse = {
   items: Array<{ id: string; name: string; budget: number | string; spend: number | string; gmv: number | string; roi: number | string; status: string }>;
 };
 
+type ServerCampaignPerformance = {
+  workspaceId: string;
+  currency: string;
+  timezone: string;
+  generatedAt: string;
+  summary: {
+    spend: number | string;
+    storedGmv: number | string;
+    netGmv: number | string;
+    grossGmv: number | string;
+    refundAmount: number | string;
+    refundRate: number | string;
+    orders: number | string;
+    roi: number | string;
+  };
+  items: Array<{
+    id: string;
+    name: string;
+    status: string;
+    spend: number | string;
+    storedGmv: number | string;
+    orders: number | string;
+    netGmv: number | string;
+    grossGmv: number | string;
+    refundAmount: number | string;
+    refundRate: number | string;
+    roi: number | string;
+    updatedAt: string | null;
+  }>;
+};
+
 type ServerAnalyticsOverview = {
   workspaceId: string;
   periodStart: string;
@@ -133,6 +193,93 @@ type ServerAnalyticsOverview = {
 type ServerProductPage = { items?: ServerProduct[]; total?: number; pageInfo?: unknown } | ServerProduct[];
 type ServerCampaignPage = { items?: ServerCampaign[]; total?: number; pageInfo?: unknown } | ServerCampaign[];
 type ServerVideoMaterialPage = { items?: ServerVideoMaterial[]; total?: number; pageInfo?: unknown } | ServerVideoMaterial[];
+type ServerPlatformConnection = {
+  id: string;
+  platformCode: string;
+  displayName: string;
+  status: string;
+  authState?: string;
+  lastSyncAt?: string | null;
+  lastError?: string | null;
+  metadata?: Record<string, unknown>;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+type ServerPlatformConnectionPage = { items?: ServerPlatformConnection[]; total?: number; pageInfo?: unknown } | ServerPlatformConnection[];
+
+type ServerPlatformConnectionSyncMaterials = {
+  accepted?: boolean;
+  jobId?: string;
+  connectionId?: string;
+  platformCode?: string;
+};
+
+type ServerPlatformConnectionSyncStatus = {
+  id?: string;
+  status: string;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  details?: unknown;
+};
+type ServerResourcePage<T> = { items?: T[]; total?: number; pageInfo?: unknown } | T[];
+
+type ServerOrder = {
+  id: string;
+  workspaceId: string;
+  platform: string;
+  externalOrderId: string;
+  productId?: string | null;
+  campaignId?: string | null;
+  amount: number | string;
+  amountMinor?: number | string | null;
+  currency: string;
+  status: Order['status'];
+  refundAmount: number | string;
+  refundAmountMinor?: number | string | null;
+  orderedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+function mapOrder(record: ServerOrder): Order {
+  return {
+    id: record.id,
+    workspaceId: record.workspaceId,
+    platform: record.platform,
+    externalOrderId: record.externalOrderId,
+    productId: record.productId ?? null,
+    campaignId: record.campaignId ?? null,
+    amount: asNumber(record.amountMinor ?? record.amount),
+    currency: record.currency,
+    status: record.status,
+    refundAmount: asNumber(record.refundAmountMinor ?? record.refundAmount),
+    orderedAt: record.orderedAt ?? null,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function toResourceItems<T>(data: ServerResourcePage<T>): T[] {
+  return Array.isArray(data) ? data : (data.items ?? []);
+}
+
+function mapBudgetFromCampaign(campaign: ServerCampaign): Budget {
+  const status: Budget['status'] = campaign.status === 'active' ? 'active' : campaign.status === 'paused' ? 'paused' : 'closed';
+  return {
+    id: campaign.id,
+    workspaceId: campaign.workspaceId,
+    campaignId: campaign.id,
+    channel: campaign.adAccountId ?? 'all',
+    amount: asNumber(campaign.dailyBudget),
+    spent: asNumber(campaign.spend),
+    startAt: campaign.startAt,
+    endAt: campaign.endAt,
+    status,
+    createdAt: campaign.createdAt,
+    updatedAt: campaign.updatedAt,
+  };
+}
 function queryString(filters: Record<string, string | undefined>): string {
   const params = new URLSearchParams();
   Object.entries(filters).forEach(([key, value]) => { if (value) params.set(key, value); });
@@ -257,6 +404,64 @@ function mapGenerationTask(record: ServerGenerationTask): GenerationTask {
     updatedAt: record.updatedAt,
   };
 }
+function mapPlatformConnection(record: ServerPlatformConnection): PlatformConnection {
+  return {
+    id: record.id,
+    platformCode: record.platformCode,
+    displayName: record.displayName,
+    status: record.status,
+    authState: record.authState ?? 'unauthorized',
+    lastSyncAt: record.lastSyncAt ?? null,
+    lastError: record.lastError ?? null,
+    metadata: record.metadata,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function mapPlatformConnectionSyncMaterials(record: ServerPlatformConnectionSyncMaterials, id: string): PlatformConnectionSyncMaterialsResult {
+  return {
+    accepted: Boolean(record.accepted),
+    jobId: record.jobId ?? '',
+    connectionId: record.connectionId ?? id,
+    platformCode: record.platformCode ?? '',
+  };
+}
+
+function mapPlatformConnectionSync(record: ServerPlatformConnectionSyncStatus): PlatformConnectionSyncStatus {
+  return {
+    id: record.id,
+    status: record.status,
+    lastSyncAt: record.lastSyncAt ?? null,
+    lastError: record.lastError ?? null,
+    details: record.details,
+  };
+}
+
+type ServerAnalyticsView = {
+  id: string;
+  workspaceId: string;
+  name: string;
+  viewType: AnalyticsView['viewType'];
+  config: Record<string, unknown>;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+function mapAnalyticsView(record: ServerAnalyticsView): AnalyticsView {
+  return {
+    id: record.id,
+    workspaceId: record.workspaceId,
+    name: record.name,
+    viewType: record.viewType,
+    config: record.config ?? {},
+    createdBy: record.createdBy,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
 function newIdempotencyKey(): string {
   const cryptoImpl = globalThis.crypto;
   return typeof cryptoImpl?.randomUUID === 'function'
@@ -284,6 +489,23 @@ export function createServerApi({ baseUrl, fetchImpl = fetch }: ServerApiOptions
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body ?? {}),
     });
+
+  const put = <T>(path: string, body: unknown): Promise<T> =>
+    request<T>(path, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+    });
+
+  const patch = <T>(path: string, body: unknown): Promise<T> =>
+    request<T>(path, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+    });
+
+  const del = <T>(path: string): Promise<T> =>
+    request<T>(path, { method: 'DELETE' });
 
   return {
     products: {
@@ -380,6 +602,20 @@ export function createServerApi({ baseUrl, fetchImpl = fetch }: ServerApiOptions
           budget: asNumber(item.dailyBudget),
         }));
       },
+      orders: async (id: string, options?: MockRequestOptions) => {
+        const data = await request<ServerResourcePage<ServerOrder>>(`/api/v1/campaigns/${id}/orders`);
+        const items = toResourceItems(data);
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return [];
+        return items.map(mapOrder);
+      },
+      attributions: async (id: string, options?: MockRequestOptions) => {
+        const data = await request<ServerResourcePage<AttributionRecord>>(`/api/v1/campaigns/${id}/attributions`);
+        const items = toResourceItems(data);
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return [];
+        return items;
+      },
     },
     assets: {
       list: async (options?: MockRequestOptions) => {
@@ -403,8 +639,117 @@ export function createServerApi({ baseUrl, fetchImpl = fetch }: ServerApiOptions
         if (input?.empty) return [];
         return items.map(mapGenerationTask);
       },
+      get: async (id: string, options?: MockRequestOptions) => {
+        const record = await request<ServerGenerationTask>(`/api/v1/generation-tasks/${id}`);
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) throw new Error('Server generation task not found');
+        return mapGenerationTask(record);
+      },
+      cancel: async (id: string, options?: MockRequestOptions) => {
+        const record = await post<ServerGenerationTask>(`/api/v1/generation-tasks/${id}/cancel`, {});
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) throw new Error('Server generation task not found');
+        return mapGenerationTask(record);
+      },
+      retry: async (id: string, options?: MockRequestOptions) => {
+        const record = await post<ServerGenerationTask>(`/api/v1/generation-tasks/${id}/retry`, {});
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) throw new Error('Server generation task not found');
+        return mapGenerationTask(record);
+      },
+    },
+    prompts: {
+      list: async (input?: PromptTemplateListInput & MockRequestOptions) => {
+        const data = await request<{ items: PromptTemplate[] } | PromptTemplate[]>(`/api/v1/prompts${queryString({
+          page: String(input?.page ?? 1),
+          pageSize: String(input?.pageSize ?? 20),
+          kind: input?.kind,
+          status: input?.status,
+        })}`);
+        const items = Array.isArray(data) ? data : (data.items ?? []);
+        if (input?.fail) throw new Error('Server API request failed');
+        if (input?.empty) return [];
+        return items;
+      },
+      get: async (id: string, options?: MockRequestOptions) => {
+        const record = await request<PromptTemplate>(`/api/v1/prompts/${id}`);
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) throw new Error('Server prompt template not found');
+        return record;
+      },
+      create: async (input: PromptTemplateCreateInput & MockRequestOptions) => {
+        const record = await post<PromptTemplate>('/api/v1/prompts', {
+          name: input.name,
+          kind: input.kind,
+          description: input.description,
+          systemPrompt: input.systemPrompt,
+          userPrompt: input.userPrompt,
+          variables: input.variables,
+          changelog: input.changelog,
+        });
+        if (input.fail) throw new Error('Server API request failed');
+        return record;
+      },
+      update: async (id: string, input: PromptTemplateUpdateInput & MockRequestOptions) => {
+        const record = await patch<PromptTemplate>(`/api/v1/prompts/${id}`, input);
+        if (input.fail) throw new Error('Server API request failed');
+        return record;
+      },
+      createVersion: async (id: string, input: PromptVersionCreateInput & MockRequestOptions) => {
+        const record = await post<PromptVersion>(`/api/v1/prompts/${id}/versions`, input);
+        if (input.fail) throw new Error('Server API request failed');
+        return record;
+      },
+      remove: async (id: string, options?: MockRequestOptions) => {
+        const record = await request<{ deleted: boolean; id: string }>(`/api/v1/prompts/${id}`, { method: 'DELETE' });
+        if (options?.fail) throw new Error('Server API request failed');
+        return record;
+      },
     },
     analytics: {
+      campaignPerformance: async (options?: MockRequestOptions): Promise<CampaignPerformanceReport> => {
+        const report = await request<ServerCampaignPerformance>('/api/v1/analytics/campaign-performance');
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return {
+          workspaceId: '',
+          currency: 'CNY',
+          timezone: 'Asia/Shanghai',
+          generatedAt: new Date().toISOString(),
+          summary: { spend: 0, storedGmv: 0, netGmv: 0, grossGmv: 0, refundAmount: 0, refundRate: 0, orders: 0, roi: 0 },
+          items: [],
+        };
+        const number = (value: number | string): number => asNumber(value);
+        return {
+          workspaceId: report.workspaceId,
+          currency: report.currency,
+          timezone: report.timezone,
+          generatedAt: report.generatedAt,
+          summary: {
+            spend: number(report.summary.spend),
+            storedGmv: number(report.summary.storedGmv),
+            netGmv: number(report.summary.netGmv),
+            grossGmv: number(report.summary.grossGmv),
+            refundAmount: number(report.summary.refundAmount),
+            refundRate: number(report.summary.refundRate),
+            orders: number(report.summary.orders),
+            roi: number(report.summary.roi),
+          },
+          items: report.items.map((item) => ({
+            id: item.id,
+            name: item.name,
+            status: item.status,
+            spend: number(item.spend),
+            storedGmv: number(item.storedGmv),
+            orders: number(item.orders),
+            netGmv: number(item.netGmv),
+            grossGmv: number(item.grossGmv),
+            refundAmount: number(item.refundAmount),
+            refundRate: number(item.refundRate),
+            roi: number(item.roi),
+            updatedAt: item.updatedAt,
+          })),
+        };
+      },
       get: async (input: AnalyticsQuery & MockRequestOptions) => {
         const period = input.period === '30d' || input.period === '近30天' ? '30d' : '7d';
         const productId = input.productId && input.productId !== '全部已选商品' ? input.productId : undefined;
@@ -428,6 +773,64 @@ export function createServerApi({ baseUrl, fetchImpl = fetch }: ServerApiOptions
           channelContribution: report.channelContribution ?? [],
           suggestions: report.suggestions ?? [],
         };
+      },
+      export: async (period: string, options?: MockRequestOptions) => {
+        if (options?.fail) throw new Error('Server API request failed');
+        const days = period === '30d' ? '30d' : '7d';
+        const response = await fetchImpl(`${root}/api/v1/analytics/export?period=${days}`, { credentials: 'include' });
+        if (!response.ok) throw new Error(`API request failed (${response.status})`);
+        const text = await response.text();
+        if (options?.empty) return '';
+        return text;
+      },
+      aiCost: async (options?: MockRequestOptions) => {
+        const report = await request<AiCostReport>('/api/v1/analytics/ai-cost');
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return { workspaceId: '', generatedAt: new Date().toISOString(), summary: { totalTasks: 0, totalSucceeded: 0, totalFailed: 0, totalCostAmount: 0, currency: 'CNY' }, items: [] };
+        return report;
+      },
+      views: {
+        list: async (input?: AnalyticsViewListInput & MockRequestOptions) => {
+          const data = await request<ServerResourcePage<ServerAnalyticsView>>(
+            `/api/v1/analytics/views${queryString({
+              page: String(input?.page ?? 1),
+              pageSize: String(input?.pageSize ?? 20),
+              viewType: input?.viewType,
+            })}`,
+          );
+          const items = toResourceItems(data);
+          if (input?.fail) throw new Error('Server API request failed');
+          if (input?.empty) return [];
+          return items.map(mapAnalyticsView);
+        },
+        get: async (id: string, options?: MockRequestOptions) => {
+          const record = await request<ServerAnalyticsView>(`/api/v1/analytics/views/${id}`);
+          if (options?.fail) throw new Error('Server API request failed');
+          return mapAnalyticsView(record);
+        },
+        save: async (input: AnalyticsViewCreateInput & MockRequestOptions) => {
+          const record = await post<ServerAnalyticsView>('/api/v1/analytics/views', {
+            name: input.name,
+            viewType: input.viewType,
+            config: input.config,
+          });
+          if (input.fail) throw new Error('Server API request failed');
+          return mapAnalyticsView(record);
+        },
+        update: async (id: string, input: AnalyticsViewUpdateInput & MockRequestOptions) => {
+          const record = await put<ServerAnalyticsView>(`/api/v1/analytics/views/${id}`, {
+            name: input.name,
+            viewType: input.viewType,
+            config: input.config,
+          });
+          if (input.fail) throw new Error('Server API request failed');
+          return mapAnalyticsView(record);
+        },
+        remove: async (id: string, options?: MockRequestOptions) => {
+          const record = await del<{ deleted: boolean; id: string }>(`/api/v1/analytics/views/${id}`);
+          if (options?.fail) throw new Error('Server API request failed');
+          return record;
+        },
       },
     },
     dashboard: {
@@ -477,6 +880,113 @@ export function createServerApi({ baseUrl, fetchImpl = fetch }: ServerApiOptions
             status: item.status,
           })),
         };
+      },
+    },
+    workflows: {
+      list: async (options?: MockRequestOptions) => {
+        const data = await request<ServerResourcePage<Workflow>>('/api/v1/workflows');
+        const items = toResourceItems(data);
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return [];
+        return items;
+      },
+    },
+    categories: {
+      list: async (options?: MockRequestOptions) => {
+        const data = await request<ServerResourcePage<Category>>('/api/v1/categories');
+        const items = toResourceItems(data);
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return [];
+        return items;
+      },
+    },
+    channels: {
+      list: async (options?: MockRequestOptions) => {
+        const data = await request<ServerResourcePage<Channel>>('/api/v1/channels');
+        const items = toResourceItems(data);
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return [];
+        return items;
+      },
+    },
+    creators: {
+      list: async (options?: MockRequestOptions) => {
+        const data = await request<ServerResourcePage<Creator>>('/api/v1/creators');
+        const items = toResourceItems(data);
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return [];
+        return items;
+      },
+    },
+    orders: {
+      list: async (options?: MockRequestOptions) => {
+        const data = await request<ServerResourcePage<ServerOrder>>('/api/v1/orders');
+        const items = toResourceItems(data);
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return [];
+        return items.map(mapOrder);
+      },
+      refund: async (id: string, input: OrderRefundInput & MockRequestOptions) => {
+        const record = await post<ServerOrder>(`/api/v1/orders/${id}/refund`, {
+          status: input.status,
+          refundAmount: input.refundAmount,
+        });
+        if (input.fail) throw new Error('Server API request failed');
+        return mapOrder(record);
+      },
+    },
+    budgets: {
+      list: async (options?: MockRequestOptions) => {
+        const data = await request<ServerResourcePage<ServerCampaign>>('/api/v1/campaigns');
+        const items = toResourceItems(data);
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return [];
+        return items.map(mapBudgetFromCampaign);
+      },
+    },    platformConnections: {
+      list: async (input?: PlatformConnectionListInput) => {
+        const data = await request<ServerPlatformConnectionPage>(`/api/v1/platform-connections${queryString({
+          page: String(input?.page ?? 1),
+          pageSize: String(input?.pageSize ?? 20),
+          status: input?.status,
+          platformCode: input?.platformCode,
+        })}`);
+        const items = Array.isArray(data) ? data : (data.items ?? []);
+        if (input?.fail) throw new Error('Server API request failed');
+        if (input?.empty) return [];
+        return items.map(mapPlatformConnection);
+      },
+      create: async (input: PlatformConnectionCreateInput) => {
+        const record = await post<ServerPlatformConnection>('/api/v1/platform-connections', {
+          platformCode: input.platformCode,
+          displayName: input.displayName,
+          metadata: input.metadata,
+        });
+        return mapPlatformConnection(record);
+      },
+      authorize: async (id: string) => {
+        const record = await post<ServerPlatformConnection>(`/api/v1/platform-connections/${id}/authorize`, {});
+        return mapPlatformConnection(record);
+      },
+      refreshAuthorized: async (id: string) => {
+        const record = await post<ServerPlatformConnection>(`/api/v1/platform-connections/${id}/refresh-authorized`, {});
+        return mapPlatformConnection(record);
+      },
+      revoke: async (id: string) => {
+        const record = await post<ServerPlatformConnection>(`/api/v1/platform-connections/${id}/revoke`, {});
+        return mapPlatformConnection(record);
+      },
+      sync: async (id: string) => {
+        const record = await post<ServerPlatformConnectionSyncStatus>(`/api/v1/platform-connections/${id}/sync`, {});
+        return mapPlatformConnectionSync(record);
+      },
+      syncMaterials: async (id: string) => {
+        const record = await post<ServerPlatformConnectionSyncMaterials>(/api/v1/platform-connections//sync-materials, {});
+        return mapPlatformConnectionSyncMaterials(record, id);
+      },
+      syncStatus: async (id: string) => {
+        const record = await request<ServerPlatformConnectionSyncStatus>(`/api/v1/platform-connections/${id}/sync-status`);
+        return mapPlatformConnectionSync(record);
       },
     },
   };

@@ -8,9 +8,16 @@ import { ServerLogin } from '../pages/auth/ServerLogin';
 import { AppShell } from '../layouts/AppShell/AppShell';
 import { Card, Funnel, Stat, Status, TrendChart } from '../components/ui';
 import { DashboardPage } from '../pages/dashboard/DashboardPage';
+import { DataBoundDashboard } from '../pages/dashboard/DataBoundDashboard';
+import { QueryBoundDashboard } from '../pages/dashboard/QueryBoundDashboard';
 import { OperationsPage } from '../pages/operations/OperationsPage';
 import { FinancePage } from '../pages/finance/FinancePage';
+import { PlatformConnectionsPage } from '../pages/platform-connections/PlatformConnectionsPage';
+import { PromptManagementPage } from '../pages/prompts/PromptManagementPage';
+import { GenerationTasksPage } from '../pages/generation-tasks/GenerationTasksPage';
+import { CampaignPerformancePage } from '../pages/campaign-performance/CampaignPerformancePage';
 import { SettingsPage } from '../pages/settings/SettingsPage';
+import { SchemaFormTableDemo } from '../pages/settings/SchemaFormTableDemo';
 import { AdflowPage } from '../pages/adflow/AdflowPage';
 import { AnalyticsPage } from '../pages/analytics/AnalyticsPage';
 import { usePlatformState } from './usePlatformState';
@@ -22,21 +29,29 @@ export function PlatformRouter() {
   const { mode, status, session } = useAuthSession();
   const { state, patch, notify, toast } = usePlatformState();
   const changeRole = (next: typeof role) => { setRole(next); logOperation('role.switch', next); };
+  const isServerMode = mode === 'server';
 
   useEffect(() => {
-    if (mode === 'server' && session?.role) setRole(session.role);
-  }, [mode, session?.role, setRole]);
+    if (isServerMode && session?.role) setRole(session.role);
+  }, [isServerMode, session?.role, setRole]);
 
-  if (mode === 'server' && status !== 'authenticated') {
+  if (isServerMode && status !== 'authenticated') {
     if (status === 'checking') return <div className="state-page"><span className="state-icon">⌛</span><h2>正在连接服务</h2><p>正在校验登录会话…</p></div>;
     return <ServerLogin />;
   }
 
+  const dataBoundDashboard = <DataBoundDashboard Stat={Stat} />;
+  const legacyDashboard = <DashboardPage Card={Card} Stat={Stat} Status={Status} />;
+  const dashboardRoute = isServerMode ? dataBoundDashboard : legacyDashboard;
+
   return <AppShell role={role} setRole={changeRole} state={state} notify={notify}>
     {toast && <div className="toast" role="status">{toast}</div>}
     <Routes>
-      <Route path="/" element={<Navigate to="/dashboard" replace />} />
-      <Route path="/dashboard" element={<DashboardPage Card={Card} Stat={Stat} Status={Status} />} />
+      <Route path="/" element={isServerMode ? dataBoundDashboard : <Navigate to="/dashboard" replace />} />
+      <Route path="/dashboard" element={dashboardRoute} />
+      <Route path="/dashboard/legacy" element={legacyDashboard} />
+      <Route path="/dashboard/data" element={<DataBoundDashboard Stat={Stat} />} />
+      <Route path="/dashboard/query" element={<QueryBoundDashboard Stat={Stat} />} />
       <Route path="/product-selection" element={<ProductRoute state={state} patch={patch} notify={notify} />} />
       <Route path="/video-materials" element={<VideoRoute state={state} patch={patch} notify={notify} />} />
       <Route path="/content-fission" element={<FissionRoute state={state} patch={patch} notify={notify} />} />
@@ -44,6 +59,10 @@ export function PlatformRouter() {
       <Route path="/analytics" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><AnalyticsPage state={state} notify={notify} Card={Card} Status={Status} TrendChart={TrendChart} Funnel={Funnel} /></PermissionGate>} />
       <Route path="/operations" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><OperationsPage state={state} Card={Card} Stat={Stat} /></PermissionGate>} />
       <Route path="/finance" element={role === 'brand_operator' ? <ForbiddenPage /> : <PermissionGate role={role} permission={PERMISSIONS.financeRead}><FinancePage state={state} Card={Card} Stat={Stat} /></PermissionGate>} />
+      <Route path="/settings/schema-demo" element={<SchemaFormTableDemo />} />
+      <Route path="/platform-connections" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><PlatformConnectionsPage /></PermissionGate>} />
+      <Route path="/prompts" element={<PermissionGate role={role} permission={PERMISSIONS.contentRead}><PromptManagementPage /></PermissionGate>} />
+      <Route path="/campaign-performance" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><CampaignPerformancePage /></PermissionGate>} /><Route path="/generation-tasks" element={<PermissionGate role={role} permission={PERMISSIONS.contentRead}><GenerationTasksPage /></PermissionGate>} />
       <Route path="/settings" element={<SettingsPage role={role} setRole={changeRole} notify={notify} Card={Card} Status={Status} />} />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>

@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { AnalyticsPage } from './AnalyticsPage';
-import type { AnalyticsReport } from '../../features/workspace/types';
+import type { AnalyticsReport, AnalyticsView, AnalyticsViewCreateInput } from '../../features/workspace/types';
 
 const Card = ({ title, children }: { title?: string; children: ReactNode }) => <section><h3>{title}</h3>{children}</section>;
 const Status = ({ children, tone }: { children: ReactNode; tone?: string }) => <span data-tone={tone}>{children}</span>;
@@ -39,6 +39,9 @@ const defaultProps = {
   Status,
   TrendChart,
   Funnel,
+  getViews: vi.fn().mockResolvedValue([]),
+  saveView: vi.fn(async (input: AnalyticsViewCreateInput): Promise<AnalyticsView> => ({ id: 'v1', workspaceId: 'ws-1', name: input.name, viewType: input.viewType, config: input.config, createdBy: 'u1', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' })),
+  deleteView: vi.fn().mockResolvedValue({ deleted: true, id: 'v1' }),
 };
 
 describe('AnalyticsPage', () => {
@@ -84,6 +87,22 @@ describe('AnalyticsPage', () => {
     fireEvent.click(screen.getByTestId('analytics.suggestion.s2'));
     expect(screen.getByTestId('analytics.suggestion.s2')).toBeDisabled();
     expect(screen.getByTestId('analytics.suggestion.s2')).toHaveTextContent('已应用');
+  });
+
+  it('saves and deletes an analytics view', async () => {
+    const notify = vi.fn();
+    const getViews = vi.fn().mockResolvedValue([]);
+    render(<AnalyticsPage {...defaultProps} notify={notify} getViews={getViews} getAnalytics={vi.fn().mockResolvedValue(emptyReport)} />);
+    await waitFor(() => expect(screen.getByText('暂无保存的分析视图')).toBeInTheDocument());
+
+    fireEvent.change(screen.getByPlaceholderText('例如：近7天全局 ROI'), { target: { value: '近7天全局 ROI' } });
+    fireEvent.click(screen.getByTestId('analytics.views.save'));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('分析视图已保存'));
+    expect(screen.getByText('近7天全局 ROI')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('分析视图已删除'));
+    expect(screen.queryByText('近7天全局 ROI')).not.toBeInTheDocument();
   });
 
   it('exposes the full empty states when there is no data', async () => {

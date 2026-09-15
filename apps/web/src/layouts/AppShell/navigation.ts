@@ -11,6 +11,10 @@ export const navigationItems: NavigationItem[] = [
   { path: '/analytics', label: '营销分析', step: 'analysis', icon: '⌁' },
   { path: '/operations', label: '运营看板', icon: '▥', roles: ['brand_operator', 'agency_operator', 'platform_admin'] },
   { path: '/finance', label: '财务看板', icon: '¥', roles: ['agency_operator', 'platform_admin'] },
+  { path: '/prompts', label: '提示词管理', icon: '✎', roles: ['brand_operator', 'agency_operator', 'platform_admin'] },
+  { path: '/campaign-performance', label: '计划绩效', icon: '▦', roles: ['brand_operator', 'agency_operator', 'platform_admin'] },
+  { path: '/generation-tasks', label: '生成任务', icon: '⛭', roles: ['brand_operator', 'agency_operator', 'platform_admin', 'creator'] },
   { path: '/dashboard', label: '总览首页', icon: '⌂' },
+  { path: '/platform-connections', label: '平台连接', icon: '⇄', roles: ['platform_admin'] },
   { path: '/settings', label: '设置', icon: '⚙' },
 ];
