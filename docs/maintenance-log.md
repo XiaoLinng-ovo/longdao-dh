@@ -129,3 +129,67 @@
   - App 级测试新增"损坏状态清理"旁的刷新状态恢复用例。
 - 将 `docs/references/demo-feature-matrix.md` 剩余 `pending` 行全部改为 `verified`，当前矩阵 35/35 行均有对应 Vitest/Playwright 行为说明。
 - 验证：`npm run typecheck`、`npm run build`、`npm run test:web -- --run` 全部通过，Vitest 由 44 项提升到 48 项。
+
+## 2026-09-14 继续开发批次（指标口径/广告计划生命周期/生成任务控制）
+
+- 新增 `apps/server/src/modules/metric-definitions.ts`：统一 overall_roi、content_conversion_rate、budget_usage_rate、material_output_efficiency 的时区/币种/归因窗口/去重/退款口径，提供 `metricFreshness`（realtime/delayed/estimated）与 `netGmv`、`moneyMinor` 金额助手。
+- `analytics.ts` 的 overview 增加 timezone、freshness、attributionWindow，并新增 `GET /api/v1/analytics/metric-definitions`。
+- 广告计划生命周期扩展：`campaign-state.ts` 新增 withdraw（pending_review -> draft）、fail（active -> failed），reject 允许从 approved 受限回退；`campaigns.ts` 增加 `sync_status AS "syncStatus"`。
+- 新增迁移 `0019_campaign_sync_withdraw_fail.sql`（campaigns.sync_status 枚举 + campaign_events action 约束扩展）、`0020_generation_controls.sql`（generation_tasks.timeout_seconds/max_retries）。
+- 生成任务控制：新增 `generation-controls.ts`（clampProgress/normalizeTimeout/normalizeMaxRetries）；`generation-tasks.ts` 创建任务持久化 timeoutSeconds/maxRetries，新增 `PATCH /api/v1/generation-tasks/:id/progress`。
+- 测试：新增 `tests/campaign-lifecycle.test.mts`、`tests/metric-definitions.test.mts`、`tests/generation-controls.test.mts`。
+- 验证：全仓 typecheck 通过；契约测试 56 tests 全部通过；Web Vitest 22 files / 92 tests 通过；Playwright E2E 2 tests 通过；0019/0020 迁移成功应用。
+
+## 2026-09-15 继续开发批次（真实投流同步 + 素材异步落地）
+
+- 新增 `0021_campaign_platform_context.sql`：`campaigns.platform_code`、`campaigns.source_platform_id`（外键到 source_platforms）与 workspace+platform 索引；迁移已应用到 longdao_commerce。
+- 新增 `campaign-sync-service.ts`：统一 campaign_metrics 的 upsert、campaigns.sync_status 更新、平台解析（未知平台回退 douyin）与 7 天同步窗口。
+- 新增 `workers/campaign-sync.ts` 与 `workers/material-processing.ts` 真实 processor：校验 payload、调用 mock adapter、按去重键落库、写回 synced/failed；`workers/register.ts` 已路由到真实逻辑。
+- `campaigns.ts` 创建计划支持 `platformCode`/`sourcePlatformId`，新增 `POST /api/v1/campaigns/:id/sync`（Redis 未配置返回 503 SYNC_UNAVAILABLE）。
+- `platform-connections.ts` 新增 `POST /api/v1/platform-connections/:id/sync-materials`（连接须已授权，Redis 未配置返回 503）。
+- 新增 `tests/campaign-sync-service.test.mts`：覆盖平台解析、同步窗口、两个 Worker 的 invalid payload 与未配置数据库 skip 分支。
+- 验证：Server typecheck 通过；契约测试 72 tests 全部通过；Web Vitest 22 files / 92 tests 通过；Playwright E2E 2 tests 通过；0021 迁移应用成功。
+
+## 2026-09-15 继续开发批次（保存视图与报表导出后端）
+
+- 新增 `0022_chart_views.sql` 并应用到 `longdao_commerce`。
+- 新增 `analytics-views.ts`：保存的图表视图支持 line/bar/funnel/table/metric，按 Workspace + name upsert，支持删除和审计。
+- 新增 `analytics-export.ts`：单测友好的 CSV 转义/构建函数，保证逗号、双引号、换行和 BOM 输出稳定。
+- 新增 `GET /api/v1/analytics/export`：按 7d/30d 导出当前 Workspace 投流计划汇总，金额统一最小单位，文件名 `analytics-7d.csv`/`analytics-30d.csv`。
+- 新增 `tests/analytics-views.test.mts`，契约测试总数 75。
+- 验证：Server typecheck 通过；契约测试 75 tests 全部通过；Web Vitest 22 files / 92 tests 通过；Playwright E2E 2 tests 通过。
+
+## 2026-09-15 继续开发批次（订单退款 + 计划订单归因 + 订单口径广告效果聚合）
+
+- 新增 `apps/server/src/modules/commerce-metrics.ts`：统一 roundMoney、toMinorUnits、fromMinorUnits、netAmount、refundRate、buildCampaignPerformance、summarizeCampaignPerformance、loadOrderForRefund、resolveRefundAmount、validateRefundAmount。
+- `analytics.ts` 新增 `GET /api/v1/analytics/campaign-performance`：按 orders 聚合净 GMV、退款、实收、退款率、ROI、订单数与归因订单数，并左连接 campaigns。
+- `catalog-extended/orders-attribution.ts` 新增 `POST /api/v1/orders/:id/refund`，支持金额必填、不能超过剩余可退金额、不能修改已完成/已退款订单，返回精确保留字符串金额与最小单位金额。
+- 同模块新增 `GET /api/v1/campaigns/:id/orders` 与 `GET /api/v1/campaigns/:id/attributions`。
+- `contracts.ts` 的 analytics/orders-attribution 主资源列表同步增加 campaign-performance、campaign-orders、campaign-attributions。
+- 新增 `tests/commerce-metrics.test.mts`，覆盖金额转换、退款校验和计划效果汇总。
+- 验证：全仓 typecheck 通过；契约测试 84 tests 全部通过；Web Vitest 22 files / 92 tests 通过；Playwright E2E 2 tests 通过；git diff --check 通过。
+
+## 2026-09-15 继续开发批次（保存视图单查/更新 + 订单金额最小单位迁移 + 报表订单口径）
+
+- `analytics-views.ts` 新增 `GET /api/v1/analytics/views/:id` 与 `PUT /api/v1/analytics/views/:id`，支持局部更新 name/viewType/config。
+- `contracts.ts` analytics 主资源补充 `views`、`export`。
+- `orders-attribution.ts` 订单字段由 float 迁移为字符串金额 + `amountMinor`/`refundAmountMinor` 最小单位，避免 JSON 金额精度问题。
+- `server-api.ts` 增加 `mapOrder`，从字符串或 minor 单位兼容解析 `Order`。
+- `analytics.ts` 的 `/api/v1/analytics/report` 使用订单表聚合出 orders、净 GMV、退款金额与退款率；无订单成交时回退计划口径。
+- 验证：全仓 typecheck 通过；契约测试 84 tests 全部通过；Web Vitest 22 files / 92 tests 通过；Playwright E2E 2 tests 通过；git diff --check 通过。
+
+## 2026-09-15 继续开发批次（前端生成任务页 + Analytics 保存视图 UI）
+
+- 修复 `apps/web/src/pages/generation-tasks/GenerationTasksPage.test.tsx` 的重复导出尾块，恢复为单一 `describe`，避免 TS1128。
+- 前后端数据层补齐生成任务撤销/重试能力：
+  - `apps/web/src/services/mock-api.ts`：新增可变 `generationTasks` map，`list/get/cancel/retry` 支持队列、撤销、重试状态流转。
+  - `apps/web/src/services/server-api.ts`：新增 `POST /api/v1/generation-tasks/:id/cancel`、`POST /api/v1/generation-tasks/:id/retry`。
+  - `apps/web/src/services/data/platform-data-client.ts`、`query-hooks.ts`：补充 `generationTasks` 资源与 `useGenerationTasksQuery/useGenerationTaskQuery`。
+- 新增 `/generation-tasks` 页面与导航项，展示生成任务，支持排队/运行中撤销、失败重试。
+- 更新 `AnalyticsPage`：新增保存分析视图卡，支持读取、保存、删除视图；样式补充 `.inline-form`。
+- 验证通过：
+  - `npm run typecheck:web`
+  - `npm run test:web`：24 files / 107 tests
+  - `npm run typecheck:server`
+  - 契约测试 12 组全部通过
+  - `git diff --check` 通过，无空白错误，仅有 CRLF 提示

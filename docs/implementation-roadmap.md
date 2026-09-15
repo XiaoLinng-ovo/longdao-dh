@@ -228,3 +228,342 @@ P2 完成标准：失败任务可以恢复和重试，资产权限可验证，�
 7. 用两个 Workspace 跑通商品隔离、登录和工作流入口，再开始素材模块。
 
 这七项完成后，项目就从“页面 Demo”进入“有正式后端边界的产品开发阶段”；之后按素材、内容、投流、分析的顺序继续推进。
+
+---
+
+# 当前执行计划（2026-09-14 更新）
+
+> 说明：本节是对上方原实现规划的当前执行细化，不代表推翻原规划。目标是先快速完成核心项目，再逐步调整细节。
+
+## 当前优先目标
+
+- 把 React Demo 推进为可验收的核心项目。
+- 后端先用模块化单体，快速补正式 API、PostgreSQL、RBAC、审计。
+- 前端逐步切到正式 API，同时保留 Mock 模式。
+- 能使用 NestJS、PostgreSQL、Redis、BullMQ、MinIO/S3、TanStack Query、Playwright 等成熟技术，就直接使用。
+
+## 当前并行轨道
+
+| 轨道 | 目标 |
+| --- | --- |
+| A | 前端工程化与页面服务化 |
+| B | 正式后端 API 与数据库 |
+| C | 异步任务、资产与文件 |
+| D | 测试、验收与文档 |
+
+详细任务以 `docs/development-task-board.md` 为准。
+
+## 当前技术建议
+
+| 模块 | 建议技术 | 借鉴项目 |
+| --- | --- | --- |
+| 前端数据请求 | TanStack Query | Refine Provider 思路 |
+| 前端全局状态 | Zustand | 当前工作流状态替换目标 |
+| 复杂表单 | React Hook Form + Zod | Refine 表单边界 |
+| 表格 | TanStack Table | Ant Design Pro 后台表格 |
+| 后端 API | NestJS + Fastify | NestJS 官方最佳实践 |
+| 数据库 | PostgreSQL | 正式业务数据库 |
+| RBAC | PostgreSQL 表 + Guard/Service | Saleor 权限建模 |
+| Catalog/Campaign | 后端模块 | Medusa 模块边界 |
+| 任务队列 | Redis + BullMQ | BullMQ 官方方案 |
+| 对象存储 | MinIO/S3 | MinIO/S3 官方方案 |
+| E2E | Playwright | Playwright 官方方案 |
+
+## 当前第一批开发建议
+
+1. 后端模块化结构和 API 契约
+2. 租户、RBAC、审计
+3. 前端请求状态和 Workspace 隔离
+4. Playwright E2E 基础
+5. 核心业务表和 API
+6. 资产与异步任务
+
+## 快速开发原则
+
+- 先用现成方案，不自建基础设施。
+- 不为了结构而建空模块。
+- 每个任务完成必须有验证结果。
+- 所有核心业务数据最终落到 PostgreSQL。
+
+## 2026-09-14 第二轮并行进展
+
+- 已新增并应用数据库迁移：
+  - `0010_rbac_audit.sql`
+  - `0011_workflows.sql`
+  - `0012_campaign_finance.sql`
+  - `0013_catalog_creators.sql`
+  - `0014_orders_attribution.sql`
+  - `0015_outbox_events.sql`
+- 后端已新增正式 API 模块：
+  - RBAC / 审计：
+    - 角色、角色绑定、审计日志接口。
+  - 审核中心：
+    - 素材、活动、生成任务待审计数。
+  - 工作流：
+    - 工作流与步骤生命周期接口。
+  - 目录扩展：
+    - 类目、渠道、达人、选品快照、素材指标。
+  - 投流财务：
+    - 广告账户预留模型、预算、活动指标。
+  - 订单归因：
+    - 订单、归因记录接口。
+- 前端已新增数据接入层：
+  - `apps/web/src/services/data/http-client.ts`
+  - 平台数据客户端与 Provider。
+  - 数据驱动 Dashboard 页面，保留旧 Dashboard。
+- 测试与验证：
+  - 全仓 typecheck 通过。
+  - Web 单体测试：13 个文件、51 个测试通过。
+  - Playwright smoke E2E：1 个测试通过。
+## 2026-09-14 第二轮并行开发进展
+
+- 前端数据工程化：
+  - TanStack Query: 已接入 QueryClientProvider。
+  - Zustand 全局状态。
+  - React Hook Form + Zod SchemaForm。
+  - TanStack Table 客户端分页/排序。
+- 后端异步：
+  - Redis client 与 BullMQ Queue/Worker。
+  - Outbox enqueue + replay API。
+  - System queue status API。
+- 验证：
+  - 全仓 typecheck 通过。
+  - Web 单测 18 files / 72 tests 通过。
+  - Playwright E2E 1 test 通过。
+
+## 2026-09-14 第三轮并行开发完成
+
+- C1 对象存储资源生命周期。
+- B2 API contract / error structure 强化。
+- D2 核心链路 E2E。
+- D4 开源借鉴记录。
+
+
+## 2026-09-14 第四轮并行开发完成
+
+- 后端本地开发数据：
+  - 新增 `apps/server/src/migrations/seed-local.ts`。
+  - 新增 `seed:local` 脚本。
+  - 种子可幂等生成 workspace、admin、products、assets、campaign、generation task、outbox。
+- 前端 server-mode auth：
+  - 增加 `AuthSessionProvider` 的 `ServerAuth` 注入点。
+  - 新增 `server-api.test.ts` 和 `auth-session.server.test.tsx`。
+  - `VITE_API_MODE` 行为不改变，但测试可绕过 env。
+- 后端真实生成 Worker：
+  - 新增 `apps/server/src/workers/generation.ts`。
+  - `register.ts` 将 generation 队列交给真实消费逻辑。
+  - Worker 基于 PostgreSQL + BullMQ 更新生成任务状态。
+- 验证：
+  - 全仓 typecheck 通过。
+  - Web 单测 20 files / 81 tests 通过。
+  - Playwright E2E 2 tests 通过。
+  - `seed:local` 两次幂等执行通过。
+
+
+## 2026-09-14 第五轮并行开发完成
+
+- 生成任务 API 支持可选 `async` 创建模式：
+  - `POST /api/v1/generation-tasks` 在 `async: true` 且 Redis 已配置时，事务内入队 `generation` 队列。
+  - Redis 不可用或入队失败时返回 `503 ASYNC_UNAVAILABLE` 并回滚任务创建。
+  - 默认 `async: false`，原有同步行为保持不变。
+- Server-mode 开发说明补齐：
+  - `apps/web/.env.server.example`。
+  - `docs/server-mode-development.md`，包含后端启动、前端 env、登录凭据、Mock/Server 区别、验证命令和常见问题。
+- 验证：
+  - 全仓 typecheck 通过。
+  - Web 单测 20 files / 81 tests 通过。
+  - Playwright E2E 2 tests 通过。
+
+## 2026-09-14 第六轮并行开发完成
+
+- 第三方平台 Adapter 与连接管理：
+  - 新增 `apps/server/migrations/postgres/0016_platform_connections.sql`，包含 `source_platforms` 与 `platform_connections`。
+  - 新增 `apps/server/src/infrastructure/platform-adapters/types.ts`、`index.ts`、`mock-adapters.ts`。
+  - 新增 `apps/server/src/modules/platform-connections.ts`，提供连接列表、创建、授权、刷新、撤销、同步、状态查询 API。
+- 验证：
+  - 全仓 typecheck 通过。
+  - Web 单测 20 files / 81 tests 通过。
+  - Playwright E2E 2 tests 通过。
+  - `0016_platform_connections.sql` 迁移成功应用。
+
+## 2026-09-14 第七轮并行开发完成
+
+- 前端第三方平台连接管理：
+  - 新增 `/platform-connections` 页面和测试。
+  - PlatformDataClient 与 server-api 增加平台连接列表、创建、授权、刷新、撤销、同步、状态查询。
+- 后端 AI Provider 抽象：
+  - 新增 `infrastructure/ai-providers`，支持注册和获取 Provider。
+  - 增加 `0017_generation_provider_context.sql`，生成任务可记录 provider、model、prompt_version、provider_request_id、provider_result、成本。
+  - 生成任务创建支持可选 provider/model/promptVersion，Worker 使用 Provider 执行 mock 生成任务。
+- 对象存储上传鉴权：
+  - `POST /api/v1/assets/upload-url` 改为使用服务端登录 Workspace，不再接受客户端 workspaceId/header。
+- 验证：
+  - 全仓 typecheck 通过。
+  - Web 单测 21 files / 86 tests 通过。
+  - Playwright E2E 2 tests 通过。
+  - Server typecheck 通过。
+
+## 2026-09-14 第八轮并行开发完成
+
+- 服务端 Workspace 切换：
+  - 新增 `POST /api/v1/workspaces/:id/select`。
+  - `session.workspace_id` 在校验成员关系后更新，后续请求使用新的当前 Workspace。
+- 写操作幂等键：
+  - 新增 `apps/server/migrations/postgres/0018_idempotency_keys.sql`。
+  - 新增 `apps/server/src/infrastructure/idempotency.ts`。
+  - `/api/v1` POST/PUT/PATCH/DELETE 支持 `Idempotency-Key`，重复请求回放响应，同 Key 不同 payload 返回冲突。
+- 验证：
+  - 全仓 typecheck 通过。
+  - Web 单测 21 files / 86 tests 通过。
+  - Playwright E2E 2 tests 通过。
+  - `0018_idempotency_keys.sql` 迁移成功应用。
+
+
+## 2026-09-14 第九轮并行开发完成
+
+- 后端 OpenAPI 契约发现：
+  - 新增 `apps/server/src/modules/openapi.ts`。
+  - 在 `apps/server/src/app.ts` 注册并放行 `GET /api/v1/openapi.json`。
+  - 返回基于 Fastify `printRoutes()` 动态路由与静态 Core Schema 合并的 OpenAPI 3.1 文档。
+  - Core Schema 覆盖 `/api/v1/products`、`/api/v1/campaigns`、`/api/v1/platform-connections`、`/api/v1/workspaces/{id}/select`、`/api/v1/assets/upload-url`。
+  - 标注 `tags`、`securitySchemes`（`ld_session` cookie、Bearer token、`X-Workspace-Id`），以及 `Idempotency-Key` 请求头。
+- 前端 server-mode 默认看板服务化：
+  - `apps/web/src/app/router.tsx` 根据 `useAuthSession().mode` 在 server 模式将 `/` 与 `/dashboard` 落地到 `DataBoundDashboard`。
+  - 旧 `DashboardPage` 保留为 `/dashboard/legacy`，mock 模式行为不变。
+- 前端扩展资源 Data Client / Query Hooks：
+  - `platform-data-client.ts` 中 workflows/categories/channels/creators/orders/budgets 不再返回空数组，而是接入 mock/server API。
+  - `server-api.ts` 增加对应资源方法，`mock-api.ts` 增加基础 mock 数据。
+  - `query-hooks.ts` 增加 stable query key 与 hooks；新测试覆盖资源映射。
+- 文档同步：
+  - 开发任务看板新增 `A9`、`A10`、`B12`、`D10`。
+  - 更新第九批状态变更记录与实施路线。
+- 验证：
+  - 全仓 `npm run typecheck --workspaces --if-present` 通过。
+  - Web 单测 22 files / 92 tests 通过。
+  - Playwright E2E 2 tests 通过。
+
+
+## 2026-09-14 第十轮并行开发完成
+
+- 写安全加固（对齐设计文档 §14 Cookie/CSRF 与 §15 契约测试）：
+  - pps/server/src/infrastructure/session.ts 导出 SESSION_COOKIE、CSRF_COOKIE、CSRF_HEADER，以及
+eadCookie、issueCsrfToken、hasSessionCookie、
+eadCsrfCookie。
+  - pps/server/src/app.ts 新增写请求 preValidation hook：带 Origin 时校验等于 WEB_ORIGIN；无 Origin 带 Referer 时校验其 origin；两者皆无且携带 session cookie 时要求 ld_csrf cookie 与 x-csrf-token header 一致。
+  - CORS ccess-control-allow-headers 增加 X-CSRF-Token。
+  - pps/server/src/modules/auth/index.ts 登录成功签发 ld_csrf（保持 ld_session HttpOnly），并返回 x-csrf-token header；新增 GET /api/auth/csrf 独立签发 CSRF token。
+- 契约测试群（	ests/，node:test + tsx）：
+  - platform-adapter-contract.test.mts、i-provider-contract.test.mts、queue-state-machine.test.mts、pi-envelope-contract.test.mts、write-safety.test.mts。
+  - 修复状态机测试中“同状态幂等回放”与“非法转移”的边界断言。
+- 文档同步：
+  - 开发任务看板新增 B13、D11、D12。
+  - 更新第十批状态变更记录与实施路线。
+- 验证：
+  - 全仓
+pm run typecheck --workspaces --if-present 通过。
+  - 契约测试
+px tsx --test tests/*.test.mts 共 40 tests 全部通过。
+  - Web 单测 22 files / 92 tests 通过。
+  - Playwright E2E 2 tests 通过。
+
+## 2026-09-14 第十一轮并行开发完成
+
+- 指标定义与新鲜度（对齐设计文档 §12 统计口径）：
+  - 新增 `apps/server/src/modules/metric-definitions.ts`。
+  - `metricDefinitions` 统一 `overall_roi`、`content_conversion_rate`、`budget_usage_rate`、`material_output_efficiency` 的时区、币种、归因窗口、去重规则与退款处理。
+  - `metricFreshness()` 将数据新鲜度分类为 `realtime / delayed / estimated`。
+  - 新增 `netGmv`、`moneyMinor` 帮助函数，金额统一转整数最小单位。
+  - `apps/server/src/modules/analytics.ts` 的 overview 增加 timezone、freshness、attributionWindow，并新增 `GET /api/v1/analytics/metric-definitions`。
+- 广告计划生命周期扩展（对齐设计文档 §6.4/§6.5）：
+  - `apps/server/src/modules/campaign-state.ts` 新增 `withdraw`（pending_review -> draft）、`fail`（active -> failed），`reject` 允许从 approved 受限回退。
+  - `apps/server/src/modules/campaigns.ts` 字段增加 `sync_status AS "syncStatus"`，命令列表扩展 withdraw/fail。
+  - 新增 `apps/server/migrations/postgres/0019_campaign_sync_withdraw_fail.sql`：`campaigns.sync_status` 枚举 synced/syncing/failed/unknown，扩展 campaign_events action 约束。
+- 生成任务超时/重试/进度（对齐设计文档 §15 异步任务）：
+  - 新增 `apps/server/src/modules/generation-controls.ts`：clampProgress、normalizeTimeout、normalizeMaxRetries 与默认值。
+  - `apps/server/src/modules/generation-tasks.ts` 创建任务接受并持久化 timeoutSeconds、maxRetries，新增 `PATCH /api/v1/generation-tasks/:id/progress`。
+  - 新增 `apps/server/migrations/postgres/0020_generation_controls.sql`：`generation_tasks.timeout_seconds` 默认 1800、`max_retries` 默认 3。
+- 测试：新增 `tests/campaign-lifecycle.test.mts`、`tests/metric-definitions.test.mts`、`tests/generation-controls.test.mts`。
+- 文档同步：
+  - 开发任务看板新增 B14、B15、B16、D13。
+  - 更新第十一批状态变更记录与实施路线。
+- 验证：
+  - 全仓 `npm run typecheck --workspaces --if-present` 通过。
+  - 契约测试 56 tests 全部通过。
+  - Web 单测 22 files / 92 tests 通过。
+  - Playwright E2E 2 tests 通过。
+  - `0019`、`0020` 迁移成功应用。
+
+
+## 2026-09-15 第十二轮并行开发完成
+
+- 真实投流同步（对齐设计文档 §6.4/§6.5 与 §15 异步任务）：
+  - 新增 `apps/server/migrations/postgres/0021_campaign_platform_context.sql`：`campaigns.platform_code`、`campaigns.source_platform_id`（外键到 source_platforms），并建立 workspace+platform 索引。
+  - 新增 `apps/server/src/modules/campaign-sync-service.ts`：`resolveCampaignPlatform`、`toPeriodRange`、`upsertCampaignMetrics`、`setCampaignSyncStatus`、`loadCampaignSyncContext`。
+  - `apps/server/src/modules/campaigns.ts` 创建计划时支持 `platformCode`/`sourcePlatformId`，新增 `POST /api/v1/campaigns/:id/sync`：Redis 不可用时返回 503，可用时把任务写入 `campaign-sync` 队列并记录审计。
+- 素材异步落地（对齐设计文档 §9 素材库与 §15 异步任务）：
+  - 新增 `POST /api/v1/platform-connections/:id/sync-materials`：校验连接已授权后把任务写入 `material-processing` 队列。
+  - 新增 `apps/server/src/workers/campaign-sync.ts`：校验 payload、写 sync_status=syning、调用 adapter.syncMetrics()、按 campaign+period upsert campaign_metrics、写 synced/failed。
+  - 新增 `apps/server/src/workers/material-processing.ts`：按 externalId 去重，创建 assets 与 video_materials。
+  - `apps/server/src/workers/register.ts` 将 campaign-sync/material-processing 路由到真实 processor。
+- 测试：新增 `tests/campaign-sync-service.test.mts` 覆盖 resolveCampaignPlatform、toPeriodRange 与两个 Worker 的 payload/skip 分支。
+- 验证：
+  - 全仓 `npm run typecheck --workspaces --if-present` 通过。
+  - 契约测试 `npx tsx --test tests/*.test.mts` 共 72 tests 全部通过。
+  - Web 单测 22 files / 92 tests 通过。
+  - Playwright E2E 2 tests 通过。
+  - `0021_campaign_platform_context.sql` 迁移成功应用。
+
+## 2026-09-15 第十三轮并行开发完成
+
+- 营销分析保存视图（对齐设计文档 §12 与 Metabase/Superset 参考）：
+  - 新增 `apps/server/migrations/postgres/0022_chart_views.sql`：`chart_views` 表支持 line/bar/funnel/table/metric 类型、config jsonb 与 workspace+name 唯一约束。
+  - 新增 `apps/server/src/modules/analytics-views.ts`：`GET/POST /api/v1/analytics/views`、`DELETE /api/v1/analytics/views/:id`。
+  - 新增 `apps/server/src/modules/analytics-export.ts`：纯函数 `escapeCsv`、`buildAnalyticsCsv`，金额统一最小单位输出。
+  - 新增 `GET /api/v1/analytics/export`：按 7d/30d 查询当前 Workspace 投流计划并导出 UTF-8 BOM CSV。
+- 测试：
+  - 新增 `tests/analytics-views.test.mts` 覆盖 CSV 转义、BOM、汇总行与逗号/引号/换行边界。
+- 验证：
+  - Server typecheck 通过。
+  - 契约测试 75 tests 全部通过。
+  - Web 单测 22 files / 92 tests 通过。
+  - Playwright E2E 2 tests 通过。
+  - `0022_chart_views.sql` 迁移成功应用。
+
+## 2026-09-15 第十四轮并行开发完成
+
+- 订单退款与订单归因子资源（对齐设计文档 §6/§10 订单归因与售后）：
+  - 新增 `apps/server/src/modules/commerce-metrics.ts`，集中金额转换、退款比例、退款金额落地与广告效果汇总计算。
+  - `apps/server/src/modules/catalog-extended/orders-attribution.ts` 新增 `POST /api/v1/orders/:id/refund`。
+  - 新增 `GET /api/v1/campaigns/:id/orders`、`GET /api/v1/campaigns/:id/attributions`。
+- 订单口径广告效果聚合：
+  - `apps/server/src/modules/analytics.ts` 新增 `GET /api/v1/analytics/campaign-performance`。
+  - SQL 以 orders 表聚合净 GMV、退款、实收、退款率、ROI、订单数与归因订单数，并按计划左连接补齐计划列表。
+- 契约暴露：
+  - `apps/server/src/modules/contracts.ts` 增加 `campaign-performance`、`campaign-orders`、`campaign-attributions` 主资源。
+- 测试：
+  - 新增 `tests/commerce-metrics.test.mts` 覆盖金额最小单位、净额、退款率、退款金额解析与计划效果汇总边界。
+- 验证：
+  - 全仓 `npm run typecheck --workspaces --if-present` 通过。
+  - 契约测试 `npx tsx --test tests/*.test.mts` 共 84 tests 全部通过。
+  - Web 单测 22 files / 92 tests 通过。
+  - Playwright E2E 2 tests 通过。
+  - `git diff --check` 通过。
+
+## 2026-09-15 第十五轮并行开发完成
+
+- 保存视图单查与更新（对齐设计文档 §12 保存分析视图）：
+  - `apps/server/src/modules/analytics-views.ts` 新增 `GET /api/v1/analytics/views/:id`。
+  - 新增 `PUT /api/v1/analytics/views/:id`，支持 name/viewType/config 局部更新并保留原值。
+  - `contracts.ts` 将 `views`、`export` 纳入 analytics 主资源。
+- 订单金额 API 迁移：
+  - `orders-attribution.ts` 的 `orderFields` 不再返回 `::float`，金额与退款金额改为字符串，并增加 `amountMinor`、`refundAmountMinor` 整数最小单位。
+  - `server-api.ts` 新增 `ServerOrder` 类型与 `mapOrder`，前端订单列表可兼容字符串/整数最小单位金额。
+- 分析报表订单口径：
+  - `analytics/report` 新增订单聚合查询，summary 的 `orders`、`gmv`、`refundRate` 改为基于订单金额与退款计算。
+  - `gmv` 有订单成交时使用净 GMV，否则回退计划字段，保证旧页面可稳定展示。
+- 验证：
+  - 全仓 typecheck 通过。
+  - 契约测试 84 tests 全部通过。
+  - Web 单测 22 files / 92 tests 通过。
+  - Playwright E2E 2 tests 通过。
+  - `git diff --check` 通过。
