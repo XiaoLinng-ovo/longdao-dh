@@ -385,3 +385,180 @@ export type CampaignCommand =
   | 'pause'
   | 'resume'
   | 'complete';
+
+// ---------------------------------------------------------------------------
+// API contracts for the extended catalog, workflow, finance and outbox layers.
+// ---------------------------------------------------------------------------
+
+export type CategoryStatus = 'active' | 'archived';
+
+export interface Category {
+  id: EntityId;
+  workspaceId: EntityId;
+  parentId?: EntityId | null;
+  name: string;
+  slug: string;
+  level: number;
+  sortOrder: number;
+  status: CategoryStatus;
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+}
+
+export interface Channel {
+  id: EntityId;
+  workspaceId: EntityId;
+  code: string;
+  name: string;
+  status: 'active' | 'archived';
+  metadata: Record<string, unknown>;
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+}
+
+export interface Creator {
+  id: EntityId;
+  workspaceId: EntityId;
+  externalId?: string | null;
+  displayName: string;
+  platform: string;
+  tier?: string | null;
+  followerCount: number;
+  metadata: Record<string, unknown>;
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+}
+
+export interface MaterialMetric {
+  id: EntityId;
+  workspaceId: EntityId;
+  videoMaterialId: EntityId;
+  periodStart: string;
+  periodEnd: string;
+  metrics: Record<string, unknown>;
+  capturedAt: ISODateString;
+}
+
+export interface AdAccount {
+  id: EntityId;
+  workspaceId: EntityId;
+  platform: string;
+  externalAccountId: string;
+  displayName: string;
+  status: 'active' | 'paused' | 'revoked';
+  metadata: Record<string, unknown>;
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+}
+
+export interface Budget {
+  id: EntityId;
+  workspaceId: EntityId;
+  campaignId: EntityId;
+  channel: string;
+  amount: number;
+  spent: number;
+  startAt?: ISODateString | null;
+  endAt?: ISODateString | null;
+  status: 'active' | 'paused' | 'closed';
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+}
+
+export interface CampaignMetric {
+  id: EntityId;
+  workspaceId: EntityId;
+  campaignId: EntityId;
+  periodStart: string;
+  periodEnd: string;
+  metrics: Record<string, unknown>;
+  source: string;
+  status: 'realtime' | 'delayed' | 'estimated' | 'final';
+  capturedAt: ISODateString;
+}
+
+export type OrderStatus = 'pending' | 'paid' | 'refunded' | 'partial_refund' | 'cancelled';
+
+export interface Order {
+  id: EntityId;
+  workspaceId: EntityId;
+  platform: string;
+  externalOrderId: string;
+  productId?: EntityId | null;
+  campaignId?: EntityId | null;
+  amount: number;
+  currency: string;
+  status: OrderStatus;
+  refundAmount: number;
+  orderedAt?: ISODateString | null;
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+}
+
+export type AttributionType = 'click' | 'view' | 'manual' | 'unknown';
+
+export interface AttributionRecord {
+  id: EntityId;
+  workspaceId: EntityId;
+  orderId: EntityId;
+  campaignId?: EntityId | null;
+  videoMaterialId?: EntityId | null;
+  clickWindowDays: number;
+  viewWindowDays: number;
+  attributionType: AttributionType;
+  attributedAt: ISODateString;
+  metadata: Record<string, unknown>;
+  createdAt: ISODateString;
+}
+
+export type WorkflowStatus = 'draft' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type WorkflowStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
+
+export interface WorkflowStepRecord {
+  id: EntityId;
+  workflowId: EntityId;
+  stepOrder: number;
+  stepType: string;
+  status: WorkflowStepStatus;
+  inputRefs: Record<string, unknown>;
+  outputRefs: Record<string, unknown>;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  startedAt?: ISODateString | null;
+  completedAt?: ISODateString | null;
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+}
+
+export interface Workflow {
+  id: EntityId;
+  workspaceId: EntityId;
+  type: string;
+  status: WorkflowStatus;
+  currentStepId?: EntityId | null;
+  productId?: EntityId | null;
+  videoId?: EntityId | null;
+  campaignId?: EntityId | null;
+  createdBy: EntityId;
+  createdAt: ISODateString;
+  updatedAt: ISODateString;
+  steps?: WorkflowStepRecord[];
+}
+
+export type OutboxEventStatus = 'pending' | 'published' | 'failed' | 'dead';
+
+export interface OutboxEvent {
+  id: EntityId;
+  workspaceId: EntityId;
+  topic: string;
+  eventType: string;
+  payload: Record<string, unknown>;
+  status: OutboxEventStatus;
+  attempts: number;
+  availableAt: ISODateString;
+  lastError?: string | null;
+  dispatchKey?: string | null;
+  idempotencyKey?: string | null;
+  createdAt: ISODateString;
+  publishedAt?: ISODateString | null;
+}
