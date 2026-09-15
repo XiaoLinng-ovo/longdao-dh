@@ -31,6 +31,7 @@ import type {
   PromptTemplateUpdateInput,
   PromptVersionCreateInput,
   AiCostReport,
+  ReviewSummary,
   Product,
   ProductFilters,
   VideoFilters,
@@ -103,6 +104,7 @@ export interface MockApi {
     syncStatus(id: string, options?: MockRequestOptions): Promise<PlatformConnectionSyncStatus>;
   };
   workflows: { list(options?: MockRequestOptions): Promise<Workflow[]> };
+  reviews: { summary(options?: MockRequestOptions): Promise<ReviewSummary> };
   categories: { list(options?: MockRequestOptions): Promise<Category[]> };
   channels: { list(options?: MockRequestOptions): Promise<Channel[]> };
   creators: { list(options?: MockRequestOptions): Promise<Creator[]> };
@@ -169,6 +171,18 @@ const mockBudgets: Budget[] = [
     updatedAt: now(1),
   },
 ];
+
+function mockReviewSummary(): ReviewSummary {
+  return {
+    categories: [
+      { type: 'video', count: 2 },
+      { type: 'campaign', count: 1 },
+      { type: 'generation', count: 3 },
+    ],
+    total: 6,
+    generatedAt: new Date().toISOString(),
+  };
+}
 
 const mockWorkflows: Workflow[] = [
   {
@@ -617,6 +631,9 @@ export function createMockApi(): MockApi {
     },
     workflows: {
       list: (options) => respond(options, () => options?.empty ? [] : mockWorkflows),
+    },
+    reviews: {
+      summary: (options) => respond(options, () => options?.empty ? { categories: [], total: 0, generatedAt: new Date().toISOString() } : mockReviewSummary()),
     },
     categories: {
       list: (options) => respond(options, () => options?.empty ? [] : mockCategories),

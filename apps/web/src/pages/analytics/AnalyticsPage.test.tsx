@@ -42,6 +42,7 @@ const defaultProps = {
   getViews: vi.fn().mockResolvedValue([]),
   saveView: vi.fn(async (input: AnalyticsViewCreateInput): Promise<AnalyticsView> => ({ id: 'v1', workspaceId: 'ws-1', name: input.name, viewType: input.viewType, config: input.config, createdBy: 'u1', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' })),
   deleteView: vi.fn().mockResolvedValue({ deleted: true, id: 'v1' }),
+  exportAnalytics: vi.fn().mockResolvedValue('a,b\n1,2'),
 };
 
 describe('AnalyticsPage', () => {
@@ -103,6 +104,16 @@ describe('AnalyticsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith('分析视图已删除'));
     expect(screen.queryByText('近7天全局 ROI')).not.toBeInTheDocument();
+  });
+
+  it('exports the current analytics report as csv', async () => {
+    const notify = vi.fn();
+    const exportAnalytics = vi.fn().mockResolvedValue('a,b\n1,2');
+    render(<AnalyticsPage {...defaultProps} notify={notify} exportAnalytics={exportAnalytics} getAnalytics={vi.fn().mockResolvedValue(reportWithData)} />);
+    await screen.findByText('增加国货护肤赛道预算');
+    fireEvent.click(screen.getByTestId('analytics.export'));
+    await waitFor(() => expect(exportAnalytics).toHaveBeenCalledWith('7d'));
+    expect(notify).toHaveBeenCalledWith('报告已导出');
   });
 
   it('exposes the full empty states when there is no data', async () => {

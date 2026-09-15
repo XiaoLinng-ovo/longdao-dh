@@ -440,6 +440,17 @@ export interface AiCostSummary {
   currency: string;
 }
 
+export interface ReviewSummaryCategory {
+  type: 'video' | 'campaign' | 'generation';
+  count: number;
+}
+
+export interface ReviewSummary {
+  categories: ReviewSummaryCategory[];
+  total: number;
+  generatedAt?: string;
+}
+
 export interface AiCostReport {
   workspaceId: string;
   generatedAt: string;

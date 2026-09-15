@@ -23,6 +23,7 @@ export function PromptManagementPage() {
   const [status, setStatus] = useState<'active' | 'archived' | ''>('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<PromptTemplateCreateInput>({ name: '', kind: 'product-video', systemPrompt: '', userPrompt: '', variables: [], changelog: '初始版本' });
+  const [versionDraft, setVersionDraft] = useState<PromptTemplateCreateInput>({ name: '', kind: 'product-video', systemPrompt: '', userPrompt: '', variables: [], changelog: '迭代版本' });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -63,6 +64,32 @@ export function PromptManagementPage() {
       await load();
     } catch {
       setError('归档模板失败，请稍后重试。');
+    }
+  };
+
+  const remove = async (id: string) => {
+    try {
+      await platformDataClient.prompts.remove(id);
+      setSelectedId(null);
+      await load();
+    } catch {
+      setError('删除模板失败，请稍后重试。');
+    }
+  };
+
+  const createVersion = async () => {
+    if (!selected) return;
+    try {
+      await platformDataClient.prompts.createVersion(selected.id, {
+        systemPrompt: versionDraft.systemPrompt,
+        userPrompt: versionDraft.userPrompt,
+        variables: versionDraft.variables,
+        changelog: versionDraft.changelog,
+      });
+      await load();
+      setVersionDraft({ name: '', kind: 'product-video', systemPrompt: '', userPrompt: '', variables: [], changelog: '迭代版本' });
+    } catch {
+      setError('创建提示词版本失败，请稍后重试。');
     }
   };
 
@@ -118,11 +145,25 @@ export function PromptManagementPage() {
             <pre className="prompt-pre">{selected.latestVersion?.userPrompt ?? selected.versions?.[0]?.userPrompt ?? '暂无'}</pre>
             <h4>变量</h4>
             <p className="prompt-meta">{variablesText || '无变量'}</p>
-            {selected.status === 'active' && <div className="page-actions"><button className="btn outline" onClick={() => void archive(selected.id)}>归档模板</button></div>}
+            <div className="page-actions">
+              {selected.status === 'active' && <button className="btn outline" onClick={() => void archive(selected.id)}>归档模板</button>}
+              <button className="btn outline danger" onClick={() => void remove(selected.id)}>删除模板</button>
+            </div>
           </> : <div className="empty" role="status">选择模板查看详情</div>}
         </div>
       </section>
     </div>
+    <section className="card">
+      <div className="card-header"><div><h3>创建提示词新版本</h3><span>变更只新增版本，不覆盖历史版本</span></div></div>
+      <div className="card-body form-grid">
+        <label className="span-2">系统提示词<textarea value={versionDraft.systemPrompt} onChange={(event) => setVersionDraft({ ...versionDraft, systemPrompt: event.target.value })} rows={3} /></label>
+        <label className="span-2">用户提示词<textarea value={versionDraft.userPrompt} onChange={(event) => setVersionDraft({ ...versionDraft, userPrompt: event.target.value })} rows={3} placeholder="创建新版本用户提示词" /></label>
+        <label>变量（逗号分隔）<input value={versionDraft.variables?.join(', ') ?? ''} onChange={(event) => setVersionDraft({ ...versionDraft, variables: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} /></label>
+        <label>变更说明<input value={versionDraft.changelog ?? ''} onChange={(event) => setVersionDraft({ ...versionDraft, changelog: event.target.value })} /></label>
+        <div className="page-actions span-2"><button className="btn" onClick={() => void createVersion()} disabled={!selected}>创建新版本</button></div>
+      </div>
+    </section>
+
     <section className="card">
       <div className="card-header"><div><h3>新建 Prompt 模板</h3><span>创建后自动生成 v1 版本</span></div></div>
       <div className="card-body form-grid">

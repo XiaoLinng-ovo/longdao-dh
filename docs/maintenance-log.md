@@ -193,3 +193,22 @@
   - `npm run typecheck:server`
   - 契约测试 12 组全部通过
   - `git diff --check` 通过，无空白错误，仅有 CRLF 提示
+
+
+## 2026-09-15 继续开发批次（平台连接同步素材 + 计划绩效页）
+
+- 补齐前端平台连接「同步素材」链路：
+  - `apps/web/src/features/workspace/types.ts` 新增 `PlatformConnectionSyncMaterialsResult`。
+  - `apps/web/src/services/server-api.ts` 增加 `POST /api/v1/platform-connections/:id/sync-materials` 映射与类型归一化。
+  - `apps/web/src/services/mock-api.ts`、`platform-data-client.ts` 同步补齐 `platformConnections.syncMaterials`。
+- `PlatformConnectionsPage` 新增「同步素材」按钮、提交任务提示与错误状态；测试覆盖同步素材调用。
+- 新增 `CampaignPerformancePage`：
+  - 路由 `/campaign-performance`，导航项「计划绩效」。
+  - 展示计划绩效汇总、计划列表、订单明细和归因明细。
+  - 支持订单退款操作，成功后刷新计划绩效与订单列表。
+- `apps/web/vite.config.ts` 测试环境固定 `VITE_API_MODE=mock`，避免本地 `.env.local` 的 server 模式影响 Web 单测。
+- 验证通过：
+  - `npm run typecheck:web`
+  - `npm run typecheck:server`
+  - `npm run test:web`：25 files / 111 tests
+  - `npx tsx --test tests/*.test.mts` 契约测试：84 tests

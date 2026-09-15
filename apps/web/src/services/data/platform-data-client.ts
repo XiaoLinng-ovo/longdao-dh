@@ -28,6 +28,7 @@ import type {
   PromptTemplateUpdateInput,
   PromptVersionCreateInput,
   AiCostReport,
+  ReviewSummary,
   VideoFilters,
   VideoMaterial,
 } from '../../features/workspace/types';
@@ -124,6 +125,9 @@ export interface PlatformDataResourceMap {
   };
   workflows: {
     list(options?: MockRequestOptions): Promise<Workflow[]>;
+  };
+  reviews: {
+    summary(options?: MockRequestOptions): Promise<ReviewSummary>;
   };
   categories: {
     list(options?: MockRequestOptions): Promise<Category[]>;
@@ -233,6 +237,9 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
     },
     workflows: {
       list: (requestOptions) => api.workflows.list(requestOptions),
+    },
+    reviews: {
+      summary: (requestOptions) => api.reviews.summary(requestOptions),
     },
     categories: {
       list: (requestOptions) => api.categories.list(requestOptions),

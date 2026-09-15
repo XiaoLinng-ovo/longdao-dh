@@ -28,6 +28,7 @@ import type {
   PromptTemplateUpdateInput,
   PromptVersionCreateInput,
   AiCostReport,
+  ReviewSummary,
   FissionAsset,
   FissionInput,
   Product,
@@ -175,6 +176,12 @@ type ServerCampaignPerformance = {
     updatedAt: string | null;
   }>;
 };
+
+type ServerReviewSummary = {
+  categories: Array<{ type: 'video' | 'campaign' | 'generation'; count: number | string }> | undefined;
+  total: number | string | undefined;
+  generatedAt?: string;
+} | Array<{ type: 'video' | 'campaign' | 'generation'; count: number | string }>;
 
 type ServerAnalyticsOverview = {
   workspaceId: string;
@@ -891,6 +898,19 @@ export function createServerApi({ baseUrl, fetchImpl = fetch }: ServerApiOptions
         return items;
       },
     },
+    reviews: {
+      summary: async (options?: MockRequestOptions) => {
+        const record = await request<ServerReviewSummary>('/api/v1/reviews/summary');
+        if (options?.fail) throw new Error('Server API request failed');
+        if (options?.empty) return { categories: [], total: 0, generatedAt: new Date().toISOString() };
+        if (Array.isArray(record)) {
+          const categories = record.map((item) => ({ type: item.type, count: Number(item.count) }));
+          return { categories, total: categories.reduce((sum, item) => sum + item.count, 0), generatedAt: new Date().toISOString() };
+        }
+        const categories = (record.categories ?? []).map((item) => ({ type: item.type, count: Number(item.count) }));
+        return { categories, total: Number(record.total ?? categories.reduce((sum, item) => sum + item.count, 0)), generatedAt: record.generatedAt ?? new Date().toISOString() };
+      },
+    },
     categories: {
       list: async (options?: MockRequestOptions) => {
         const data = await request<ServerResourcePage<Category>>('/api/v1/categories');
@@ -981,7 +1001,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch }: ServerApiOptions
         return mapPlatformConnectionSync(record);
       },
       syncMaterials: async (id: string) => {
-        const record = await post<ServerPlatformConnectionSyncMaterials>(/api/v1/platform-connections//sync-materials, {});
+        const record = await post<ServerPlatformConnectionSyncMaterials>(`/api/v1/platform-connections/${id}/sync-materials`, {});
         return mapPlatformConnectionSyncMaterials(record, id);
       },
       syncStatus: async (id: string) => {

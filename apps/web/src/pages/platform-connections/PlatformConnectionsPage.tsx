@@ -18,6 +18,7 @@ export function PlatformConnectionsPage() {
   const [appliedFilters, setAppliedFilters] = useState({ status: '', platformCode: '' });
   const [draft, setDraft] = useState({ platformCode: '', displayName: '' });
   const [syncStatus, setSyncStatus] = useState<PlatformConnectionSyncStatus | null>(null);
+  const [materialSyncMessage, setMaterialSyncMessage] = useState<string | null>(null);
 
   const listQuery = useQuery({
     queryKey: dataQueryKeys.platformConnections({
@@ -65,6 +66,14 @@ export function PlatformConnectionsPage() {
     mutationFn: (id: string) => client.platformConnections.sync(id),
     onSuccess: (status) => {
       setSyncStatus(status);
+      invalidateConnections();
+    },
+  });
+
+  const syncMaterialsMutation = useMutation({
+    mutationFn: (id: string) => client.platformConnections.syncMaterials(id),
+    onSuccess: (result) => {
+      setMaterialSyncMessage(`素材同步任务已提交：${result.jobId}`);
       invalidateConnections();
     },
   });
@@ -167,6 +176,7 @@ export function PlatformConnectionsPage() {
                     <button type="button" onClick={() => refreshMutation.mutate(connection.id)}>刷新授权</button>
                     <button type="button" onClick={() => revokeMutation.mutate(connection.id)}>撤销</button>
                     <button type="button" onClick={() => syncMutation.mutate(connection.id)}>同步</button>
+                    <button type="button" onClick={() => syncMaterialsMutation.mutate(connection.id)}>同步素材</button>
                     <button type="button" onClick={() => void showStatus(connection.id)}>查看状态</button>
                   </td>
                 </tr>
@@ -176,8 +186,13 @@ export function PlatformConnectionsPage() {
         </div>
       )}
 
-      {(createMutation.isError || authorizeMutation.isError || refreshMutation.isError || revokeMutation.isError || syncMutation.isError) && (
+      {(createMutation.isError || authorizeMutation.isError || refreshMutation.isError || revokeMutation.isError || syncMutation.isError || syncMaterialsMutation.isError) && (
         <div className="toast error" role="status">操作失败，请稍后重试</div>
+      )}
+      {materialSyncMessage && (
+        <div className="toast" role="status">
+          {materialSyncMessage}
+        </div>
       )}
       {syncStatus && (
         <div className="toast" role="status">

@@ -25,6 +25,8 @@ export const dataQueryKeys = {
   videoMaterials: (filters: VideoFilters = defaultVideoFilters) => [...dataQueryKeys.all, 'video-materials', filters] as const,
   platformConnections: (input: PlatformConnectionListInput = {}) => [...dataQueryKeys.all, 'platform-connections', input] as const,
   workflows: (options: MockRequestOptions | 'all' = 'all') => [...dataQueryKeys.all, 'workflows', options] as const,
+  reviewsSummary: (options: MockRequestOptions | 'all' = 'all') => [...dataQueryKeys.all, 'reviews-summary', options] as const,
+  aiCost: (options: MockRequestOptions | 'all' = 'all') => [...dataQueryKeys.all, 'ai-cost', options] as const,
   categories: (options: MockRequestOptions | 'all' = 'all') => [...dataQueryKeys.all, 'categories', options] as const,
   channels: (options: MockRequestOptions | 'all' = 'all') => [...dataQueryKeys.all, 'channels', options] as const,
   creators: (options: MockRequestOptions | 'all' = 'all') => [...dataQueryKeys.all, 'creators', options] as const,
@@ -159,6 +161,28 @@ export function useWorkflowsQuery(options: { requestOptions?: MockRequestOptions
   });
 }
 
+export function useReviewsSummaryQuery(options: { requestOptions?: MockRequestOptions; enabled?: boolean } = {}) {
+  const { client } = usePlatformDataContext();
+  const requestOptions = options.requestOptions;
+  const enabled = options.enabled !== false;
+  return useQuery({
+    queryKey: dataQueryKeys.reviewsSummary(requestOptions),
+    queryFn: () => client.reviews.summary(requestOptions),
+    enabled,
+  });
+}
+
+export function useAiCostQuery(options: { requestOptions?: MockRequestOptions; enabled?: boolean } = {}) {
+  const { client } = usePlatformDataContext();
+  const requestOptions = options.requestOptions;
+  const enabled = options.enabled !== false;
+  return useQuery({
+    queryKey: dataQueryKeys.aiCost(requestOptions),
+    queryFn: () => client.analytics.aiCost(requestOptions),
+    enabled,
+  });
+}
+
 export function useCategoriesQuery(options: { requestOptions?: MockRequestOptions; enabled?: boolean } = {}) {
   const { client } = usePlatformDataContext();
   const requestOptions = options.requestOptions;
@@ -226,6 +250,8 @@ export type ProductsQuery = ReturnType<typeof useProductsQuery>;
 export type CampaignsQuery = ReturnType<typeof useCampaignsQuery>;
 export type VideoMaterialsQuery = ReturnType<typeof useVideoMaterialsQuery>;
 export type WorkflowsQuery = ReturnType<typeof useWorkflowsQuery>;
+export type ReviewsSummaryQuery = ReturnType<typeof useReviewsSummaryQuery>;
+export type AiCostQuery = ReturnType<typeof useAiCostQuery>;
 export type CategoriesQuery = ReturnType<typeof useCategoriesQuery>;
 export type ChannelsQuery = ReturnType<typeof useChannelsQuery>;
 export type CreatorsQuery = ReturnType<typeof useCreatorsQuery>;

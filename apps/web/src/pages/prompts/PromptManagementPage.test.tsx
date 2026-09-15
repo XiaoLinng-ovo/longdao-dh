@@ -39,6 +39,8 @@ describe('PromptManagementPage', () => {
     vi.clearAllMocks();
     mocks.list.mockResolvedValue([promptTemplate]);
     mocks.update.mockResolvedValue({ ...promptTemplate, status: 'archived' });
+    mocks.createVersion.mockResolvedValue({ ...promptTemplate.latestVersion! });
+    mocks.remove.mockResolvedValue({ deleted: true, id: 'p1' });
   });
 
   it('renders prompt templates from the data client', async () => {
@@ -63,5 +65,21 @@ describe('PromptManagementPage', () => {
     await waitFor(() => expect(screen.getAllByText('产品卖点口播').length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('button', { name: '归档模板' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledWith('p1', { status: 'archived' }));
+  });
+
+  it('creates a new prompt version', async () => {
+    render(<PromptManagementPage />);
+    await waitFor(() => expect(screen.getAllByText('产品卖点口播').length).toBeGreaterThan(0));
+    fireEvent.change(screen.getByPlaceholderText('创建新版本用户提示词'), { target: { value: '为 {{productName}} 写更强文案' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建新版本' }));
+    await waitFor(() => expect(mocks.createVersion).toHaveBeenCalledWith('p1', expect.objectContaining({ userPrompt: '为 {{productName}} 写更强文案' })));
+  });
+
+  it('deletes a prompt template', async () => {
+    mocks.list.mockResolvedValueOnce([promptTemplate]).mockResolvedValueOnce([]);
+    render(<PromptManagementPage />);
+    await waitFor(() => expect(screen.getAllByText('产品卖点口播').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: '删除模板' }));
+    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith('p1'));
   });
 });

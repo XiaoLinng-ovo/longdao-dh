@@ -22,6 +22,7 @@ function createClient(overrides: Partial<PlatformDataClient['platformConnections
     refreshAuthorized: vi.fn().mockResolvedValue({ id: 'c1', platformCode: 'douyin', displayName: '抖音', status: 'authorized', authState: 'authorized', lastSyncAt: '2026-09-14T10:00:00.000Z', lastError: null }),
     revoke: vi.fn().mockResolvedValue({ id: 'c1', platformCode: 'douyin', displayName: '抖音', status: 'revoked', authState: 'revoked', lastSyncAt: null, lastError: null }),
     sync: vi.fn().mockResolvedValue({ id: 'c1', status: 'syncing', lastSyncAt: null, lastError: null }),
+    syncMaterials: vi.fn().mockResolvedValue({ accepted: true, jobId: 'material-job-1', connectionId: 'c1', platformCode: 'douyin' }),
     syncStatus: vi.fn().mockResolvedValue({ id: 'c1', status: 'idle', lastSyncAt: null, lastError: null }),
     ...overrides,
   } as PlatformDataClient['platformConnections'];
@@ -100,18 +101,22 @@ describe('PlatformConnectionsPage', () => {
     }));
   });
 
-  it('invokes sync and revoke actions for a connection', async () => {
+  it('invokes sync, material sync, and revoke actions for a connection', async () => {
     const sync = vi.fn().mockResolvedValue({ id: 'c1', status: 'syncing', lastSyncAt: null, lastError: null } satisfies PlatformConnectionSyncStatus);
+    const syncMaterials = vi.fn().mockResolvedValue({ accepted: true, jobId: 'material-job-1', connectionId: 'c1', platformCode: 'douyin' });
     const revoke = vi.fn().mockResolvedValue({ ...connection, status: 'revoked', authState: 'revoked' });
-    const client = createClient({ list: vi.fn().mockResolvedValue([connection]), sync, revoke });
+    const client = createClient({ list: vi.fn().mockResolvedValue([connection]), sync, syncMaterials, revoke });
     renderPage(client);
 
     await waitFor(() => expect(screen.getByText('抖音主账号')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '同步' }));
+    fireEvent.click(screen.getByRole('button', { name: '同步素材' }));
     fireEvent.click(screen.getByRole('button', { name: '撤销' }));
 
     await waitFor(() => expect(sync).toHaveBeenCalledWith('c1'));
+    await waitFor(() => expect(syncMaterials).toHaveBeenCalledWith('c1'));
     expect(revoke).toHaveBeenCalledWith('c1');
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('同步状态：syncing'));
+    await waitFor(() => expect(screen.getByText(/syncing/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('素材同步任务已提交：material-job-1')).toBeInTheDocument());
   });
 });

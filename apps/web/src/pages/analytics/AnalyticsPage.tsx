@@ -18,6 +18,7 @@ type AnalyticsPageProps = {
   getViews?: () => Promise<AnalyticsView[]>;
   saveView?: (input: AnalyticsViewCreateInput) => Promise<AnalyticsView>;
   deleteView?: (id: string) => Promise<{ deleted: boolean; id: string }>;
+  exportAnalytics?: (period: string) => Promise<string>;
 };
 
 function formatMoney(value: number): string {
@@ -34,7 +35,7 @@ function formatRoi(value: number): string {
   return value === 0 ? '0' : value.toFixed(2);
 }
 
-export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel, getAnalytics = apiClient.analytics.get, getAiCost = apiClient.analytics.aiCost, getViews = apiClient.analytics.views.list, saveView = apiClient.analytics.views.save, deleteView = apiClient.analytics.views.remove }: AnalyticsPageProps) {
+export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel, getAnalytics = apiClient.analytics.get, getAiCost = apiClient.analytics.aiCost, getViews = apiClient.analytics.views.list, saveView = apiClient.analytics.views.save, deleteView = apiClient.analytics.views.remove, exportAnalytics = apiClient.analytics.export }: AnalyticsPageProps) {
   const [period, setPeriod] = useState('近7天');
   const [product, setProduct] = useState('全部已选商品');
   const [applied, setApplied] = useState<string[]>([]);
@@ -43,6 +44,7 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
   const [views, setViews] = useState<AnalyticsView[]>([]);
   const [viewName, setViewName] = useState('');
   const [savingView, setSavingView] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -118,12 +120,37 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
     }
   };
 
+  const handleExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const csv = await exportAnalytics(query.period);
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined') {
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `analytics-${query.period}.csv`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+      }
+      logOperation('analytics.export', query.period);
+      notify('报告已导出');
+    } catch {
+      notify('报告导出失败');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return <>
     <PageHeader
       eyebrow="05 · 营销分析"
       title="用数据复盘每一次增长"
       description="从内容链路到投放转化，定位下一步最值得投入的动作"
-      actions={<button className="btn outline" onClick={() => { logOperation('analytics.export'); notify('报告已导出'); }} data-testid="analytics.export">⇩ 导出报告</button>}
+      actions={<button className="btn outline" onClick={() => void handleExport()} disabled={exporting} data-testid="analytics.export">{exporting ? '导出中...' : '⇩ 导出报告'}</button>}
     />
     <Card className="filter-card">
       <div className="filter-row">
