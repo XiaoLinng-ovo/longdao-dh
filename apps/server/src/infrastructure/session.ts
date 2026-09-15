@@ -8,14 +8,30 @@ function hashToken(token: string) {
   return createHash('sha256').update(token).digest('hex');
 }
 
-function readCookie(request: FastifyRequest, name: string) {
+export const SESSION_COOKIE = 'ld_session';
+export const CSRF_COOKIE = 'ld_csrf';
+export const CSRF_HEADER = 'x-csrf-token';
+
+export function readCookie(request: FastifyRequest, name: string) {
   const cookieHeader = request.headers.cookie ?? '';
   const entry = cookieHeader.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name}=`));
   try { return entry ? decodeURIComponent(entry.slice(name.length + 1)) : undefined; } catch { return undefined; }
 }
 
+export function issueCsrfToken() {
+  return randomBytes(32).toString('base64url');
+}
+
+export function hasSessionCookie(request: FastifyRequest) {
+  return Boolean(readCookie(request, SESSION_COOKIE));
+}
+
+export function readCsrfCookie(request: FastifyRequest) {
+  return readCookie(request, CSRF_COOKIE);
+}
+
 export function readSessionToken(request: FastifyRequest) {
-  return readCookie(request, 'ld_session') ?? (typeof request.headers.authorization === 'string' && request.headers.authorization.startsWith('Bearer ')
+  return readCookie(request, SESSION_COOKIE) ?? (typeof request.headers.authorization === 'string' && request.headers.authorization.startsWith('Bearer ')
     ? request.headers.authorization.slice(7)
     : undefined);
 }
@@ -41,6 +57,13 @@ export async function createSession(userId: string, workspaceId: string | null) 
     [userId, workspaceId, hashToken(token), expiresAt],
   );
   return { token, expiresAt };
+}
+
+export async function updateSessionWorkspace(request: FastifyRequest, workspaceId: string) {
+  const token = readSessionToken(request);
+  if (token) {
+    await query(`UPDATE sessions SET workspace_id = $2 WHERE token_hash = $1 AND revoked_at IS NULL`, [hashToken(token), workspaceId]);
+  }
 }
 
 export async function revokeSession(request: FastifyRequest) {

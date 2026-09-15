@@ -1,3 +1,6 @@
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
 export type AssetType = 'image' | 'video' | 'audio' | 'document' | 'thumbnail';
 
 export type AssetUploadRequest = {
@@ -19,6 +22,7 @@ export type SignedAssetUrl = {
 export interface ObjectStorage {
   createUploadUrl(request: AssetUploadRequest): Promise<SignedAssetUrl>;
   createDownloadUrl(bucket: string, objectKey: string, expiresInSeconds?: number): Promise<SignedAssetUrl>;
+  deleteObject(bucket: string, objectKey: string): Promise<boolean>;
 }
 
 /**
@@ -47,6 +51,16 @@ export class S3CompatibleStorage implements ObjectStorage {
     return { url, expiresAt: new Date(Date.now() + expiresInSeconds * 1000).toISOString(), provider: this.provider, bucket, objectKey };
   }
 
+  async deleteObject(bucket: string, objectKey: string): Promise<boolean> {
+    try {
+      const client = this.getClient();
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: objectKey }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private getClient() {
     if (!process.env.STORAGE_ACCESS_KEY || !process.env.STORAGE_SECRET_KEY) {
       throw new Error('STORAGE_CREDENTIALS_NOT_CONFIGURED');
@@ -60,6 +74,3 @@ export class S3CompatibleStorage implements ObjectStorage {
     return this.client;
   }
 }
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-
