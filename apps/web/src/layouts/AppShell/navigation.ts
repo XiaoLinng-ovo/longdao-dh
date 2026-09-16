@@ -19,5 +19,7 @@ export const navigationItems: NavigationItem[] = [
   { path: '/resource-center', label: '资源中心', icon: '▤', roles: ['brand_operator', 'agency_operator', 'platform_admin'] },
   { path: '/dashboard', label: '总览首页', icon: '⌂' },
   { path: '/platform-connections', label: '平台连接', icon: '⇄', roles: ['platform_admin'] },
+  { path: '/rbac', label: '权限管理', icon: '▣', roles: ['platform_admin'] },
+  { path: '/audit-logs', label: '审计日志', icon: '⧉', roles: ['platform_admin'] },
   { path: '/settings', label: '设置', icon: '⚙' },
 ];

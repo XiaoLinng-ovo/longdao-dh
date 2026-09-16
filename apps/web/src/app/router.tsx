@@ -21,6 +21,8 @@ import { ReviewCenterPage } from '../pages/review-center/ReviewCenterPage';
 import { ResourceCenterPage } from '../pages/resource-center/ResourceCenterPage';
 import { SettingsPage } from '../pages/settings/SettingsPage';
 import { SchemaFormTableDemo } from '../pages/settings/SchemaFormTableDemo';
+import { RoleManagementPage } from '../pages/rbac/RoleManagementPage';
+import { AuditLogsPage } from '../pages/audit/AuditLogsPage';
 import { AdflowPage } from '../pages/adflow/AdflowPage';
 import { AnalyticsPage } from '../pages/analytics/AnalyticsPage';
 import { usePlatformState } from './usePlatformState';
@@ -70,6 +72,8 @@ export function PlatformRouter() {
       <Route path="/review-center" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><ReviewCenterPage /></PermissionGate>} />
       <Route path="/resource-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><ResourceCenterPage /></PermissionGate>} />
       <Route path="/settings" element={<SettingsPage role={role} setRole={changeRole} notify={notify} Card={Card} Status={Status} />} />
+      <Route path="/rbac" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><RoleManagementPage /></PermissionGate>} />
+      <Route path="/audit-logs" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><AuditLogsPage /></PermissionGate>} />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
   </AppShell>;

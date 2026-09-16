@@ -31,6 +31,12 @@ import type {
   ReviewSummary,
   VideoFilters,
   VideoMaterial,
+  RbacRole,
+  RbacRoleCreateInput,
+  RbacRoleBinding,
+  RbacRoleBindingCreateInput,
+  RbacAuditLog,
+  RbacAuditLogListInput,
 } from '../../features/workspace/types';
 import type {
   Budget,
@@ -40,6 +46,7 @@ import type {
   Order,
   AttributionRecord,
   Workflow,
+  PaginatedResult,
 } from '@longdao/contracts';
 import { apiClient as defaultApiClient, apiMode as defaultApiMode, type ApiMode } from '../api-client';
 import type { MockApi, MockRequestOptions } from '../mock-api';
@@ -145,6 +152,19 @@ export interface PlatformDataResourceMap {
   budgets: {
     list(options?: MockRequestOptions): Promise<Budget[]>;
   };
+  rbac: {
+    roles: {
+      list(): Promise<RbacRole[]>;
+      create(input: RbacRoleCreateInput): Promise<RbacRole>;
+    };
+    roleBindings: {
+      list(): Promise<RbacRoleBinding[]>;
+      create(input: RbacRoleBindingCreateInput): Promise<RbacRoleBinding>;
+    };
+    auditLogs: {
+      list(input?: RbacAuditLogListInput): Promise<PaginatedResult<RbacAuditLog>>;
+    };
+  };
 }
 
 export type PlatformDataClient = PlatformDataResourceMap & {
@@ -177,7 +197,6 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
   const baseUrl = options.baseUrl || DEFAULT_BASE_URL;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const httpClient = options.httpClient ?? createHttpClient({ baseUrl, fetchImpl });
-  void httpClient;
   const api = resolveLegacyApi(options, mode, baseUrl, fetchImpl);
 
   return {
@@ -256,6 +275,27 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
     },
     budgets: {
       list: (requestOptions) => api.budgets.list(requestOptions),
+    },
+    rbac: {
+      roles: {
+        list: () => httpClient.request<{ items: RbacRole[] }>('/api/v1/roles').then((result) => result.items),
+        create: (input) => httpClient.request<RbacRole>('/api/v1/roles', { method: 'POST', body: JSON.stringify(input) }),
+      },
+      roleBindings: {
+        list: () => httpClient.request<{ items: RbacRoleBinding[] }>('/api/v1/role-bindings').then((result) => result.items),
+        create: (input) => httpClient.request<RbacRoleBinding>('/api/v1/role-bindings', { method: 'POST', body: JSON.stringify(input) }),
+      },
+      auditLogs: {
+        list: (input) => httpClient.request<PaginatedResult<RbacAuditLog>>('/api/v1/audit-logs', {
+          query: {
+            page: input?.page ?? 1,
+            pageSize: input?.pageSize ?? 20,
+            action: input?.action,
+            resourceType: input?.resourceType,
+            actorUserId: input?.actorUserId,
+          },
+        }),
+      },
     },
   };
 }

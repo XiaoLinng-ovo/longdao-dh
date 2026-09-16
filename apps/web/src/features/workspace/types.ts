@@ -457,3 +457,77 @@ export interface AiCostReport {
   summary: AiCostSummary;
   items: AiCostItem[];
 }
+
+export type RbacRoleScope = 'platform' | 'workspace' | 'brand' | 'resource';
+export type RbacRoleStatus = 'active' | 'disabled' | 'archived';
+
+export interface RbacRole {
+  id: string;
+  code: string;
+  name: string;
+  scope: RbacRoleScope;
+  status: RbacRoleStatus;
+  isSystem: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RbacRoleCreateInput {
+  code: string;
+  name: string;
+  scope?: RbacRoleScope;
+  status?: RbacRoleStatus;
+  isSystem?: boolean;
+}
+
+export interface RbacRoleBinding {
+  id: string;
+  workspaceId: string;
+  membershipId: string;
+  userId: string;
+  userEmail: string;
+  userDisplayName: string;
+  roleId: string;
+  roleCode: string;
+  roleName: string;
+  roleScope: string;
+  resource: string | null;
+  resourceId: string | null;
+  actions: string[];
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RbacRoleBindingCreateInput {
+  workspaceId: string;
+  membershipId: string;
+  roleId: string;
+  resource?: string;
+  resourceId?: string;
+  actions?: string[];
+  expiresAt?: string;
+}
+
+export type RbacAuditResult = 'success' | 'failure' | 'denied';
+
+export interface RbacAuditLog {
+  id: string;
+  workspaceId: string;
+  actorUserId: string | null;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  requestId: string | null;
+  result: RbacAuditResult;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface RbacAuditLogListInput {
+  page?: number;
+  pageSize?: number;
+  action?: string;
+  resourceType?: string;
+  actorUserId?: string;
+}

@@ -5,6 +5,7 @@ import type {
   PlatformConnectionListInput,
   ProductFilters,
   VideoFilters,
+  RbacAuditLogListInput,
 } from '../../features/workspace/types';
 import type { MockRequestOptions } from '../mock-api';
 import { defaultProductFilters, defaultVideoFilters } from './platform-data-client';
@@ -32,6 +33,9 @@ export const dataQueryKeys = {
   creators: (options: MockRequestOptions | 'all' = 'all') => [...dataQueryKeys.all, 'creators', options] as const,
   orders: (options: MockRequestOptions | 'all' = 'all') => [...dataQueryKeys.all, 'orders', options] as const,
   budgets: (options: MockRequestOptions | 'all' = 'all') => [...dataQueryKeys.all, 'budgets', options] as const,
+  roles: () => [...dataQueryKeys.all, 'roles'] as const,
+  roleBindings: () => [...dataQueryKeys.all, 'role-bindings'] as const,
+  auditLogs: (input: RbacAuditLogListInput = {}) => [...dataQueryKeys.all, 'audit-logs', input] as const,
 };
 
 export function useCampaignPerformanceQuery(options: { requestOptions?: MockRequestOptions; enabled?: boolean } = {}) {
@@ -238,6 +242,38 @@ export function useBudgetsQuery(options: { requestOptions?: MockRequestOptions; 
   });
 }
 
+
+export function useRolesQuery(options: { enabled?: boolean } = {}) {
+  const { client } = usePlatformDataContext();
+  const enabled = options.enabled !== false;
+  return useQuery({
+    queryKey: dataQueryKeys.roles(),
+    queryFn: () => client.rbac.roles.list(),
+    enabled,
+  });
+}
+
+export function useRoleBindingsQuery(options: { enabled?: boolean } = {}) {
+  const { client } = usePlatformDataContext();
+  const enabled = options.enabled !== false;
+  return useQuery({
+    queryKey: dataQueryKeys.roleBindings(),
+    queryFn: () => client.rbac.roleBindings.list(),
+    enabled,
+  });
+}
+
+export function useAuditLogsQuery(options: { input?: RbacAuditLogListInput; enabled?: boolean } = {}) {
+  const { client } = usePlatformDataContext();
+  const input = options.input ?? {};
+  const enabled = options.enabled !== false;
+  return useQuery({
+    queryKey: dataQueryKeys.auditLogs(input),
+    queryFn: () => client.rbac.auditLogs.list(input),
+    enabled,
+  });
+}
+
 export type AnalyticsViewsQuery = ReturnType<typeof useAnalyticsViewsQuery>;
 export type GenerationTasksQuery = ReturnType<typeof useGenerationTasksQuery>;
 export type GenerationTaskQuery = ReturnType<typeof useGenerationTaskQuery>;
@@ -257,3 +293,6 @@ export type ChannelsQuery = ReturnType<typeof useChannelsQuery>;
 export type CreatorsQuery = ReturnType<typeof useCreatorsQuery>;
 export type OrdersQuery = ReturnType<typeof useOrdersQuery>;
 export type BudgetsQuery = ReturnType<typeof useBudgetsQuery>;
+export type RolesQuery = ReturnType<typeof useRolesQuery>;
+export type RoleBindingsQuery = ReturnType<typeof useRoleBindingsQuery>;
+export type AuditLogsQuery = ReturnType<typeof useAuditLogsQuery>;
