@@ -212,3 +212,26 @@
   - `npm run typecheck:server`
   - `npm run test:web`：25 files / 111 tests
   - `npx tsx --test tests/*.test.mts` 契约测试：84 tests
+
+## 2026-09-16 继续开发批次（RBAC/审计中心前端页面服务化）
+
+- 补齐 Web 类型模型：`apps/web/src/features/workspace/types.ts` 新增 `RbacRole`、`RbacRoleCreateInput`、`RbacRoleBinding`、`RbacRoleBindingCreateInput`、`RbacAuditLog` 与审计日志筛选类型。
+- 扩展 `PlatformDataClient`：
+  - `apps/web/src/services/data/platform-data-client.ts` 新增 `rbac.roles`、`rbac.roleBindings`、`rbac.auditLogs` 资源。
+  - 使用独立 `httpClient` 直连 `/api/v1/roles`、`/api/v1/role-bindings`、`/api/v1/audit-logs`，避免依赖 mock/server 双实现重复放数据。
+- 扩展 Query Hooks：
+  - `apps/web/src/services/data/query-hooks.ts` 新增 `useRolesQuery`、`useRoleBindingsQuery`、`useAuditLogsQuery`。
+- 新增页面：
+  - `apps/web/src/pages/rbac/RoleManagementPage.tsx`。
+  - `apps/web/src/pages/audit/AuditLogsPage.tsx`。
+- 路由与导航：
+  - `/rbac` 通过 `PERMISSIONS.settingsManage` 门禁。
+  - `/audit-logs` 通过 `PERMISSIONS.settingsManage` 门禁。
+  - 导航新增“权限管理”“审计日志”，仅 `platform_admin` 可见。
+- 测试：
+  - 新增 `RoleManagementPage.test.tsx`（4 tests）。
+  - 新增 `AuditLogsPage.test.tsx`（4 tests）。
+- 验证：
+  - `npm run typecheck --workspaces --if-present` 通过。
+  - `npm run test:web`：30 files / 128 tests 通过。
+  - 本地服务健康检查通过，`/api/v1/roles`、`/api/v1/audit-logs` 返回正常。

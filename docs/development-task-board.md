@@ -1,8 +1,8 @@
 
 # 智能带货平台开发任务看板
 
-> 更新日期：2026-09-15  
-> 目标：以最快速度完成核心项目，能使用现成技术、开源项目和成熟方案就直接使用。  
+> 更新日期：2026-09-16
+> 目标：以最快速度完成核心项目，能使用现成技术、开源项目和成熟方案就直接使用。
 > 设计依据：`2026-09-09-platform-technology-reference-design.md`
 
 ## 文档用途
@@ -58,6 +58,7 @@
 | A8 | 第三方平台连接管理前端 | Platform data client + React Query | 参考 Refine Resource 页面 | 连接列表、创建、授权、同步、撤销、状态查看 | done |
 | A9 | server-mode 默认看板服务化 | Router mode 分支 + DataBoundDashboard | Refine Data Provider 展示边界 | server 模式下 / 与 /dashboard 使用真实数据看板，旧看板保留 /dashboard/legacy | done |
 | A10 | 扩展资源 Query 与 Data Client | TanStack Query + PlatformDataClient | Refine Resource/Hook 组合 | workflows/categories/channels/creators/orders/budgets 可由 server/mock 数据层读取 | done |
+| A11 | RBAC/审计中心前端页面服务化 | PlatformDataClient + React Query | Refine Resource 页面思路 | 权限管理与审计日志页面展示后端角色、角色绑定和审计记录，并支持创建角色/绑定 | done |
 ### 轨道 B：正式后端 API 与数据库
 
 | 编号 | 任务 | 技术/现成方案 | 主要开源借鉴 | 目标 | 状态 |
@@ -181,3 +182,5 @@
 
 | 2026-09-15 | 第十四批并行开发完成 | 前端生成任务列表/撤销/重试、生成任务数据层、Analytics 保存视图 UI 完成；Web 24 files/107 tests、契约测试 12 组全部通过 |
 | 2026-09-15 | 第十五批并行开发完成 | 平台连接同步素材链路与计划绩效页完成；Web 25 files/111 tests、契约测试 84 tests、前后端 typecheck 全部通过 |
+
+| 2026-09-16 | 并行开发第十六批完成 | 新增 RBAC/审计中心前端页面，PlatformDataClient 接入 roles/role-bindings/audit-logs 资源，路由与导航补齐权限门禁；全仓 typecheck、Web 单测 30 files/128 tests 全部通过 |
