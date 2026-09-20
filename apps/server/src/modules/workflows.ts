@@ -58,7 +58,7 @@ type CreateWorkflowBody = {
   productId?: string;
   videoId?: string;
   campaignId?: string;
-  steps: Array<{
+  steps?: Array<{
     stepType: string;
     inputRefs?: Record<string, unknown>;
     outputRefs?: Record<string, unknown>;
@@ -83,7 +83,7 @@ const workflowStepSchema = {
 const createWorkflowSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['type', 'steps'],
+  required: ['type'],
   properties: {
     type: { type: 'string', minLength: 1, maxLength: 120 },
     productId: uuidSchema,
@@ -111,6 +111,22 @@ const failStepSchema = {
   },
 };
 
+function defaultStepsForType(type: string): Array<{ stepType: string; inputRefs?: Record<string, unknown>; outputRefs?: Record<string, unknown> }> {
+  const corePipeline = ['product', 'video', 'fission', 'adflow'];
+  const known: Record<string, string[]> = {
+    'core-pipeline': corePipeline,
+    'batch-fission': corePipeline,
+    'campaign-review': [...corePipeline, 'analysis'],
+    product: ['product'],
+    video: ['video'],
+    fission: ['fission'],
+    adflow: ['adflow'],
+    analysis: ['analysis'],
+  };
+  const steps = known[type.trim()] ?? (corePipeline.includes(type.trim()) ? [type.trim()] : corePipeline);
+  return steps.map((stepType) => ({ stepType }));
+}
+
 async function loadWorkflowWithSteps(client: PoolClient, workspaceId: string, workflowId: string) {
   const workflow = await client.query<WorkflowRecord>(
     `SELECT ${workflowFields} FROM workflows WHERE id = $1 AND workspace_id = $2`,
@@ -125,13 +141,11 @@ async function loadWorkflowWithSteps(client: PoolClient, workspaceId: string, wo
   return { ...current, steps: steps.rows };
 }
 
-async function advanceWorkflow(
+async function advanceWorkflowCore(
   client: PoolClient,
-  user: { id: string; workspaceId: string },
+  workspaceId: string,
   workflow: WorkflowRecord,
   completedStepOrder: number,
-  requestId: string,
-  action: string,
 ) {
   const next = await client.query<WorkflowStepRecord>(
     `SELECT ${workflowStepFields} FROM workflow_steps
@@ -144,7 +158,7 @@ async function advanceWorkflow(
     await client.query(
       `UPDATE workflows SET status = 'running', current_step_id = $2, updated_at = now()
         WHERE id = $1 AND workspace_id = $3`,
-      [workflow.id, next.rows[0].id, user.workspaceId],
+      [workflow.id, next.rows[0].id, workspaceId],
     );
     await client.query(
       `UPDATE workflow_steps SET status = 'running', started_at = now(), updated_at = now()
@@ -157,12 +171,66 @@ async function advanceWorkflow(
         current_step_id = (SELECT id FROM workflow_steps WHERE workflow_id = $1 ORDER BY step_order DESC LIMIT 1),
         updated_at = now()
         WHERE id = $1 AND workspace_id = $2`,
-      [workflow.id, user.workspaceId],
+      [workflow.id, workspaceId],
     );
   }
 
+  return loadWorkflowWithSteps(client, workspaceId, workflow.id);
+}
+
+async function advanceWorkflow(
+  client: PoolClient,
+  user: { id: string; workspaceId: string },
+  workflow: WorkflowRecord,
+  completedStepOrder: number,
+  requestId: string,
+  action: string,
+) {
+  const result = await advanceWorkflowCore(client, user.workspaceId, workflow, completedStepOrder);
   await audit(client, user.workspaceId, user.id, action, 'workflow', workflow.id, requestId);
-  return loadWorkflowWithSteps(client, user.workspaceId, workflow.id);
+  return result;
+}
+
+export async function completeWorkflowStepForRef(
+  client: PoolClient,
+  opts: {
+    workspaceId: string;
+    stepType: string;
+    productId?: string | null;
+    videoId?: string | null;
+    campaignId?: string | null;
+    outputRefs?: Record<string, unknown>;
+  },
+): Promise<boolean> {
+  const found = await client.query<WorkflowRecord & { stepId: string; stepOrder: number }>(
+    `SELECT w.*, s.id AS "stepId", s.step_order AS "stepOrder"
+       FROM workflows w
+       JOIN workflow_steps s ON s.workflow_id = w.id
+      WHERE w.workspace_id = $1
+        AND w.status = 'running'
+        AND s.status = 'running'
+        AND s.step_type = $2
+        AND ($3::uuid IS NULL OR w.product_id = $3)
+        AND ($4::uuid IS NULL OR w.video_id = $4)
+        AND ($5::uuid IS NULL OR w.campaign_id = $5)
+      ORDER BY w.created_at DESC
+      LIMIT 1
+      FOR UPDATE OF w, s`,
+    [opts.workspaceId, opts.stepType, opts.productId ?? null, opts.videoId ?? null, opts.campaignId ?? null],
+  );
+
+  const match = found.rows[0];
+  if (!match) return false;
+
+  await client.query(
+    `UPDATE workflow_steps
+        SET status = 'succeeded', output_refs = $3::jsonb, completed_at = now(), updated_at = now()
+      WHERE id = $1 AND workflow_id = $2`,
+    [match.stepId, match.id, JSON.stringify(opts.outputRefs ?? {})],
+  );
+
+  await advanceWorkflowCore(client, opts.workspaceId, match, match.stepOrder);
+  return true;
 }
 
 async function lockWorkflowStep(client: PoolClient, workspaceId: string, stepId: string) {
@@ -213,14 +281,15 @@ export async function registerWorkflowRoutes(app: FastifyInstance) {
       );
       const workflow = inserted.rows[0];
 
+      const steps = body.steps ?? defaultStepsForType(body.type);
       const stepIds: string[] = [];
-      for (const [index, step] of body.steps.entries()) {
+      for (const [index, step] of steps.entries()) {
         const result = await client.query<WorkflowStepRecord>(
           `INSERT INTO workflow_steps
              (workflow_id, step_order, step_type, input_refs, output_refs)
            VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)
            RETURNING ${workflowStepFields}`,
-          [workflow.id, index, step.stepType.trim(), JSON.stringify(step.inputRefs ?? {}), JSON.stringify(step.outputRefs ?? {})],
+          [workflow.id, index + 1, step.stepType.trim(), JSON.stringify(step.inputRefs ?? {}), JSON.stringify(step.outputRefs ?? {})],
         );
         stepIds.push(result.rows[0].id);
       }

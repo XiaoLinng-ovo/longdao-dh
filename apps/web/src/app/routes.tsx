@@ -1,25 +1,35 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ContentFissionPage } from '../pages/content-fission/ContentFissionPage';
 import { ProductSelectionPage } from '../pages/product-selection/ProductSelectionPage';
 import { VideoMaterialsPage } from '../pages/video-materials/VideoMaterialsPage';
 import type { PersistedWorkflow } from './types';
 import { logOperation } from '../services/operation-log';
+import { apiClient, apiMode } from '../services/api-client';
+import { dataQueryKeys, useVideoMaterialsQuery } from '../services/data/query-hooks';
+import { defaultVideoFilters } from '../services/data/platform-data-client';
 
 type RouteContext = { state: PersistedWorkflow; patch: (next: Partial<PersistedWorkflow>) => void; notify: (message: string) => void };
 
 export function ProductRoute({ state, patch, notify }: RouteContext) {
   const navigate = useNavigate();
-  return <ProductSelectionPage selectedProductIds={state.selectedProductIds} onSelectedProductIdsChange={(ids) => { patch({ selectedProductIds: ids, currentStep: 'product' }); logOperation('product.select', `${ids.length} selected`); }} onConfirm={() => { if (!state.selectedProductIds.length) { notify('请至少选择一个商品'); return; } patch({ currentStep: 'video' }); logOperation('product.confirm'); navigate('/video-materials'); }} />;
+  return <ProductSelectionPage selectedProductIds={state.selectedProductIds} onSelectedProductIdsChange={(ids) => { patch({ selectedProductIds: ids, currentStep: 'product' }); logOperation('product.select', `${ids.length} selected`); }} onApplySnapshot={(ids) => { if (!ids.length) { notify('当前快照没有可投放商品'); return; } patch({ selectedProductIds: ids, selectedVideoIds: [], currentStep: 'video' }); logOperation('product.snapshot.apply', `${ids.length} selected`); navigate('/video-materials'); }} onConfirm={() => { if (!state.selectedProductIds.length) { notify('请至少选择一个商品'); return; } patch({ currentStep: 'video' }); logOperation('product.confirm'); navigate('/video-materials'); }} />;
 }
 
 export function VideoRoute({ state, patch, notify }: RouteContext) {
   const navigate = useNavigate();
-  return <VideoMaterialsPage selectedProductIds={state.selectedProductIds} selectedVideoIds={state.selectedVideoIds} onSelectedVideoIdsChange={(ids) => { patch({ selectedVideoIds: ids, currentStep: 'video' }); logOperation('video.select', `${ids.length} selected`); }} onConfirm={() => { if (!state.selectedVideoIds.length) { notify('请至少选择一个视频素材'); return; } patch({ currentStep: 'fission' }); logOperation('video.confirm'); navigate('/content-fission'); }} />;
+  const approvedList = useCallback((filters: import('../features/workspace/types').VideoFilters) => apiClient.videos.list({ ...filters, reviewStatus: 'approved' }), []);
+  return <VideoMaterialsPage selectedProductIds={state.selectedProductIds} selectedVideoIds={state.selectedVideoIds} listVideos={apiMode === 'server' ? approvedList : undefined} approvedOnly={apiMode === 'server'} onUseApprovedForAdflow={(videoIds) => { patch({ selectedVideoIds: videoIds, currentStep: 'adflow' }); logOperation('video.approved.to.adflow', `${videoIds.length} approved`); navigate('/adflow'); }} onSelectedVideoIdsChange={(ids) => { patch({ selectedVideoIds: ids, currentStep: 'video' }); logOperation('video.select', `${ids.length} selected`); }} onConfirm={() => { if (!state.selectedVideoIds.length) { notify('请至少选择一个视频素材'); return; } patch({ currentStep: 'fission' }); logOperation('video.confirm'); navigate('/content-fission'); }} />;
 }
-
 export function FissionRoute({ state, patch, notify }: RouteContext) {
   const navigate = useNavigate();
-  return <ContentFissionPage count={state.count} approved={state.approved} persistedFission={state.fission} productId={state.selectedProductIds[0]} videoId={state.selectedVideoIds[0]} onFissionChange={(fission) => patch({ fission })} onCountChange={(count) => patch({ count })} onApprovedChange={(approved) => { patch({ approved }); logOperation('content.approve', String(approved)); }} onNotify={notify} onChangeVideo={() => navigate('/video-materials')} onPushToAdflow={() => { patch({ currentStep: 'adflow' }); logOperation('content.push.adflow'); navigate('/adflow'); }} />;
+  const queryClient = useQueryClient();
+  const selectedProductId = state.selectedProductIds[0];
+  const pendingFilters = { ...defaultVideoFilters, reviewStatus: 'pending' as const, productIds: selectedProductId ? [selectedProductId] : [] };
+  const pendingMaterialsQuery = useVideoMaterialsQuery({ filters: pendingFilters, enabled: apiMode === 'server' });
+  const generatedMaterials = pendingMaterialsQuery.data?.filter((item) => item.productId === selectedProductId) ?? [];
+  return <ContentFissionPage count={state.count} approved={state.approved} persistedFission={state.fission} productId={selectedProductId} videoId={state.selectedVideoIds[0]} generatedMaterials={generatedMaterials} onGeneratedMaterialsChange={() => { void queryClient.invalidateQueries({ queryKey: dataQueryKeys.videoMaterials(pendingFilters) }); void queryClient.invalidateQueries({ queryKey: dataQueryKeys.videoMaterials() }); }} onOpenReview={() => navigate('/review-center')} onFissionChange={(fission) => patch({ fission })} onCountChange={(count) => patch({ count })} onApprovedChange={(approved) => { patch({ approved }); logOperation('content.approve', String(approved)); }} onNotify={notify} onChangeVideo={() => navigate('/video-materials')} onPushToAdflow={() => { patch({ currentStep: 'adflow' }); logOperation('content.push.adflow'); navigate('/adflow'); }} />;
 }
 
 export function ForbiddenPage() {

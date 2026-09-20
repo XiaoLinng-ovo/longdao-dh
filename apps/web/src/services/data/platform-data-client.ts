@@ -1,23 +1,36 @@
 import type {
   AnalyticsQuery,
   AnalyticsReport,
+  Campaign,
+  CampaignDraft,
   CampaignSummary,
+  CampaignMetricListInput,
+  CampaignMetricSummary,
   DashboardSnapshot,
   FinanceReport,
   GenerationTask,
+  GenerationVersion,
   GenerationTaskListInput,
+  GenerationTaskCreateInput,
+  GenerationVersionCreateInput,
+  PlatformAsset,
+  PlatformAssetStatusInput,
+  PlatformAssetUploadInput,
+  PlatformAssetUploadUrl,
   Product,
   ProductFilters,
   PlatformConnection,
   PlatformConnectionCreateInput,
   PlatformConnectionListInput,
   PlatformConnectionSyncMaterialsResult,
+  PlatformConnectionOrderSyncResult,
   PlatformConnectionSyncStatus,
   CampaignPerformanceReport,
   AnalyticsView,
   AnalyticsViewCreateInput,
   AnalyticsViewListInput,
   AnalyticsViewUpdateInput,
+  MetricAggregationResult,
   OrderRefundInput,
   PromptKind,
   PromptStatus,
@@ -31,12 +44,32 @@ import type {
   ReviewSummary,
   VideoFilters,
   VideoMaterial,
+  WorkspaceSummary,
   RbacRole,
   RbacRoleCreateInput,
   RbacRoleBinding,
   RbacRoleBindingCreateInput,
   RbacAuditLog,
   RbacAuditLogListInput,
+  WorkspaceMember,
+  WorkspaceMemberCreateInput,
+  WorkspaceMemberUpdateInput,
+  BrandAccessGrantRecord,
+  BrandAccessGrantListInput,
+  BrandAccessGrantCreateInput,
+  BrandSummary,
+  BrandCreateInput,
+  AdAccount,
+  AdAccountCreateInput,
+  AdAccountUpdateInput,
+  AdAccountListInput,
+  AdflowIntelligence,
+  AdflowIntelligenceInput,
+  AiModelConfig,
+  AiModelConfigCreateInput,
+  AiModelConfigUpdateInput,
+  AiModelTestModelsInput,
+  AiModelTestModelsResult,
 } from '../../features/workspace/types';
 import type {
   Budget,
@@ -48,13 +81,14 @@ import type {
   Workflow,
   PaginatedResult,
 } from '@longdao/contracts';
-import { apiClient as defaultApiClient, apiMode as defaultApiMode, type ApiMode } from '../api-client';
+import { apiBaseUrl as defaultApiBaseUrl, apiClient as defaultApiClient, apiMode as defaultApiMode, type ApiMode } from '../api-client';
+import { useGlobalStore } from '../../app/providers/global-store';
 import type { MockApi, MockRequestOptions } from '../mock-api';
 import { createMockApi } from '../mock-api';
 import { createServerApi } from '../server-api';
-import { createHttpClient, type HttpClient } from './http-client';
+import type { HttpClient } from './http-client';
 
-const DEFAULT_BASE_URL = 'http://127.0.0.1:4000';
+const DEFAULT_BASE_URL = defaultApiBaseUrl;
 
 export const defaultProductFilters: ProductFilters = {
   categoryPath: [],
@@ -85,16 +119,57 @@ export interface PlatformDataResourceMap {
   videoMaterials: {
     list(input?: Partial<VideoFilters>): Promise<VideoMaterial[]>;
   };
+  workspaces: {
+    list(options?: MockRequestOptions): Promise<WorkspaceSummary[]>;
+    select(id: string, options?: MockRequestOptions): Promise<WorkspaceSummary>;
+    listMembers(id: string, options?: MockRequestOptions): Promise<WorkspaceMember[]>;
+    addMember(id: string, input: WorkspaceMemberCreateInput & MockRequestOptions): Promise<WorkspaceMember>;
+    updateMember(id: string, membershipId: string, input: WorkspaceMemberUpdateInput & MockRequestOptions): Promise<WorkspaceMember>;
+    removeMember(id: string, membershipId: string, options?: MockRequestOptions): Promise<{ deleted: boolean; id: string }>;
+  };
+  brands: {
+    list(options?: MockRequestOptions): Promise<BrandSummary[]>;
+    create(input: BrandCreateInput & MockRequestOptions): Promise<BrandSummary>;
+  };
+  brandAccessGrants: {
+    list(input?: BrandAccessGrantListInput & MockRequestOptions): Promise<PaginatedResult<BrandAccessGrantRecord>>;
+    create(input: BrandAccessGrantCreateInput & MockRequestOptions): Promise<BrandAccessGrantRecord>;
+    revoke(id: string, options?: MockRequestOptions): Promise<BrandAccessGrantRecord>;
+  };
+  adAccounts: {
+    list(input?: AdAccountListInput & MockRequestOptions): Promise<PaginatedResult<AdAccount>>;
+    create(input: AdAccountCreateInput & MockRequestOptions): Promise<AdAccount>;
+    get(id: string, options?: MockRequestOptions): Promise<AdAccount>;
+    update(id: string, input: AdAccountUpdateInput & MockRequestOptions): Promise<AdAccount>;
+  };
+  aiModels: {
+    list(options?: MockRequestOptions): Promise<AiModelConfig[]>;
+    create(input: AiModelConfigCreateInput & MockRequestOptions): Promise<AiModelConfig>;
+    update(id: string, input: AiModelConfigUpdateInput & MockRequestOptions): Promise<AiModelConfig>;
+    remove(id: string, options?: MockRequestOptions): Promise<{ deleted: boolean; id: string }>;
+    testModels(input: AiModelTestModelsInput & MockRequestOptions): Promise<AiModelTestModelsResult>;
+  };
   campaigns: {
     list(options?: MockRequestOptions): Promise<CampaignSummary[]>;
+    save(input: CampaignDraft & MockRequestOptions): Promise<Campaign>;
+    intelligence(input: AdflowIntelligenceInput & MockRequestOptions): Promise<AdflowIntelligence>;
+    metrics(id: string, input?: CampaignMetricListInput & MockRequestOptions): Promise<PaginatedResult<CampaignMetricSummary>>;
+      submit(id: string, options?: MockRequestOptions): Promise<Campaign>;
+      withdraw(id: string, options?: MockRequestOptions): Promise<Campaign>;
+      pause(id: string, options?: MockRequestOptions): Promise<Campaign>;
+      resume(id: string, options?: MockRequestOptions): Promise<Campaign>;
+      launch(id: string, options?: MockRequestOptions): Promise<Campaign>;
     orders(id: string, options?: MockRequestOptions): Promise<Order[]>;
     attributions(id: string, options?: MockRequestOptions): Promise<AttributionRecord[]>;
   };
   generationTasks: {
     list(input?: GenerationTaskListInput): Promise<GenerationTask[]>;
     get(id: string, options?: MockRequestOptions): Promise<GenerationTask>;
+    versions(id: string, options?: MockRequestOptions): Promise<GenerationVersion[]>;
+    createVersion(id: string, input: GenerationVersionCreateInput): Promise<GenerationVersion>;
     cancel(id: string, options?: MockRequestOptions): Promise<GenerationTask>;
     retry(id: string, options?: MockRequestOptions): Promise<GenerationTask>;
+    create(input: GenerationTaskCreateInput & MockRequestOptions): Promise<GenerationTask>;
   };
   prompts: {
     list(input?: PromptTemplateListInput & MockRequestOptions): Promise<PromptTemplate[]>;
@@ -115,6 +190,7 @@ export interface PlatformDataResourceMap {
       save(input: AnalyticsViewCreateInput & MockRequestOptions): Promise<AnalyticsView>;
       update(id: string, input: AnalyticsViewUpdateInput & MockRequestOptions): Promise<AnalyticsView>;
       remove(id: string, options?: MockRequestOptions): Promise<{ deleted: boolean; id: string }>;
+      result(id: string, options?: MockRequestOptions): Promise<MetricAggregationResult>;
     };
   };
   platformConnections: {
@@ -125,16 +201,41 @@ export interface PlatformDataResourceMap {
     revoke(id: string, options?: MockRequestOptions): Promise<PlatformConnection>;
     sync(id: string, options?: MockRequestOptions): Promise<PlatformConnectionSyncStatus>;
     syncMaterials(id: string, options?: MockRequestOptions): Promise<PlatformConnectionSyncMaterialsResult>;
+    syncOrders(id: string, options?: MockRequestOptions): Promise<PlatformConnectionOrderSyncResult>;
     syncStatus(id: string, options?: MockRequestOptions): Promise<PlatformConnectionSyncStatus>;
   };
   finance: {
     get(options?: MockRequestOptions): Promise<FinanceReport>;
   };
+  assets: {
+    list(options?: MockRequestOptions): Promise<PlatformAsset[]>;
+    uploadUrl(input: PlatformAssetUploadInput): Promise<PlatformAssetUploadUrl>;
+    updateStatus(id: string, input: PlatformAssetStatusInput): Promise<PlatformAsset>;
+  };
   workflows: {
     list(options?: MockRequestOptions): Promise<Workflow[]>;
+    get(id: string, options?: MockRequestOptions): Promise<Workflow>;
+    start(id: string, options?: MockRequestOptions): Promise<Workflow>;
+    create(input: {
+      type: string;
+      productId?: string;
+      videoId?: string;
+      campaignId?: string;
+      steps: Array<{ stepType: string; inputRefs?: Record<string, unknown>; outputRefs?: Record<string, unknown> }>;
+    } & MockRequestOptions): Promise<Workflow>;
+    completeStep(id: string, input: { outputRefs?: Record<string, unknown> } & MockRequestOptions): Promise<Workflow>;
+    failStep(id: string, input: { errorCode: string; errorMessage?: string } & MockRequestOptions): Promise<Workflow>;
+    skipStep(id: string, options?: MockRequestOptions): Promise<Workflow>;
   };
   reviews: {
     summary(options?: MockRequestOptions): Promise<ReviewSummary>;
+    listVideos(options?: MockRequestOptions): Promise<VideoMaterial[]>;
+    approveVideo(id: string, options?: MockRequestOptions): Promise<VideoMaterial>;
+    rejectVideo(id: string, reason: string, options?: MockRequestOptions): Promise<VideoMaterial>;
+    listCampaigns(options?: MockRequestOptions): Promise<CampaignSummary[]>;
+    approveCampaign(id: string, options?: MockRequestOptions): Promise<CampaignSummary>;
+    rejectCampaign(id: string, reason: string, options?: MockRequestOptions): Promise<CampaignSummary>;
+    listGenerations(options?: MockRequestOptions): Promise<GenerationTask[]>;
   };
   categories: {
     list(options?: MockRequestOptions): Promise<Category[]>;
@@ -187,6 +288,7 @@ function resolveLegacyApi(options: PlatformDataClientOptions, mode: ApiMode, bas
     return createServerApi({
       baseUrl,
       fetchImpl: options.fetchImpl ?? fetchImpl,
+      getWorkspaceId: () => useGlobalStore.getState().currentWorkspace?.id ?? null,
     });
   }
   return createMockApi();
@@ -194,9 +296,8 @@ function resolveLegacyApi(options: PlatformDataClientOptions, mode: ApiMode, bas
 
 export function createPlatformDataClient(options: PlatformDataClientOptions = {}): PlatformDataClient {
   const mode = options.apiMode ?? defaultApiMode;
-  const baseUrl = options.baseUrl || DEFAULT_BASE_URL;
+  const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/$/, '');
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const httpClient = options.httpClient ?? createHttpClient({ baseUrl, fetchImpl });
   const api = resolveLegacyApi(options, mode, baseUrl, fetchImpl);
 
   return {
@@ -209,14 +310,55 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
     videoMaterials: {
       list: (input) => api.videos.list({ ...defaultVideoFilters, ...input }),
     },
+    workspaces: {
+      list: (requestOptions) => api.workspaces.list(requestOptions),
+      select: (id, requestOptions) => api.workspaces.select(id, requestOptions),
+      listMembers: (id, requestOptions) => api.workspaces.listMembers(id, requestOptions),
+      addMember: (id, input) => api.workspaces.addMember(id, input),
+      updateMember: (id, membershipId, input) => api.workspaces.updateMember(id, membershipId, input),
+      removeMember: (id, membershipId, requestOptions) => api.workspaces.removeMember(id, membershipId, requestOptions),
+    },
+    brands: {
+      list: (requestOptions) => api.brands.list(requestOptions),
+      create: (input) => api.brands.create(input),
+    },
+    brandAccessGrants: {
+      list: (input) => api.brandAccessGrants.list(input),
+      create: (input) => api.brandAccessGrants.create(input),
+      revoke: (id, requestOptions) => api.brandAccessGrants.revoke(id, requestOptions),
+    },
+    adAccounts: {
+      list: (input) => api.adAccounts.list(input),
+      create: (input) => api.adAccounts.create(input),
+      get: (id, options) => api.adAccounts.get(id, options),
+      update: (id, input) => api.adAccounts.update(id, input),
+    },
+    aiModels: {
+      list: (options) => api.aiModels.list(options),
+      create: (input) => api.aiModels.create(input),
+      update: (id, input) => api.aiModels.update(id, input),
+      remove: (id, options) => api.aiModels.remove(id, options),
+      testModels: (input) => api.aiModels.testModels(input),
+    },
     campaigns: {
       list: (requestOptions) => api.campaigns.list(requestOptions),
+      save: (input) => api.campaigns.save(input),
+      intelligence: (input) => api.campaigns.intelligence(input),
+      metrics: (id, input) => api.campaigns.metrics(id, input),
+        submit: (id, requestOptions) => api.campaigns.submit(id, requestOptions),
+        withdraw: (id, requestOptions) => api.campaigns.withdraw(id, requestOptions),
+        pause: (id, requestOptions) => api.campaigns.pause(id, requestOptions),
+        resume: (id, requestOptions) => api.campaigns.resume(id, requestOptions),
+        launch: (id, requestOptions) => api.campaigns.launch(id, requestOptions),
       orders: (id, options) => api.campaigns.orders(id, options),
       attributions: (id, options) => api.campaigns.attributions(id, options),
     },
     generationTasks: {
+      create: (input) => api.generationTasks.create(input),
       list: (input) => api.generationTasks.list(input),
       get: (id, options) => api.generationTasks.get(id, options),
+      versions: (id, options) => api.generationTasks.versions(id, options),
+      createVersion: (id, input) => api.generationTasks.createVersion(id, input),
       cancel: (id, options) => api.generationTasks.cancel(id, options),
       retry: (id, options) => api.generationTasks.retry(id, options),
     },
@@ -239,6 +381,7 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
         save: (input) => api.analytics.views.save(input),
         update: (id, input) => api.analytics.views.update(id, input),
         remove: (id, options) => api.analytics.views.remove(id, options),
+        result: (id, options) => api.analytics.views.result(id, options),
       },
     },
     finance: {
@@ -252,13 +395,32 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
       revoke: (id, options) => api.platformConnections.revoke(id, options),
       sync: (id, options) => api.platformConnections.sync(id, options),
       syncMaterials: (id, options) => api.platformConnections.syncMaterials(id, options),
+      syncOrders: (id, options) => api.platformConnections.syncOrders(id, options),
       syncStatus: (id, options) => api.platformConnections.syncStatus(id, options),
+    },
+    assets: {
+      list: (requestOptions) => api.assets.list(requestOptions),
+      uploadUrl: (input) => api.assets.uploadUrl(input),
+      updateStatus: (id, input) => api.assets.updateStatus(id, input),
     },
     workflows: {
       list: (requestOptions) => api.workflows.list(requestOptions),
+      get: (id, requestOptions) => api.workflows.get(id, requestOptions),
+      start: (id, requestOptions) => api.workflows.start(id, requestOptions),
+      create: (input) => api.workflows.create(input),
+      completeStep: (id, input) => api.workflows.completeStep(id, input),
+      failStep: (id, input) => api.workflows.failStep(id, input),
+      skipStep: (id, requestOptions) => api.workflows.skipStep(id, requestOptions),
     },
     reviews: {
       summary: (requestOptions) => api.reviews.summary(requestOptions),
+      listVideos: (requestOptions) => api.reviews.listVideos(requestOptions),
+      approveVideo: (id, requestOptions) => api.reviews.approveVideo(id, requestOptions),
+      rejectVideo: (id, reason, requestOptions) => api.reviews.rejectVideo(id, reason, requestOptions),
+      listCampaigns: (requestOptions) => api.reviews.listCampaigns(requestOptions),
+      approveCampaign: (id, requestOptions) => api.reviews.approveCampaign(id, requestOptions),
+      rejectCampaign: (id, reason, requestOptions) => api.reviews.rejectCampaign(id, reason, requestOptions),
+      listGenerations: (requestOptions) => api.reviews.listGenerations(requestOptions),
     },
     categories: {
       list: (requestOptions) => api.categories.list(requestOptions),
@@ -278,23 +440,15 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
     },
     rbac: {
       roles: {
-        list: () => httpClient.request<{ items: RbacRole[] }>('/api/v1/roles').then((result) => result.items),
-        create: (input) => httpClient.request<RbacRole>('/api/v1/roles', { method: 'POST', body: JSON.stringify(input) }),
+        list: () => api.rbac.roles.list(),
+        create: (input) => api.rbac.roles.create(input),
       },
       roleBindings: {
-        list: () => httpClient.request<{ items: RbacRoleBinding[] }>('/api/v1/role-bindings').then((result) => result.items),
-        create: (input) => httpClient.request<RbacRoleBinding>('/api/v1/role-bindings', { method: 'POST', body: JSON.stringify(input) }),
+        list: () => api.rbac.roleBindings.list(),
+        create: (input) => api.rbac.roleBindings.create(input),
       },
       auditLogs: {
-        list: (input) => httpClient.request<PaginatedResult<RbacAuditLog>>('/api/v1/audit-logs', {
-          query: {
-            page: input?.page ?? 1,
-            pageSize: input?.pageSize ?? 20,
-            action: input?.action,
-            resourceType: input?.resourceType,
-            actorUserId: input?.actorUserId,
-          },
-        }),
+        list: (input) => api.rbac.auditLogs.list(input),
       },
     },
   };

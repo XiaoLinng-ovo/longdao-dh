@@ -12,7 +12,7 @@ export type PersistedFission = {
   advancedOpen: boolean;
 };
 
-export type CampaignStatus = '草稿' | '待投放' | '投放中' | '放量投放' | 'ROI异常' | '已暂停' | '已结束';
+export type CampaignStatus = '草稿' | '待审核' | '待投放' | '投放中' | '放量投放' | 'ROI异常' | '已暂停' | '已结束';
 
 export type CampaignRecord = {
   id: string;
@@ -29,8 +29,10 @@ export type CampaignRecord = {
   productId?: string;
   videoId?: string;
   targetRoi?: number;
+  rules?: import('../features/workspace/types').CampaignRules | null;
   startDate?: string;
   endDate?: string;
+  ruleDecision?: import('../features/workspace/types').CampaignRuleDecision | null;
 };
 
 export type PersistedWorkflow = {
@@ -85,7 +87,7 @@ function migrateWorkflow(input: unknown): PersistedWorkflow | null {
     views: typeof item.views === 'number' && Number.isFinite(item.views) ? item.views : 0,
     conversion: typeof item.conversion === 'number' && Number.isFinite(item.conversion) ? item.conversion : 0,
     roi: typeof item.roi === 'number' && Number.isFinite(item.roi) ? item.roi : 0,
-    status: (['草稿', '待投放', '投放中', '放量投放', 'ROI异常', '已暂停', '已结束'] as const).includes(item.status as any) ? item.status as CampaignStatus : '草稿',
+    status: (['草稿', '待审核', '待投放', '投放中', '放量投放', 'ROI异常', '已暂停', '已结束'] as const).includes(item.status as any) ? item.status as CampaignStatus : '草稿',
     stopLoss: item.stopLoss === true,
     autoScale: item.autoScale === true,
     productId: typeof item.productId === 'string' ? item.productId : undefined,

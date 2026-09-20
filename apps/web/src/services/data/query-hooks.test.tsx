@@ -43,7 +43,7 @@ function createMockClient(overrides: Partial<PlatformDataClient> = {}): Platform
     dashboard: { get: vi.fn() },
     products: { list: vi.fn() },
     videoMaterials: { list: vi.fn() },
-    campaigns: { list: vi.fn() },
+    campaigns: { list: vi.fn(), metrics: vi.fn() },
     generationTasks: { list: vi.fn().mockResolvedValue([]) },
     analytics: { get: vi.fn() },
     finance: { get: vi.fn() },
@@ -127,7 +127,7 @@ describe('query-hooks', () => {
     const campaignsList = vi.fn().mockResolvedValue([
       { id: 'c1', productId: 'p1', videoId: 'v1', status: 'running', budget: 50000 },
     ]);
-    const client = createMockClient({ campaigns: { list: campaignsList, orders: vi.fn(), attributions: vi.fn() } });
+    const client = createMockClient({ campaigns: { list: campaignsList, metrics: vi.fn(), save: vi.fn(), intelligence: vi.fn(), submit: vi.fn(), withdraw: vi.fn(), pause: vi.fn(), resume: vi.fn(), launch: vi.fn(), orders: vi.fn(), attributions: vi.fn() } });
     const queryClient = freshQueryClient();
 
     const { result } = renderHook(() => useCampaignsQuery(), {

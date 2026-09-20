@@ -4,10 +4,82 @@ import { queueNames } from '../infrastructure/jobs/queues.js';
 import { processGenerationJob } from './generation.js';
 import { processCampaignSyncJob } from './campaign-sync.js';
 import { processMaterialProcessingJob } from './material-processing.js';
+import { processOrderSyncJob } from './order-sync.js';
+import { processOutboxDispatchJob } from './outbox-dispatch.js';
+import { sweepOutboxEvents } from '../infrastructure/jobs/outbox.js';
+import { retryTimedOutGenerationTasks } from '../modules/generation-timeout.js';
+import { refreshExpiringPlatformCredentials } from '../modules/platform-credential-refresh.js';
+import { isDatabaseConfigured } from '../infrastructure/postgres.js';
 
 const workers: Worker[] = [];
+let outboxSweepTimer: NodeJS.Timeout | undefined;
+let generationTimeoutTimer: NodeJS.Timeout | undefined;
+let credentialRefreshTimer: NodeJS.Timeout | undefined;
+
+/**
+ * 生成任务超时补偿。
+ *
+ * 任务表已声明 timeout_seconds / max_retries，但此前没有任何调度者真正触发
+ * 超时判定。这里在进程内以固定周期扫描：未超过重试上限的任务回到 queued
+ * 并重新投递；达到上限的任务标记 failed。该扫描不依赖 Redis，Redis 不可用
+ * 时退回进程内直接执行，保证降级模式下也不会出现永久 running 的任务。
+ */
+function scheduleGenerationTimeoutSweep() {
+  if (!isDatabaseConfigured()) return;
+  const timeoutSweep = () => {
+    retryTimedOutGenerationTasks().then((result) => {
+      if (result.scanned > 0) {
+        console.info(`[generation-timeout] scanned ${result.scanned}, retried ${result.retried}, failed ${result.failed}, requeued ${result.requeued + result.inlineProcessed}`);
+      }
+    }).catch((error) => {
+      console.error('[generation-timeout] sweep failed', error);
+    });
+  };
+  timeoutSweep();
+  generationTimeoutTimer = setInterval(timeoutSweep, 15_000);
+  generationTimeoutTimer.unref?.();
+}
+
+/**
+ * 平台凭据自动刷新。
+ *
+ * 设计文档要求授权凭据到期前自动刷新，失败时把连接标记为 refresh_failed
+ * 并保留脱敏错误，避免静默失效后还继续对外同步。这里每 10 分钟扫描一次，
+ * 不依赖 Redis；刷新失败不会中断应用启动。
+ */
+function scheduleCredentialRefresh() {
+  if (!isDatabaseConfigured()) return;
+  const sweep = () => {
+    refreshExpiringPlatformCredentials().then((result) => {
+      if (result.scanned > 0) {
+        console.info(`[credential-refresh] scanned ${result.scanned}, refreshed ${result.refreshed}, failed ${result.failed}`);
+      }
+    }).catch((error) => {
+      console.error('[credential-refresh] sweep failed', error);
+    });
+  };
+  sweep();
+  credentialRefreshTimer = setInterval(sweep, 10 * 60_000);
+  credentialRefreshTimer.unref?.();
+}
+
+function scheduleOutboxSweep() {
+  const sweep = () => {
+    sweepOutboxEvents().then((result) => {
+      if (result.queued > 0) console.info(`[outbox] swept ${result.scanned} events, queued ${result.queued}`);
+    }).catch((error) => {
+      console.error('[outbox] sweep failed', error);
+    });
+  };
+  sweep();
+  outboxSweepTimer = setInterval(sweep, 30_000);
+  outboxSweepTimer.unref?.();
+}
 
 export function registerWorkers() {
+  scheduleGenerationTimeoutSweep();
+  scheduleCredentialRefresh();
+
   if (!isRedisConfigured()) {
     console.info('[workers] Redis is not configured; skipping BullMQ worker registration.');
     return workers;
@@ -23,8 +95,14 @@ export function registerWorkers() {
         if (queueName === 'campaign-sync') {
           return processCampaignSyncJob(job);
         }
+        if (queueName === 'order-sync') {
+          return processOrderSyncJob(job);
+        }
         if (queueName === 'material-processing') {
           return processMaterialProcessingJob(job);
+        }
+        if (queueName === 'outbox-dispatch') {
+          return processOutboxDispatchJob(job);
         }
 
         await job.updateProgress(10);
@@ -51,7 +129,25 @@ export function registerWorkers() {
     workers.push(worker);
   }
 
+  // Outbox 补偿：进程启动立即扫描一次，之后每 30 秒扫描，覆盖 Redis 抖动与重启窗口。
+  scheduleOutboxSweep();
+
   return workers;
+}
+
+export function stopWorkers() {
+  if (outboxSweepTimer) {
+    clearInterval(outboxSweepTimer);
+    outboxSweepTimer = undefined;
+  }
+  if (generationTimeoutTimer) {
+    clearInterval(generationTimeoutTimer);
+    generationTimeoutTimer = undefined;
+  }
+  if (credentialRefreshTimer) {
+    clearInterval(credentialRefreshTimer);
+    credentialRefreshTimer = undefined;
+  }
 }
 
 export function getRegisteredWorkers() {

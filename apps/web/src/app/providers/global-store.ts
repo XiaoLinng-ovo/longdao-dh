@@ -18,10 +18,12 @@ export interface GlobalStore {
   role: Role | null;
   uiPreferences: UiPreferences;
   workflowLock: WorkflowLockState;
+  workspaceDataRefreshing: boolean;
   setCurrentWorkspace(workspace: GlobalWorkspace | null): void;
   setRole(role: Role | null): void;
   updateUiPreferences(preferences: Partial<UiPreferences>): void;
   setWorkflowLock(lock: WorkflowLockState): void;
+  setWorkspaceDataRefreshing(refreshing: boolean): void;
 }
 
 const initialUiPreferences: UiPreferences = {
@@ -34,10 +36,12 @@ export const useGlobalStore = create<GlobalStore>((set) => ({
   role: null,
   uiPreferences: initialUiPreferences,
   workflowLock: 'idle',
+  workspaceDataRefreshing: false,
   setCurrentWorkspace: (currentWorkspace) => set({ currentWorkspace }),
   setRole: (role) => set({ role }),
   updateUiPreferences: (preferences) => set((state) => ({
     uiPreferences: { ...state.uiPreferences, ...preferences },
   })),
   setWorkflowLock: (workflowLock) => set({ workflowLock }),
+  setWorkspaceDataRefreshing: (workspaceDataRefreshing) => set({ workspaceDataRefreshing }),
 }));

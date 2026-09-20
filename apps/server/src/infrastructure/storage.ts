@@ -1,4 +1,4 @@
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, PutObjectCommand, S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 export type AssetType = 'image' | 'video' | 'audio' | 'document' | 'thumbnail';
@@ -19,10 +19,21 @@ export type SignedAssetUrl = {
   objectKey: string;
 };
 
+export type PutObjectRequest = {
+  objectKey: string;
+  body: Buffer | Uint8Array | string;
+  mimeType: string;
+  bucket?: string;
+  cacheControl?: string;
+};
+
 export interface ObjectStorage {
   createUploadUrl(request: AssetUploadRequest): Promise<SignedAssetUrl>;
   createDownloadUrl(bucket: string, objectKey: string, expiresInSeconds?: number): Promise<SignedAssetUrl>;
   deleteObject(bucket: string, objectKey: string): Promise<boolean>;
+  putObject(request: PutObjectRequest): Promise<{ bucket: string; objectKey: string; byteSize: number }>;
+  ensureBucket(bucket?: string): Promise<string>;
+  headObject(bucket: string, objectKey: string): Promise<boolean>;
 }
 
 /**
@@ -33,6 +44,18 @@ export class S3CompatibleStorage implements ObjectStorage {
   private readonly provider = process.env.STORAGE_PROVIDER === 'minio' ? 'minio' : 's3' as const;
   private readonly bucket = process.env.STORAGE_BUCKET ?? 'longdao-assets';
   private client?: S3Client;
+
+  get defaultBucket(): string {
+    return this.bucket;
+  }
+
+  get storageProvider(): 's3' | 'minio' {
+    return this.provider;
+  }
+
+  isConfigured(): boolean {
+    return Boolean(process.env.STORAGE_ACCESS_KEY && process.env.STORAGE_SECRET_KEY);
+  }
 
   async createUploadUrl(request: AssetUploadRequest): Promise<SignedAssetUrl> {
     const expiresIn = request.expiresInSeconds ?? 900;
@@ -61,6 +84,48 @@ export class S3CompatibleStorage implements ObjectStorage {
     }
   }
 
+  /** 服务端直传：生成 Worker 用它把真实渲染产物写入对象存储。 */
+  async putObject(request: PutObjectRequest): Promise<{ bucket: string; objectKey: string; byteSize: number }> {
+    const bucket = request.bucket ?? this.bucket;
+    const client = this.getClient();
+    const body = request.body;
+    await client.send(new PutObjectCommand({
+      Bucket: bucket,
+      Key: request.objectKey,
+      Body: body,
+      ContentType: request.mimeType,
+      CacheControl: request.cacheControl,
+    }));
+    const byteSize = typeof body === 'string' ? Buffer.byteLength(body) : body.byteLength;
+    return { bucket, objectKey: request.objectKey, byteSize };
+  }
+
+  /** 判断对象是否真实存在，避免为失效的历史对象签发 404 预览链接。 */
+  async headObject(bucket: string, objectKey: string): Promise<boolean> {
+    try {
+      await this.getClient().send(new HeadObjectCommand({ Bucket: bucket, Key: objectKey }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async ensureBucket(bucket = this.bucket): Promise<string> {
+    const client = this.getClient();
+    try {
+      await client.send(new HeadBucketCommand({ Bucket: bucket }));
+      return bucket;
+    } catch {
+      try {
+        await client.send(new CreateBucketCommand({ Bucket: bucket }));
+      } catch (error) {
+        const name = error instanceof Error ? error.name : '';
+        if (name !== 'BucketAlreadyOwnedByYou' && name !== 'BucketAlreadyExists') throw error;
+      }
+      return bucket;
+    }
+  }
+
   private getClient() {
     if (!process.env.STORAGE_ACCESS_KEY || !process.env.STORAGE_SECRET_KEY) {
       throw new Error('STORAGE_CREDENTIALS_NOT_CONFIGURED');
@@ -73,4 +138,11 @@ export class S3CompatibleStorage implements ObjectStorage {
     });
     return this.client;
   }
+}
+
+let sharedStorage: S3CompatibleStorage | undefined;
+
+export function getObjectStorage(): S3CompatibleStorage {
+  sharedStorage ??= new S3CompatibleStorage();
+  return sharedStorage;
 }

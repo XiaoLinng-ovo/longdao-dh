@@ -1,37 +1,5 @@
 import type { ProductFilters } from '../../features/workspace/types';
 
-export const categories = ['全部类目', '美妆', '服饰', '食品', '家居'] as const;
-
-export const industryGroups = [
-  ['超级立减 / 抢省钱补贴 / 领省钱补贴 / 热销榜单 / 热搜速递', '食品'],
-  ['电脑 / 配件 / 办公 / 文具', '数码'],
-  ['工业品 / 商业 / 农业 / 定制', '工业品'],
-  ['家电 / 手机 / 通信 / 数码 / 热卖频道', '家电'],
-  ['家具 / 家装 / 家居 / 厨具 / 热卖频道', '家居'],
-  ['女装 / 男装 / 内衣 / 配饰 / 热卖频道', '服饰'],
-  ['女鞋 / 男鞋 / 运动 / 户外 / 热卖频道', '运动'],
-  ['汽车 / 珠宝 / 文玩 / 箱包', '汽车'],
-  ['食品 / 鲜花 / 酒水 / 健康 / 热卖频道 / 酒类 / 生鲜', '食品'],
-  ['母婴 / 童装 / 玩具 / 宠物 / 潮玩', '母婴'],
-  ['美妆 / 个护 / 娱乐 / 图书', '美妆'],
-] as const;
-
-export const subcategories: Record<string, string[]> = {
-  美妆: ['全部子类目', '彩妆', '护肤'],
-  服饰: ['全部子类目', '配件'],
-  食品: ['全部子类目', '饮品', '乳品'],
-  家居: ['全部子类目', '清洁'],
-};
-
-export const leafCategories: Record<string, string[]> = {
-  彩妆: ['全部三级类目', '腮红'],
-  护肤: ['全部三级类目', '精华'],
-  配件: ['全部三级类目', '防晒伞'],
-  饮品: ['全部三级类目', '咖啡'],
-  乳品: ['全部三级类目', '牛奶'],
-  清洁: ['全部三级类目', '洗地机'],
-};
-
 export const coverColors: Record<string, string> = {
   美妆: '#ffb3c1',
   服饰: '#c6b4ff',
@@ -39,7 +7,13 @@ export const coverColors: Record<string, string> = {
   家居: '#b7e2d2',
 };
 
+const normalizeSelectionValue = (value: string): string | undefined => {
+  const normalized = value.trim();
+  return normalized && !normalized.startsWith('全部') ? normalized : undefined;
+};
+
 export function toFilters(
+  industry: string,
   category: string,
   keyword: string,
   period: string,
@@ -48,8 +22,14 @@ export function toFilters(
   leaderboard = 'rank',
   priceRange = '全部GMV',
 ): ProductFilters {
+  const categoryPath = [industry, category, subcategory, leafCategory]
+    .map(normalizeSelectionValue)
+    .filter((value): value is string => Boolean(value));
+
   return {
-    categoryPath: [category, subcategory, leafCategory].filter((value) => !value.startsWith('全部')),
+    // “全部行业”是 UI 占位值，不能作为真实行业传给后端。
+    industry: normalizeSelectionValue(industry),
+    categoryPath,
     leaderboard,
     period: period === '近30天' ? '30d' : '7d',
     keyword,

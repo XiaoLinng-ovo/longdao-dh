@@ -5,6 +5,11 @@ import { getPlatformAdapter } from '../infrastructure/platform-adapters/index.js
 import { ok } from '../types.js';
 import { isRedisConfigured } from '../infrastructure/redis.js';
 import { getQueue } from '../infrastructure/jobs/queues.js';
+import { materializePlatformSync } from './platform-sync-materializer.js';
+import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
+import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
+import { publishOutboxEvent } from '../infrastructure/jobs/outbox.js';
+import { syncOrdersForConnection } from './order-sync-service.js';
 
 const connectionFields = `pc.id, pc.workspace_id AS "workspaceId", pc.source_platform_id AS "sourcePlatformId",
   pc.platform_code AS "platformCode", pc.display_name AS "displayName", pc.status,
@@ -89,7 +94,7 @@ export async function registerPlatformConnectionRoutes(app: FastifyInstance) {
       const result = await adapter.authorize();
       const updated = await client.query(
         `UPDATE platform_connections
-            SET status='active', auth_state='authorized', updated_at=now(), last_error=NULL
+            SET status='active', auth_state='authorizing', updated_at=now(), last_error=NULL
           WHERE id=$1 AND workspace_id=$2
           RETURNING ${connectionFields}`,
         [row.id, user.workspaceId],
@@ -139,26 +144,106 @@ export async function registerPlatformConnectionRoutes(app: FastifyInstance) {
     schema: { params: idParams },
   }, async (request) => {
     const user = await workspaceUser(request, writerRoles);
-    const outcome = await withTransaction(async (client) => {
-      const result = await client.query(`SELECT pc.platform_code, pc.auth_state, pc.last_sync_at FROM platform_connections pc WHERE pc.id=$1 AND pc.workspace_id=$2 FOR UPDATE`, [request.params.id, user.workspaceId]);
+
+    // 先在只读事务内校验连接归属与授权状态，平台调用放在事务外，
+    // 避免外部 I/O 占用数据库事务与连接。
+    const connection = await withTransaction(async (client) => {
+      const result = await client.query(
+        `SELECT pc.platform_code AS "platformCode", pc.auth_state AS "authState"
+           FROM platform_connections pc
+          WHERE pc.id=$1 AND pc.workspace_id=$2
+          FOR SHARE`,
+        [request.params.id, user.workspaceId],
+      );
       const row = result.rows[0];
       if (!row) throw new HttpError(404, 'PLATFORM_CONNECTION_NOT_FOUND');
-      if (row.auth_state !== 'authorized') throw new HttpError(409, 'CONNECTION_NOT_AUTHORIZED');
+      if (row.authState !== 'authorized') throw new HttpError(409, 'CONNECTION_NOT_AUTHORIZED');
+      return row as { platformCode: string; authState: string };
+    });
 
-      const adapter = getPlatformAdapter(row.platform_code);
-      const materials = await adapter.syncMaterials();
-      const metrics = await adapter.syncMetrics();
+    const adapter = getPlatformAdapter(connection.platformCode);
+    const products = await adapter.syncProducts();
+    const materials = await adapter.syncMaterials();
+    const metrics = await adapter.syncMetrics();
 
+    const { outcome, outboxEvent } = await withTransaction(async (client) => {
+      // 平台同步必须落真实明细，只写 metadata 计数等于假装同步成功。
+      const materialized = await materializePlatformSync(client, {
+        workspaceId: user.workspaceId,
+        connectionId: request.params.id,
+        platformCode: connection.platformCode,
+        products,
+        materials,
+        metrics,
+      });
       await client.query(
         `UPDATE platform_connections
             SET metadata=metadata || $3::jsonb, last_sync_at=now(), last_error=NULL, updated_at=now()
-          WHERE id=$1 AND workspace_id=$2
-          RETURNING ${connectionFields}`,
-        [request.params.id, user.workspaceId, JSON.stringify({ lastSyncMaterials: materials.count, lastSyncMetrics: metrics.metrics })],
+          WHERE id=$1 AND workspace_id=$2`,
+        [request.params.id, user.workspaceId, JSON.stringify({
+          lastSyncProducts: materialized.products.imported,
+          lastSyncMaterials: materialized.materials.imported,
+          lastSyncMetrics: materialized.metrics.imported,
+          lastSyncDetail: materialized,
+        })],
       );
       const updated = await client.query(`SELECT ${connectionFields} ${from} WHERE pc.id=$1 AND pc.workspace_id=$2`, [request.params.id, user.workspaceId]);
       await audit(client, user.workspaceId, user.id, 'platform_connection.sync', 'platform_connection', request.params.id, request.requestId);
-      return { connection: updated.rows[0], sync: { materials, metrics } };
+      const outboxEvent = await insertOutboxEvent(client, {
+        workspaceId: user.workspaceId,
+        topic: outboxTopics.platformConnections,
+        eventType: outboxEventTypes.platformSyncCompleted,
+        idempotencyKey: outboxIdempotencyKey('platform.sync.completed', request.params.id, materialized.metrics.periodStart, materialized.metrics.periodEnd),
+        payload: {
+          connectionId: request.params.id,
+          platformCode: connection.platformCode,
+          products: materialized.products,
+          materials: materialized.materials,
+          metrics: materialized.metrics,
+        },
+      });
+      return { outcome: { connection: updated.rows[0], sync: { products, materials, metrics }, materialized }, outboxEvent };
+    });
+    // 事务已提交，事件此时才可见；投递失败不影响业务结果，由补偿扫描重投。
+    await publishOutboxEvent(outboxEvent);
+    return ok(request, outcome);
+  });
+
+  /**
+   * 订单同步：拉取平台订单并自动归因。
+   * 默认同步执行，保证本地未启用 Redis 时也能拿到真实结果；
+   * query.async=true 时改为投递 BullMQ 队列。
+   */
+  app.post<{ Params: { id: string }; Querystring: { async?: string } }>('/api/v1/platform-connections/:id/orders/sync', {
+    schema: {
+      params: idParams,
+      querystring: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { async: { type: 'string', enum: ['true', 'false'] } },
+      },
+    },
+  }, async (request, reply) => {
+    const user = await workspaceUser(request, writerRoles);
+    if (request.query.async === 'true') {
+      if (!isRedisConfigured()) throw new HttpError(503, 'SYNC_UNAVAILABLE', 'Redis is required for asynchronous order sync');
+      const queue = getQueue('order-sync');
+      if (!queue) throw new HttpError(503, 'SYNC_UNAVAILABLE', 'Redis is required for asynchronous order sync');
+      const job = await queue.add('sync-orders', {
+        workspaceId: user.workspaceId,
+        connectionId: request.params.id,
+      }, { jobId: `order-sync:${request.params.id}` });
+      reply.code(202);
+      return ok(request, { accepted: true, jobId: job.id, connectionId: request.params.id });
+    }
+
+    const outcome = await syncOrdersForConnection({
+      connectionId: request.params.id,
+      workspaceId: user.workspaceId,
+      requestId: request.requestId,
+    });
+    await withTransaction(async (client) => {
+      await audit(client, user.workspaceId, user.id, 'platform_connection.sync_orders', 'platform_connection', request.params.id, request.requestId);
     });
     return ok(request, outcome);
   });

@@ -46,3 +46,40 @@ logs/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Local runtime state and developer-only data
+.local/
+.local-*/
+*.local
+*.sqlite
+*.sqlite3
+*.db
+*.db-shm
+*.db-wal
+
+# Credentials, certificates, and private keys
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+*.jks
+*.keystore
+credentials*.json
+*credentials*.json
+secrets*.json
+*secret*.json
+service-account*.json
+
+# Local exports and potentially sensitive datasets
+*.xlsx
+*.xls
+*.csv
+*.parquet
+
+# Scratch files accidentally created by shell/editor
+$null
+*.tmp
+*.temp
+*.bak

@@ -1,28 +1,49 @@
 import type { PoolClient } from 'pg';
+import {
+  addMinorUnits,
+  formatMinorUnits,
+  majorUnitsToMinor,
+  minorUnitsToMajorNumber,
+  netMinorUnits,
+  ratioFromMinorUnits,
+  refundRateFromMinorUnits,
+  sumMinorUnits,
+  toMinorUnitsExact,
+  tryMajorUnitsToMinor,
+  type MoneyMinor,
+} from './money.js';
 
-export function roundMoney(value: number, digits = 2): number {
-  if (!Number.isFinite(value)) return 0;
-  const factor = 10 ** digits;
-  return Math.round((value + Number.EPSILON) * factor) / factor;
-}
-
-export function toMinorUnits(amount: number): number {
-  return Math.round(roundMoney(amount) * 100);
-}
-
-export function fromMinorUnits(minor: number): number {
-  if (!Number.isFinite(minor)) return 0;
-  return roundMoney(minor / 100);
-}
-
-export function netAmount(amount: number, refund: number): number {
-  return Math.max(0, roundMoney(amount - refund));
-}
-
-export function refundRate(refundAmount: number, grossGmv: number): number {
-  if (grossGmv <= 0) return 0;
-  return roundMoney((refundAmount / grossGmv) * 100, 2);
-}
+export {
+  addMinorUnits,
+  compareMinorUnits,
+  divideMinorUnits,
+  formatMinorUnits,
+  fromMinorUnits,
+  majorUnitsToMinor,
+  minorUnitsToMajorNumber,
+  minorUnitsToNumber,
+  multiplyMinorUnits,
+  netMinorUnits,
+  netAmount,
+  parseMinorUnits,
+  percentageFromMinorUnits,
+  ratioFromMinorUnits,
+  refundRate,
+  refundRateFromMinorUnits,
+  roundMoney,
+  subtractMinorUnits,
+  sumMinorUnits,
+  toMinorUnits,
+  toMinorUnitsExact,
+  tryMajorUnitsToMinor,
+  tryParseMinorUnits,
+  MoneyError,
+  MINOR_UNIT_FACTOR,
+  MINOR_UNIT_SCALE,
+  type MoneyDecimal,
+  type MoneyMinor,
+  type ParseMoneyOptions,
+} from './money.js';
 
 export type CampaignPerformanceRow = {
   id: string;
@@ -58,50 +79,44 @@ export function toNumber(value: unknown): number {
 }
 
 export function buildCampaignPerformance(row: CampaignPerformanceRow): CampaignPerformance {
-  const spend = toNumber(row.spend);
-  const storedGmv = toNumber(row.storedGmv);
+  const spendMinor = tryMajorUnitsToMinor(row.spend, 0n);
+  const storedGmvMinor = tryMajorUnitsToMinor(row.storedGmv, 0n);
   const orders = toNumber(row.orders);
-  const netGmv = toNumber(row.netGmv);
-  const refundAmount = toNumber(row.refundAmount);
-  const grossGmv = roundMoney(netGmv + refundAmount);
+  const netGmvMinor = tryMajorUnitsToMinor(row.netGmv, 0n);
+  const refundAmountMinor = tryMajorUnitsToMinor(row.refundAmount, 0n);
+  const grossGmvMinor = addMinorUnits(netGmvMinor, refundAmountMinor);
   return {
     id: row.id,
     name: row.name,
     status: row.status,
-    spend: roundMoney(spend),
-    storedGmv: roundMoney(storedGmv),
+    spend: minorUnitsToMajorNumber(spendMinor),
+    storedGmv: minorUnitsToMajorNumber(storedGmvMinor),
     orders,
-    netGmv: roundMoney(netGmv),
-    grossGmv,
-    refundAmount: roundMoney(refundAmount),
-    refundRate: refundRate(refundAmount, grossGmv),
-    roi: spend > 0 ? roundMoney(netGmv / spend, 3) : 0,
+    netGmv: minorUnitsToMajorNumber(netGmvMinor),
+    grossGmv: minorUnitsToMajorNumber(grossGmvMinor),
+    refundAmount: minorUnitsToMajorNumber(refundAmountMinor),
+    refundRate: refundRateFromMinorUnits(refundAmountMinor, grossGmvMinor),
+    roi: ratioFromMinorUnits(netGmvMinor, spendMinor),
     updatedAt: row.updatedAt,
   };
 }
 
 export function summarizeCampaignPerformance(items: CampaignPerformance[]) {
-  const summary = items.reduce(
-    (acc, item) => {
-      acc.spend += item.spend;
-      acc.netGmv += item.netGmv;
-      acc.grossGmv += item.grossGmv;
-      acc.refundAmount += item.refundAmount;
-      acc.orders += item.orders;
-      acc.storedGmv += item.storedGmv;
-      return acc;
-    },
-    { spend: 0, storedGmv: 0, netGmv: 0, grossGmv: 0, refundAmount: 0, orders: 0 },
-  );
+  const spendMinor = sumMinorUnits(items.map((item) => majorUnitsToMinor(item.spend)));
+  const storedGmvMinor = sumMinorUnits(items.map((item) => majorUnitsToMinor(item.storedGmv)));
+  const netGmvMinor = sumMinorUnits(items.map((item) => majorUnitsToMinor(item.netGmv)));
+  const grossGmvMinor = sumMinorUnits(items.map((item) => majorUnitsToMinor(item.grossGmv)));
+  const refundAmountMinor = sumMinorUnits(items.map((item) => majorUnitsToMinor(item.refundAmount)));
+  const orders = items.reduce((sum, item) => sum + item.orders, 0);
   return {
-    ...summary,
-    spend: roundMoney(summary.spend),
-    storedGmv: roundMoney(summary.storedGmv),
-    netGmv: roundMoney(summary.netGmv),
-    grossGmv: roundMoney(summary.grossGmv),
-    refundAmount: roundMoney(summary.refundAmount),
-    refundRate: refundRate(summary.refundAmount, summary.grossGmv),
-    roi: summary.spend > 0 ? roundMoney(summary.netGmv / summary.spend, 3) : 0,
+    spend: minorUnitsToMajorNumber(spendMinor),
+    storedGmv: minorUnitsToMajorNumber(storedGmvMinor),
+    netGmv: minorUnitsToMajorNumber(netGmvMinor),
+    grossGmv: minorUnitsToMajorNumber(grossGmvMinor),
+    refundAmount: minorUnitsToMajorNumber(refundAmountMinor),
+    orders,
+    refundRate: refundRateFromMinorUnits(refundAmountMinor, grossGmvMinor),
+    roi: ratioFromMinorUnits(netGmvMinor, spendMinor),
   };
 }
 
@@ -126,15 +141,26 @@ export async function loadOrderForRefund(
 }
 
 export function resolveRefundAmount(bodyRefundAmount: number | undefined, status: 'partial_refund' | 'refunded', currentAmount: number): number {
-  if (status === 'refunded') return roundMoney(currentAmount);
+  if (status === 'refunded') return minorUnitsToMajorNumber(majorUnitsToMinor(currentAmount));
   if (bodyRefundAmount === undefined) return 0;
-  const refund = roundMoney(bodyRefundAmount);
-  if (refund <= 0) throw new Error('REFUND_AMOUNT_REQUIRED');
-  return refund;
+  const refundMinor = majorUnitsToMinor(bodyRefundAmount);
+  if (refundMinor <= 0n) throw new Error('REFUND_AMOUNT_REQUIRED');
+  return minorUnitsToMajorNumber(refundMinor);
 }
 
 export function validateRefundAmount(refund: number, currentAmount: number) {
-  if (refund <= 0) return 'REFUND_AMOUNT_REQUIRED';
-  if (refund > currentAmount) return 'REFUND_AMOUNT_EXCEEDS_ORDER';
+  const refundMinor = majorUnitsToMinor(refund);
+  const currentAmountMinor = majorUnitsToMinor(currentAmount);
+  if (refundMinor <= 0n) return 'REFUND_AMOUNT_REQUIRED';
+  if (refundMinor > currentAmountMinor) return 'REFUND_AMOUNT_EXCEEDS_ORDER';
   return null;
+}
+
+/** 退款金额的数据库边界格式：固定两位小数字符串。 */
+export function refundAmountForStorage(value: number): string {
+  return formatMinorUnits(majorUnitsToMinor(value));
+}
+
+export function netAmountFromValues(amount: string | number, refund: string | number): MoneyMinor {
+  return netMinorUnits(toMinorUnitsExact(amount), toMinorUnitsExact(refund));
 }

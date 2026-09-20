@@ -1,7 +1,10 @@
+import { loadRootEnv } from '../infrastructure/load-env.js';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { query, withTransaction, closeDatabase } from '../infrastructure/postgres.js';
+
+loadRootEnv();
 
 const migrationsDirectory = fileURLToPath(new URL('../../migrations/postgres', import.meta.url));
 

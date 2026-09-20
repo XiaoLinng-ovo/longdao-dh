@@ -2,16 +2,51 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { Role } from '../../features/auth/roles';
 import type { PersistedWorkflow } from '../../app/types';
 import { navigationItems } from './navigation';
+import { useGlobalStore } from '../../app/providers/global-store';
+import { useAuthSession } from '../../features/auth/auth-session';
 
-const roleLabels: Record<Role, string> = { brand_operator: '品牌运营 · 陈国军', creator: '创作者 · 林小满', agency_operator: '机构运营 · 赵琳', platform_admin: '平台管理员 · 陈国军' };
+const roleLabels: Record<Role, string> = {
+  brand_operator: '品牌运营 · 陈国军',
+  creator: '创作者 · 林小满',
+  agency_operator: '机构运营 · 赵琳',
+  platform_admin: '平台管理员 · 陈国军',
+};
 
-export function AppShell({ children, role, setRole, state, notify }: { children: React.ReactNode; role: Role; setRole: (role: Role) => void; state: PersistedWorkflow; notify: (message: string) => void }) {
+export function AppShell({ children, role, state, notify }: {
+  children: React.ReactNode;
+  role: Role;
+  state: PersistedWorkflow;
+  notify: (message: string) => void;
+}) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { mode, session, logout } = useAuthSession();
+  const isSyncingWorkspaceData = useGlobalStore((store) => store.workspaceDataRefreshing);
+  const workspaceName = useGlobalStore((store) => store.currentWorkspace?.name ?? '龙道数据集团');
   const current = navigationItems.find((item) => item.path === location.pathname);
   const workflowItems = navigationItems.filter((item) => item.step);
-  const switchRole = () => {
-    setRole(role === 'brand_operator' ? 'platform_admin' : 'brand_operator');
+  const overviewItems = navigationItems.filter((item) => !item.step && (!item.roles || item.roles.includes(role)));
+  const accountName = session?.displayName ?? roleLabels[role].split(' · ')[1] ?? workspaceName;
+  const accountMeta = session
+    ? `${session.email} · ${roleLabels[role].split(' · ')[0]}`
+    : `${roleLabels[role]}${mode === 'mock' ? ' · 本地演示账号' : ''}`;
+
+  const handleLogout = async () => {
+    try {
+      await logout();
+    } finally {
+      navigate('/', { replace: true });
+    }
   };
-  return <div className="app"><aside className="sidebar"><div className="brand"><div className="logo">龙</div><div><strong>龙道智能带货</strong><span>SMART COMMERCE</span></div></div><nav className="side-nav"><div className="nav-caption">工作流程</div>{workflowItems.map((item, index) => <Link key={item.path} className={`nav-item ${location.pathname === item.path ? 'active' : ''}`} to={item.path}><span className="nav-icon">{item.icon}</span><span>{item.label}</span><em className={state.currentStep === item.step ? 'current' : ''}>{index + 1}</em></Link>)}<div className="nav-caption overview">总览</div>{navigationItems.filter((item) => !item.step).map((item) => { if (item.roles && !item.roles.includes(role)) return null; return <Link key={item.path} className={`nav-item ${location.pathname === item.path ? 'active' : ''}`} to={item.path}><span className="nav-icon">{item.icon}</span><span>{item.label}</span></Link>; })}</nav><button className="user-switcher" onClick={switchRole}><span className="avatar">龙</span><span><strong>龙道数据集团</strong><small>{roleLabels[role]}</small></span><span className="chevron">⌄</span></button></aside><section className="main"><header className="topbar"><div><h1>{current?.label || '页面'}</h1><span>{location.pathname === '/dashboard' ? '业务经营总览 · 实时模拟数据' : '多级目录 · 数据驱动 · 智能协同'}</span></div><div className="topbar-actions"><label className="search"><span>⌕</span><input placeholder="搜索产品、视频..." aria-label="搜索" /></label><button className="icon-btn" onClick={() => notify('暂无新通知')} aria-label="通知">♢<i /></button><button className="role-pill" onClick={() => navigate('/settings')}>{role === 'brand_operator' ? '品牌运营' : role === 'platform_admin' ? '平台管理员' : role === 'agency_operator' ? '机构运营' : '创作者'}</button></div></header><div className="flow-bar">{workflowItems.map((item, index) => <div key={item.path} className={`flow-step ${location.pathname === item.path ? 'active' : ''} ${state.currentStep && workflowItems.findIndex((step) => step.step === state.currentStep) > index ? 'done' : ''}`} onClick={() => navigate(item.path)}><b>{index + 1}</b>{item.label.replace('短视频素材筛选', '匹配视频').replace('裂变短视频', '裂变生成').replace('数据选品', '选品')}</div>)}<span className="flow-context">{state.selectedProductIds.length ? `已选 ${state.selectedProductIds.length} 个商品` : '从选品开始构建增长链路'}</span></div><main className="content">{children}</main></section></div>;
+
+  const renderNavCard = (item: typeof navigationItems[number], index?: number) => {
+    const active = location.pathname === item.path;
+    return <Link key={item.path} className={`nav-card ${active ? 'active' : ''}`} to={item.path} data-testid={`nav.card.${item.path.replace(/^\//, '').replace(/\//g, '-') || 'home'}`}>
+      <span className="nav-card-icon">{item.icon}</span>
+      <span className="nav-card-content"><strong>{item.label}</strong><small>{item.step ? '核心工作流' : '运营模块'}</small></span>
+      {item.step && <em className={state.currentStep === item.step ? 'current' : ''}>{(index ?? 0) + 1}</em>}
+    </Link>;
+  };
+
+  return <div className="app"><aside className="sidebar"><div className="brand"><div className="logo">龙</div><div><strong>龙道智能带货</strong><span>SMART COMMERCE</span></div></div><nav className="side-nav"><div className="nav-caption">核心工作流</div><div className="nav-card-list">{workflowItems.map((item, index) => renderNavCard(item, index))}</div><div className="nav-caption overview">运营模块</div><div className="nav-card-list">{overviewItems.map((item) => renderNavCard(item))}</div></nav><button className="user-switcher" onClick={handleLogout} aria-label="退出登录" title="退出登录"><span className="avatar">{accountName.slice(0, 1)}</span><span><strong>{accountName}</strong><small>{accountMeta}</small></span><span className="chevron">退出</span></button></aside><section className="main"><header className="topbar"><div><h1>{current?.label || '页面'}</h1><span>{location.pathname === '/dashboard' ? '业务经营总览 · 实时模拟数据' : '多级目录 · 数据驱动 · 智能协同'}{isSyncingWorkspaceData ? ' · 当前空间数据同步中' : ''}</span></div><div className="topbar-actions"><label className="search"><span>⌕</span><input placeholder="搜索产品、视频..." aria-label="搜索" /></label><button className="icon-btn" onClick={() => notify('暂无新通知')} aria-label="通知">♢<i /></button><button className="role-pill" onClick={() => navigate('/settings')}>{role === 'brand_operator' ? '品牌运营' : role === 'platform_admin' ? '平台管理员' : role === 'agency_operator' ? '机构运营' : '创作者'}</button></div></header><div className="flow-bar">{workflowItems.map((item, index) => <div key={item.path} className={`flow-step ${location.pathname === item.path ? 'active' : ''} ${state.currentStep && workflowItems.findIndex((step) => step.step === state.currentStep) > index ? 'done' : ''}`} onClick={() => navigate(item.path)}><b>{index + 1}</b>{item.label.replace('短视频素材筛选', '匹配视频').replace('裂变短视频', '裂变生成').replace('数据选品', '选品')}</div>)}<span className="flow-context">{state.selectedProductIds.length ? `已选 ${state.selectedProductIds.length} 个商品` : '从选品开始构建增长链路'}</span></div><main className="content">{children}</main></section></div>;
 }

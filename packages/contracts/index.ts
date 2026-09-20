@@ -296,6 +296,16 @@ export type GenerationTaskType =
   | 'product-video'
   | 'batch-fission';
 
+export interface GenerationVersionCreateInput {
+  parameters: Record<string, unknown>;
+  provider?: string;
+  model?: string;
+  promptVersion?: string;
+  inputAssetIds?: EntityId[];
+  outputAssetIds?: EntityId[];
+  cost?: number;
+}
+
 export interface GenerationTask {
   id: EntityId;
   workspaceId: EntityId;
@@ -319,6 +329,7 @@ export interface GenerationVersion {
   id: EntityId;
   taskId: EntityId;
   version: number;
+  origin?: 'generated' | 'manual-edit';
   provider: string;
   model: string;
   promptVersion?: string;

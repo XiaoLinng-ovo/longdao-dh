@@ -1,7 +1,9 @@
 import type { PropsWithChildren } from 'react';
 import { RoleProvider } from '../features/auth/useRole';
 import { AuthSessionProvider } from '../features/auth/auth-session';
+import { ServerHealthGate } from '../features/system/ServerHealthGate';
 import { PlatformDataProvider } from '../services/data/platform-data-provider';
+import { WorkspaceSessionSync } from '../services/data/workspace-session-sync';
 import { PlatformStateProvider } from './usePlatformState';
 import { QueryClientProvider } from './providers/query-provider';
 
@@ -9,13 +11,18 @@ import { QueryClientProvider } from './providers/query-provider';
 export function AppProviders({ children }: PropsWithChildren) {
   return (
     <QueryClientProvider>
-      <RoleProvider>
-        <AuthSessionProvider>
-          <PlatformStateProvider>
-            <PlatformDataProvider>{children}</PlatformDataProvider>
-          </PlatformStateProvider>
-        </AuthSessionProvider>
-      </RoleProvider>
+      <ServerHealthGate>
+        <RoleProvider>
+          <AuthSessionProvider>
+            <PlatformStateProvider>
+              <PlatformDataProvider>
+                <WorkspaceSessionSync />
+                {children}
+              </PlatformDataProvider>
+            </PlatformStateProvider>
+          </AuthSessionProvider>
+        </RoleProvider>
+      </ServerHealthGate>
     </QueryClientProvider>
   );
 }

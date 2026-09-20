@@ -3,9 +3,13 @@ import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError, workspaceUser, writerRoles, workerRoles, uuidSchema, idParams, pageProperties, pageResult, audit } from '../infrastructure/http.js';
 import { isRedisConfigured } from '../infrastructure/redis.js';
 import { getQueue } from '../infrastructure/jobs/queues.js';
+import { processGenerationJob } from '../workers/generation.js';
 import { ok } from '../types.js';
 import { generationTaskTypes, taskStatuses, taskTransition, type TaskStatus, type TaskCommand } from './generation-state.js';
 import { clampProgress, normalizeTimeout, normalizeMaxRetries } from './generation-controls.js';
+import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
+import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
+import { publishOutboxEvent } from '../infrastructure/jobs/outbox.js';
 
 const fields = `id, workspace_id AS "workspaceId", task_type AS type, status, progress,
   idempotency_key AS "idempotencyKey", product_id AS "productId", video_id AS "videoId",
@@ -18,7 +22,7 @@ const fields = `id, workspace_id AS "workspaceId", task_type AS type, status, pr
   error_code AS "errorCode", error_message AS "errorMessage", created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 type CreateTask = { type: string; inputAssetId?: string; productId?: string; videoId?: string; idempotencyKey: string; parameters?: Record<string, unknown>; async?: boolean; provider?: string; model?: string; promptVersion?: string; timeoutSeconds?: number; maxRetries?: number };
-type ListQuery = { page: number; pageSize: number; status?: string };
+type ListQuery = { page: number; pageSize: number; status?: string; statuses?: string; type?: string };
 
 const bodySchema = {
   type: 'object', additionalProperties: false,
@@ -47,7 +51,7 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
     const parameters = JSON.stringify(body.parameters ?? {});
     const timeoutSeconds = normalizeTimeout(body.timeoutSeconds);
     const maxRetries = normalizeMaxRetries(body.maxRetries);
-    const outcome = await withTransaction(async (client) => {
+    let outcome = await withTransaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [user.workspaceId + ':' + body.idempotencyKey]);
       const existing = await client.query(`SELECT ${fields}, (task_type=$3 AND input_asset_id IS NOT DISTINCT FROM $4::uuid
         AND product_id IS NOT DISTINCT FROM $5::uuid AND video_id IS NOT DISTINCT FROM $6::uuid
@@ -72,30 +76,52 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
       const task = result.rows[0];
       await client.query("INSERT INTO generation_task_events(task_id,actor_user_id,action,to_status) VALUES($1,$2,'created','queued')", [task.id, user.id]);
       await audit(client, user.workspaceId, user.id, 'task.create', 'generation_task', task.id, request.requestId);
-      if (body.async === true) {
-        if (!isRedisConfigured()) throw new HttpError(503, 'ASYNC_UNAVAILABLE');
+      return { task, created: true };
+    });
+    if (body.async === true && outcome.created) {
+      if (!isRedisConfigured()) {
+        await processGenerationJob({
+          data: {
+            taskId: outcome.task.id,
+            workspaceId: user.workspaceId,
+            jobType: body.type,
+            provider: body.provider ?? null,
+            model: body.model ?? null,
+            promptVersion: body.promptVersion ?? null,
+          },
+          log: async () => undefined,
+          updateProgress: async () => undefined,
+        } as never);
+        const refreshed = await query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2`, [outcome.task.id, user.workspaceId]);
+        outcome = { task: refreshed?.rows[0] ?? outcome.task, created: outcome.created };
+      } else {
         const queue = getQueue('generation');
         if (!queue) throw new HttpError(503, 'ASYNC_UNAVAILABLE');
         try {
-          await queue.add('generation', { taskId: task.id, workspaceId: user.workspaceId, jobType: body.type, provider: body.provider ?? null, model: body.model ?? null, promptVersion: body.promptVersion ?? null }, { jobId: `generation-task:${task.id}` });
+          await queue.add('generation', { taskId: outcome.task.id, workspaceId: user.workspaceId, jobType: body.type, provider: body.provider ?? null, model: body.model ?? null, promptVersion: body.promptVersion ?? null }, { jobId: `generation-task:${outcome.task.id}` });
         } catch {
           throw new HttpError(503, 'ASYNC_UNAVAILABLE');
         }
       }
-      return { task, created: true };
-    });
+    }
     reply.code(outcome.created ? 201 : 200);
     return ok(request, outcome.task);
   });
 
-  app.get<{ Querystring: ListQuery }>('/api/v1/generation-tasks', { schema: { querystring: { type: 'object', additionalProperties: false, properties: { ...pageProperties, status: { type: 'string', enum: [...taskStatuses] } } } } }, async (request) => {
+  app.get<{ Querystring: ListQuery }>('/api/v1/generation-tasks', { schema: { querystring: { type: 'object', additionalProperties: false, properties: { ...pageProperties, status: { type: 'string', enum: [...taskStatuses] }, statuses: { type: 'string' }, type: { type: 'string', enum: [...generationTaskTypes] } } } } }, async (request) => {
     const user = await workspaceUser(request);
-    const { page, pageSize, status } = request.query;
+    const { page, pageSize, status, statuses, type } = request.query;
     const result = await withTransaction(async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const values = [user.workspaceId, status ?? null];
-      const count = await client.query('SELECT count(*) FROM generation_tasks WHERE workspace_id=$1 AND ($2::text IS NULL OR status=$2)', values);
-      const rows = await client.query(`SELECT ${fields} FROM generation_tasks WHERE workspace_id=$1 AND ($2::text IS NULL OR status=$2) ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4`, [...values, pageSize, (page - 1) * pageSize]);
+      const normalizedStatuses = statuses
+        ? statuses.split(',').map((item) => item.trim()).filter(Boolean)
+        : status
+          ? [status]
+          : null;
+      const statusFilter = normalizedStatuses?.length ? 'AND status=ANY($2::text[])' : 'AND ($2::text IS NULL OR status=$2)';
+      const values = [user.workspaceId, normalizedStatuses ?? status ?? null];
+      const count = await client.query(`SELECT count(*) FROM generation_tasks WHERE workspace_id=$1 ${statusFilter}`, values);
+      const rows = await client.query(`SELECT ${fields} FROM generation_tasks WHERE workspace_id=$1 ${statusFilter} ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4`, [...values, pageSize, (page - 1) * pageSize]);
       return pageResult(rows.rows, Number(count.rows[0].count), page, pageSize);
     });
     return ok(request, result);
@@ -106,6 +132,54 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
     const result = await query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2`, [request.params.id, user.workspaceId]);
     if (!result?.rows[0]) throw new HttpError(404, 'TASK_NOT_FOUND');
     return ok(request, result.rows[0]);
+  });
+
+  app.get<{ Params: { id: string } }>('/api/v1/generation-tasks/:id/versions', { schema: { params: idParams } }, async (request) => {
+    const user = await workspaceUser(request);
+    const task = await query('SELECT 1 FROM generation_tasks WHERE id=$1 AND workspace_id=$2', [request.params.id, user.workspaceId]);
+    if (!task?.rows[0]) throw new HttpError(404, 'TASK_NOT_FOUND');
+    const result = await query(`SELECT id, task_id AS "taskId", version, origin, provider, model,
+      prompt_version AS "promptVersion", input_asset_ids AS "inputAssetIds", output_asset_ids AS "outputAssetIds",
+      parameters, cost, created_by AS "createdBy", created_at AS "createdAt"
+      FROM generation_versions
+      WHERE task_id=$1 AND workspace_id=$2
+      ORDER BY version DESC`, [request.params.id, user.workspaceId]);
+    return ok(request, result?.rows ?? []);
+  });
+
+  app.post<{ Params: { id: string }; Body: { parameters: Record<string, unknown>; provider?: string; model?: string; promptVersion?: string; inputAssetIds?: string[]; outputAssetIds?: string[]; cost?: number } }>('/api/v1/generation-tasks/:id/versions', { schema: { params: idParams, body: {
+    type: 'object', additionalProperties: false, required: ['parameters'], properties: {
+      parameters: { type: 'object' },
+      provider: { type: 'string', maxLength: 120 },
+      model: { type: 'string', maxLength: 120 },
+      promptVersion: { type: 'string', maxLength: 120 },
+      inputAssetIds: { type: 'array', maxItems: 100, items: uuidSchema },
+      outputAssetIds: { type: 'array', maxItems: 100, items: uuidSchema },
+      cost: { type: 'number', minimum: 0 },
+    },
+  } } }, async (request) => {
+    const user = await workspaceUser(request, writerRoles);
+    const created = await withTransaction(async (client) => {
+      const found = await client.query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2 FOR UPDATE`, [request.params.id, user.workspaceId]);
+      const task = found.rows[0];
+      if (!task) throw new HttpError(404, 'TASK_NOT_FOUND');
+      if (task.status !== 'succeeded') throw new HttpError(409, 'TASK_NOT_SUCCEEDED', 'manual edits can only be versioned against a succeeded task');
+      const versionRow = await client.query<{ nextVersion: number }>('SELECT coalesce(max(version), 0)::int AS "nextVersion" FROM generation_versions WHERE task_id=$1', [task.id]);
+      const version = (versionRow.rows[0]?.nextVersion ?? 0) + 1;
+      const inputAssetIds = request.body.inputAssetIds ?? (task.inputAssetId ? [task.inputAssetId] : []);
+      const outputAssetIds = request.body.outputAssetIds ?? (task.outputAssetId ? [task.outputAssetId] : []);
+      const result = await client.query(`INSERT INTO generation_versions
+        (workspace_id, task_id, version, origin, provider, model, prompt_version, input_asset_ids, output_asset_ids, parameters, cost, created_by)
+        VALUES($1,$2,$3,'manual-edit',$4,$5,$6,$7::uuid[],$8::uuid[],$9::jsonb,$10,$11)
+        RETURNING id, task_id AS "taskId", version, origin, provider, model, prompt_version AS "promptVersion",
+          input_asset_ids AS "inputAssetIds", output_asset_ids AS "outputAssetIds", parameters, cost,
+          created_by AS "createdBy", created_at AS "createdAt"`,
+        [user.workspaceId, task.id, version, request.body.provider ?? task.provider, request.body.model ?? task.model, request.body.promptVersion ?? task.promptVersion, inputAssetIds, outputAssetIds, JSON.stringify(request.body.parameters), request.body.cost ?? null, user.id]);
+      await client.query("INSERT INTO generation_task_events(task_id,actor_user_id,action,from_status,to_status) VALUES($1,$2,'version.created',$3,$3)", [task.id, user.id, task.status]);
+      await audit(client, user.workspaceId, user.id, 'task.version.create', 'generation_task', task.id, request.requestId);
+      return result.rows[0];
+    });
+    return ok(request, created);
   });
 
   app.patch<{ Params: { id: string }; Body: { progress: number } }>('/api/v1/generation-tasks/:id/progress', { schema: { params: idParams, body: { type: 'object', additionalProperties: false, required: ['progress'], properties: { progress: { type: 'number', minimum: 0, maximum: 100 } } } } }, async (request) => {
@@ -127,6 +201,7 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
     app.post<{ Params: { id: string }; Body: Record<string, unknown> }>(`/api/v1/generation-tasks/:id/${command}`, { schema: { params: idParams, body: bodySchema } }, async (request) => {
       const user = await workspaceUser(request, roleFor(command as TaskCommand));
       const body = request.body ?? {};
+      let committedEvent: Awaited<ReturnType<typeof insertOutboxEvent>> | undefined;
       const task = await withTransaction(async (client) => {
         const found = await client.query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2 FOR UPDATE`, [request.params.id, user.workspaceId]);
         const current = found.rows[0];
@@ -171,8 +246,33 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
 
         await client.query('INSERT INTO generation_task_events(task_id,actor_user_id,action,from_status,to_status) VALUES($1,$2,$3,$4,$5)', [current.id, user.id, spec.event, current.status, spec.to]);
         await audit(client, user.workspaceId, user.id, spec.audit, 'generation_task', current.id, request.requestId);
+        committedEvent = await insertOutboxEvent(client, {
+          workspaceId: user.workspaceId,
+          topic: outboxTopics.generationTasks,
+          eventType: command === 'start'
+            ? outboxEventTypes.generationStarted
+            : command === 'complete'
+              ? outboxEventTypes.generationSucceeded
+              : command === 'fail'
+                ? outboxEventTypes.generationFailed
+                : command === 'cancel'
+                  ? outboxEventTypes.generationCancelled
+                  : outboxEventTypes.generationStarted,
+          idempotencyKey: outboxIdempotencyKey('generation.task', current.id, spec.to, String(current.status)),
+          payload: {
+            taskId: current.id,
+            taskType: current.type,
+            fromStatus: current.status,
+            toStatus: spec.to,
+            command,
+            outputAssetId,
+            errorCode,
+            errorMessage,
+          },
+        });
         return updated.rows[0];
       });
+      if (committedEvent) await publishOutboxEvent(committedEvent);
       return ok(request, task);
     });
   }

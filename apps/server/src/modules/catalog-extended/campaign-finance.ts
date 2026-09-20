@@ -3,6 +3,7 @@ import { query, withTransaction } from '../../infrastructure/postgres.js';
 import { HttpError, workspaceUser, writerRoles, idParams, pageProperties, pageResult, audit } from '../../infrastructure/http.js';
 import { ok } from '../../types.js';
 import { asDateString, requireDateRange, isObjectRecord } from './shared.js';
+import { updateCampaignFromMetrics } from '../campaign-sync-service.js';
 
 const budgetFields = `id, workspace_id AS "workspaceId", campaign_id AS "campaignId", channel, amount::float AS amount,
   spent::float AS spent, start_at AS "startAt", end_at AS "endAt", status,
@@ -130,6 +131,7 @@ export async function registerCampaignFinanceRoutes(app: FastifyInstance) {
         RETURNING ${metricFields}`,
         [user.workspaceId, request.params.id, body.periodStart, body.periodEnd, JSON.stringify(body.metrics), body.source ?? 'internal', body.status ?? 'estimated']);
       const row = result.rows[0];
+      await updateCampaignFromMetrics(client, user.workspaceId, request.params.id, body.metrics);
       await audit(client, user.workspaceId, user.id, 'campaign_metrics.upsert', 'campaign', request.params.id, request.requestId);
       return row;
     });

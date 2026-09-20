@@ -19,6 +19,7 @@ export function PlatformConnectionsPage() {
   const [draft, setDraft] = useState({ platformCode: '', displayName: '' });
   const [syncStatus, setSyncStatus] = useState<PlatformConnectionSyncStatus | null>(null);
   const [materialSyncMessage, setMaterialSyncMessage] = useState<string | null>(null);
+  const [orderSyncMessage, setOrderSyncMessage] = useState<string | null>(null);
 
   const listQuery = useQuery({
     queryKey: dataQueryKeys.platformConnections({
@@ -74,6 +75,17 @@ export function PlatformConnectionsPage() {
     mutationFn: (id: string) => client.platformConnections.syncMaterials(id),
     onSuccess: (result) => {
       setMaterialSyncMessage(`素材同步任务已提交：${result.jobId}`);
+      invalidateConnections();
+    },
+  });
+
+  const orderSyncMutation = useMutation({
+    mutationFn: (id: string) => client.platformConnections.syncOrders(id),
+    onSuccess: (outcome) => {
+      const { result } = outcome;
+      setOrderSyncMessage(
+        `订单同步完成：接收 ${result.received} 单，新增 ${result.imported}，更新 ${result.updated}，归因 ${result.attributed}，未归因 ${result.unAttributed}，退款变动 ${result.refunds}`,
+      );
       invalidateConnections();
     },
   });
@@ -177,6 +189,7 @@ export function PlatformConnectionsPage() {
                     <button type="button" onClick={() => revokeMutation.mutate(connection.id)}>撤销</button>
                     <button type="button" onClick={() => syncMutation.mutate(connection.id)}>同步</button>
                     <button type="button" onClick={() => syncMaterialsMutation.mutate(connection.id)}>同步素材</button>
+                    <button type="button" onClick={() => orderSyncMutation.mutate(connection.id)} disabled={orderSyncMutation.isPending}>同步订单</button>
                     <button type="button" onClick={() => void showStatus(connection.id)}>查看状态</button>
                   </td>
                 </tr>
@@ -186,12 +199,17 @@ export function PlatformConnectionsPage() {
         </div>
       )}
 
-      {(createMutation.isError || authorizeMutation.isError || refreshMutation.isError || revokeMutation.isError || syncMutation.isError || syncMaterialsMutation.isError) && (
+      {(createMutation.isError || authorizeMutation.isError || refreshMutation.isError || revokeMutation.isError || syncMutation.isError || syncMaterialsMutation.isError || orderSyncMutation.isError) && (
         <div className="toast error" role="status">操作失败，请稍后重试</div>
       )}
       {materialSyncMessage && (
         <div className="toast" role="status">
           {materialSyncMessage}
+        </div>
+      )}
+      {orderSyncMessage && (
+        <div className="toast" role="status">
+          {orderSyncMessage}
         </div>
       )}
       {syncStatus && (

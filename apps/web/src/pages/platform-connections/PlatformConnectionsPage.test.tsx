@@ -23,6 +23,7 @@ function createClient(overrides: Partial<PlatformDataClient['platformConnections
     revoke: vi.fn().mockResolvedValue({ id: 'c1', platformCode: 'douyin', displayName: '抖音', status: 'revoked', authState: 'revoked', lastSyncAt: null, lastError: null }),
     sync: vi.fn().mockResolvedValue({ id: 'c1', status: 'syncing', lastSyncAt: null, lastError: null }),
     syncMaterials: vi.fn().mockResolvedValue({ accepted: true, jobId: 'material-job-1', connectionId: 'c1', platformCode: 'douyin' }),
+    syncOrders: vi.fn().mockResolvedValue({ connectionId: 'c1', platformCode: 'douyin', cursor: 'cursor-1', hasMore: false, result: { received: 3, imported: 2, updated: 1, skipped: 0, attributed: 2, unAttributed: 1, refunds: 1 } }),
     syncStatus: vi.fn().mockResolvedValue({ id: 'c1', status: 'idle', lastSyncAt: null, lastError: null }),
     ...overrides,
   } as PlatformDataClient['platformConnections'];
@@ -99,6 +100,18 @@ describe('PlatformConnectionsPage', () => {
       platformCode: 'wechat',
       displayName: '视频号小店',
     }));
+  });
+
+  it('invokes order sync and shows order sync result', async () => {
+    const syncOrders = vi.fn().mockResolvedValue({ connectionId: 'c1', platformCode: 'douyin', cursor: 'cursor-1', hasMore: false, result: { received: 2, imported: 1, updated: 1, skipped: 0, attributed: 1, unAttributed: 1, refunds: 0 } });
+    const client = createClient({ list: vi.fn().mockResolvedValue([connection]), syncOrders });
+    renderPage(client);
+
+    await waitFor(() => expect(screen.getByText('抖音主账号')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '同步订单' }));
+
+    await waitFor(() => expect(syncOrders).toHaveBeenCalledWith('c1'));
+    await waitFor(() => expect(screen.getByText(/订单同步完成：接收 2 单/)).toBeInTheDocument());
   });
 
   it('invokes sync, material sync, and revoke actions for a connection', async () => {

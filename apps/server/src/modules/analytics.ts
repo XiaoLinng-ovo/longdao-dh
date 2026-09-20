@@ -127,7 +127,7 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
     const days = daysFor(period);
     const pid = safeUuid(productId);
 
-    const [campaignResult, productResult, materialResult, channelResult, trendResult, orderResult] = await Promise.all([
+    const [campaignResult, productResult, materialResult, channelResult, trendResult, orderResult, budgetResult, efficiencyResult, trafficResult, viewsResult, metaResult] = await Promise.all([
       query<{ spend: string; gmv: string; count: string; targetRoi: string; converted: string }>(
         `SELECT coalesce(sum(spend),0)::text AS spend, coalesce(sum(gmv),0)::text AS gmv, count(*)::text AS count,
                 coalesce(avg(nullif(target_roi,0)),0)::text AS "targetRoi",
@@ -170,6 +170,56 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
             AND ($3::uuid IS NULL OR product_id=$3)`,
         [user.workspaceId, days, pid],
       ),
+      // 预算使用率 = 已消耗 / 总预算
+      query<{ budget: string; spend: string }>(
+        `SELECT coalesce(sum(coalesce(nullif(total_budget,0), budget)),0)::text AS budget,
+                coalesce(sum(spend),0)::text AS spend
+           FROM campaigns WHERE workspace_id=$1 AND created_at >= now() - ($2::int || ' days')::interval
+          AND ($3::uuid IS NULL OR product_id=$3)`,
+        [user.workspaceId, days, pid],
+      ),
+      // 素材产出效率 = 有效素材数 / 生成任务数
+      query<{ approved: string; tasks: string }>(
+        `SELECT (SELECT count(*) FROM video_materials vm
+                  WHERE vm.workspace_id=$1 AND vm.review_status='approved' AND vm.created_at >= now() - ($2::int || ' days')::interval
+                    AND ($3::uuid IS NULL OR vm.product_id=$3))::text AS approved,
+                (SELECT count(*) FROM generation_tasks gt
+                  WHERE gt.workspace_id=$1 AND gt.status='succeeded' AND gt.created_at >= now() - ($2::int || ' days')::interval
+                    AND ($3::uuid IS NULL OR gt.product_id=$3))::text AS tasks`,
+        [user.workspaceId, days, pid],
+      ),
+      // 流量漏斗：曝光 -> 点击 -> 成交，来自平台回传的 campaign_metrics。
+      // 缺少平台回传时保持空漏斗，不伪造流量数字。
+      query<{ impressions: string; clicks: string; conversions: string }>(
+        `SELECT coalesce(sum(coalesce((cm.metrics->>'impressions')::numeric,0)),0)::text AS impressions,
+                coalesce(sum(coalesce((cm.metrics->>'clicks')::numeric,0)),0)::text AS clicks,
+                coalesce(sum(coalesce((cm.metrics->>'conversions')::numeric,0)),0)::text AS conversions
+           FROM campaign_metrics cm
+           JOIN campaigns c ON c.id = cm.campaign_id AND c.workspace_id = cm.workspace_id
+          WHERE cm.workspace_id=$1 AND cm.period_end >= (now() - ($2::int || ' days')::interval)::date
+            AND ($3::uuid IS NULL OR c.product_id=$3)`,
+        [user.workspaceId, days, pid],
+      ),
+      query<{ views: string }>(
+        `SELECT coalesce(sum(views),0)::text AS views
+           FROM video_materials
+          WHERE workspace_id=$1 AND review_status='approved' AND ($2::uuid IS NULL OR product_id=$2)`,
+        [user.workspaceId, pid],
+      ),
+      query<{ campaignUpdatedAt: string | null; orderUpdatedAt: string | null; materialUpdatedAt: string | null; generationUpdatedAt: string | null }>(
+        `SELECT (SELECT max(updated_at)::text FROM campaigns
+                  WHERE workspace_id=$1 AND created_at >= now() - ($2::int || ' days')::interval
+                    AND ($3::uuid IS NULL OR product_id=$3)) AS "campaignUpdatedAt",
+                (SELECT max(updated_at)::text FROM orders
+                  WHERE workspace_id=$1 AND coalesce(ordered_at, created_at) >= now() - ($2::int || ' days')::interval
+                    AND ($3::uuid IS NULL OR product_id=$3)) AS "orderUpdatedAt",
+                (SELECT max(updated_at)::text FROM video_materials
+                  WHERE workspace_id=$1 AND ($3::uuid IS NULL OR product_id=$3)) AS "materialUpdatedAt",
+                (SELECT max(updated_at)::text FROM generation_tasks
+                  WHERE workspace_id=$1 AND created_at >= now() - ($2::int || ' days')::interval
+                    AND ($3::uuid IS NULL OR product_id=$3)) AS "generationUpdatedAt"`,
+        [user.workspaceId, days, pid],
+      ),
     ]);
 
     const campaignRow = campaignResult?.rows[0];
@@ -185,6 +235,24 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
     const refundAmount = asNumber(orderRow?.refundAmount);
     const gmv = grossGmv > 0 ? netGmv : storedGmv;
     const roi = spend > 0 ? Number((gmv / spend).toFixed(3)) : 0;
+
+    const totalBudget = asNumber(budgetResult?.rows[0]?.budget);
+    const totalSpend = asNumber(budgetResult?.rows[0]?.spend);
+    const budgetUsageRate = totalBudget > 0 ? percentage(totalSpend, totalBudget) : 0;
+
+    const approvedMaterialCount = asNumber(efficiencyResult?.rows[0]?.approved);
+    const succeededTaskCount = asNumber(efficiencyResult?.rows[0]?.tasks);
+    const materialOutputEfficiency = succeededTaskCount > 0
+      ? Number((approvedMaterialCount / succeededTaskCount).toFixed(3))
+      : 0;
+
+    // 内容转化率 = 成交订单 / 视频点击；视频点击取平台回传，缺失时回退素材播放量并明确标注口径。
+    const videoViews = asNumber(viewsResult?.rows[0]?.views);
+    const trafficImpressions = asNumber(trafficResult?.rows[0]?.impressions);
+    const trafficClicks = asNumber(trafficResult?.rows[0]?.clicks);
+    const trafficConversions = asNumber(trafficResult?.rows[0]?.conversions);
+    const clickBaseline = trafficClicks > 0 ? trafficClicks : videoViews;
+    const contentConversionRate = clickBaseline > 0 ? Number(((orders / clickBaseline) * 100).toFixed(2)) : 0;
 
     const productCount = asNumber(productResult?.rows[0]?.count);
     const materialCount = asNumber(materialResult?.rows[0]?.approved);
@@ -249,10 +317,46 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
       });
     }
 
+    // 设计文档 6.5：所有指标必须注明数据周期、来源、更新时间和是否实时。
+    const metaRow = metaResult?.rows[0];
+    const generatedAtDate = new Date();
+    const generatedAt = generatedAtDate.toISOString();
+    const periodLabel = days === 30 ? '近30天' : '近7天';
+    const campaignUpdatedAt = metaRow?.campaignUpdatedAt ?? null;
+    const orderUpdatedAt = metaRow?.orderUpdatedAt ?? null;
+    const materialUpdatedAt = metaRow?.materialUpdatedAt ?? null;
+    const generationUpdatedAt = metaRow?.generationUpdatedAt ?? null;
+    const latest = (...values: Array<string | null>): string | null => {
+      const valid = values.filter((value): value is string => Boolean(value));
+      if (!valid.length) return null;
+      return valid.reduce((acc, value) => (new Date(value) > new Date(acc) ? value : acc));
+    };
+    const buildMeta = (key: string, name: string, formula: string, unit: string, source: string, updatedAt: string | null) => {
+      const freshness = metricFreshness(updatedAt, generatedAtDate);
+      return { key, name, formula, unit, period: periodLabel, source, updatedAt, freshness, realtime: freshness === 'realtime' };
+    };
+    const metricMeta = {
+      overallRoi: buildMeta('overall_roi', '整体 ROI', '归因 GMV / 广告消耗', 'ratio', grossGmv > 0 ? 'orders + campaigns.spend' : 'campaigns.spend + campaigns.gmv', latest(orderUpdatedAt, campaignUpdatedAt)),
+      contentConversionRate: buildMeta('content_conversion_rate', '内容转化率', '成交订单 / 视频点击', 'percent', trafficClicks > 0 ? 'orders + campaign_metrics.clicks' : 'orders + video_materials.views', trafficClicks > 0 ? latest(orderUpdatedAt, campaignUpdatedAt) : latest(orderUpdatedAt, materialUpdatedAt)),
+      budgetUsageRate: buildMeta('budget_usage_rate', '预算使用率', '已消耗 / 总预算', 'percent', 'campaigns.spend + campaigns.total_budget', campaignUpdatedAt),
+      materialOutputEfficiency: buildMeta('material_output_efficiency', '素材产出效率', '有效素材数 / 生成任务数', 'ratio', 'video_materials + generation_tasks', latest(materialUpdatedAt, generationUpdatedAt)),
+    };
+
     return ok(request, {
-      summary: { gmv, orders, spend, roi, refundRate: refundRate(refundAmount, grossGmv) },
+      meta: { period: periodLabel, periodStart: `now() - ${days} days`, periodEnd: 'now()', timezone: 'Asia/Shanghai', currency: 'CNY', generatedAt, metrics: metricMeta },
+      summary: {
+        gmv, orders, spend, roi, refundRate: refundRate(refundAmount, grossGmv),
+        contentConversionRate, budgetUsageRate, materialOutputEfficiency,
+        budget: totalBudget, approvedMaterials: approvedMaterialCount, generationTasks: succeededTaskCount,
+      },
       contentFunnel,
-      trafficFunnel: [],
+      trafficFunnel: trafficImpressions > 0 || trafficClicks > 0
+        ? [
+            { label: '曝光', value: 100, color: '#fe2c55' },
+            { label: '点击', value: percentage(trafficClicks, trafficImpressions), color: '#ff8a00' },
+            { label: '成交', value: percentage(trafficConversions, trafficImpressions), color: '#00b853' },
+          ]
+        : [],
       roiTrend,
       channelContribution,
       suggestions: suggestions.slice(0, 3),

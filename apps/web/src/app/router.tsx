@@ -13,34 +13,35 @@ import { QueryBoundDashboard } from '../pages/dashboard/QueryBoundDashboard';
 import { OperationsPage } from '../pages/operations/OperationsPage';
 import { FinancePage } from '../pages/finance/FinancePage';
 import { PlatformConnectionsPage } from '../pages/platform-connections/PlatformConnectionsPage';
+import { AdAccountsPage } from '../pages/ad-accounts/AdAccountsPage';
 import { PromptManagementPage } from '../pages/prompts/PromptManagementPage';
 import { GenerationTasksPage } from '../pages/generation-tasks/GenerationTasksPage';
 import { CampaignPerformancePage } from '../pages/campaign-performance/CampaignPerformancePage';
 import { WorkflowCenterPage } from '../pages/workflow-center/WorkflowCenterPage';
+import { WorkspaceSwitcherPage } from '../pages/workspace-switcher/WorkspaceSwitcherPage';
 import { ReviewCenterPage } from '../pages/review-center/ReviewCenterPage';
 import { ResourceCenterPage } from '../pages/resource-center/ResourceCenterPage';
 import { SettingsPage } from '../pages/settings/SettingsPage';
 import { SchemaFormTableDemo } from '../pages/settings/SchemaFormTableDemo';
-import { RoleManagementPage } from '../pages/rbac/RoleManagementPage';
-import { AuditLogsPage } from '../pages/audit/AuditLogsPage';
+import { BrandAccessGrantsPage } from '../pages/brand-access/BrandAccessGrantsPage';
+import { BrandsPage } from '../pages/brands/BrandsPage';
+import { WorkspaceMembersPage } from '../pages/workspace-members/WorkspaceMembersPage';
 import { AdflowPage } from '../pages/adflow/AdflowPage';
 import { AnalyticsPage } from '../pages/analytics/AnalyticsPage';
 import { usePlatformState } from './usePlatformState';
 import { ForbiddenPage, FissionRoute, NotFoundPage, PermissionDeniedPage, ProductRoute, VideoRoute } from './routes';
-import { logOperation } from '../services/operation-log';
 
 export function PlatformRouter() {
   const { role, setRole } = useRole();
   const { mode, status, session } = useAuthSession();
   const { state, patch, notify, toast } = usePlatformState();
-  const changeRole = (next: typeof role) => { setRole(next); logOperation('role.switch', next); };
   const isServerMode = mode === 'server';
 
   useEffect(() => {
     if (isServerMode && session?.role) setRole(session.role);
   }, [isServerMode, session?.role, setRole]);
 
-  if (isServerMode && status !== 'authenticated') {
+  if (status !== 'authenticated') {
     if (status === 'checking') return <div className="state-page"><span className="state-icon">⌛</span><h2>正在连接服务</h2><p>正在校验登录会话…</p></div>;
     return <ServerLogin />;
   }
@@ -49,7 +50,7 @@ export function PlatformRouter() {
   const legacyDashboard = <DashboardPage Card={Card} Stat={Stat} Status={Status} />;
   const dashboardRoute = isServerMode ? dataBoundDashboard : legacyDashboard;
 
-  return <AppShell role={role} setRole={changeRole} state={state} notify={notify}>
+  return <AppShell role={role} state={state} notify={notify}>
     {toast && <div className="toast" role="status">{toast}</div>}
     <Routes>
       <Route path="/" element={isServerMode ? dataBoundDashboard : <Navigate to="/dashboard" replace />} />
@@ -67,13 +68,16 @@ export function PlatformRouter() {
       <Route path="/settings/schema-demo" element={<SchemaFormTableDemo />} />
       <Route path="/platform-connections" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><PlatformConnectionsPage /></PermissionGate>} />
       <Route path="/prompts" element={<PermissionGate role={role} permission={PERMISSIONS.contentRead}><PromptManagementPage /></PermissionGate>} />
-      <Route path="/campaign-performance" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><CampaignPerformancePage /></PermissionGate>} /><Route path="/generation-tasks" element={<PermissionGate role={role} permission={PERMISSIONS.contentRead}><GenerationTasksPage /></PermissionGate>} />
+      <Route path="/campaign-performance" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><CampaignPerformancePage /></PermissionGate>} />
+      <Route path="/generation-tasks" element={<PermissionGate role={role} permission={PERMISSIONS.contentRead}><GenerationTasksPage /></PermissionGate>} />
       <Route path="/workflow-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><WorkflowCenterPage /></PermissionGate>} />
+      <Route path="/workspaces" element={<WorkspaceSwitcherPage />} />
       <Route path="/review-center" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><ReviewCenterPage /></PermissionGate>} />
       <Route path="/resource-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><ResourceCenterPage /></PermissionGate>} />
-      <Route path="/settings" element={<SettingsPage role={role} setRole={changeRole} notify={notify} Card={Card} Status={Status} />} />
-      <Route path="/rbac" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><RoleManagementPage /></PermissionGate>} />
-      <Route path="/audit-logs" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><AuditLogsPage /></PermissionGate>} />
+      <Route path="/settings" element={<SettingsPage role={role} notify={notify} Card={Card} Status={Status} />} />
+      <Route path="/brand-access" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><BrandAccessGrantsPage /></PermissionGate>} />
+      <Route path="/brands" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><BrandsPage /></PermissionGate>} />
+      <Route path="/workspace-members" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><WorkspaceMembersPage /></PermissionGate>} />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
   </AppShell>;

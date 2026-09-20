@@ -121,6 +121,63 @@ describe('AdflowPage', () => {
     expect(screen.getByText('投放中')).toBeInTheDocument();
   });
 
+  it('cancels editing and returns to a fresh draft form', () => {
+    const notify = vi.fn();
+    function Harness() {
+      const [state, setState] = useState<PersistedWorkflow>({ ...baseState, campaigns: [{
+        id: 'campaign-p1', name: '花知晓小雏菊腮红 · 智能增长计划', video: '黄皮腮红怎么选？这块真的显白', budget: 9999, spend: 0, views: 0, conversion: 0, roi: 0, status: '草稿' as const, stopLoss: false, autoScale: true, productId: 'p1', videoId: 'v1', targetRoi: 3.3, startDate: '2026-09-20', endDate: '2026-09-27',
+      }]});
+      return <AdflowPage state={state} patch={(next) => setState((current) => ({ ...current, ...next }))} notify={notify} />;
+    }
+    render(<Harness />);
+    fireEvent.click(screen.getByTestId('campaign.edit'));
+    expect(screen.getByRole('button', { name: '更新草稿' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '取消编辑' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消编辑' }));
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeInTheDocument();
+    expect(notify).toHaveBeenCalledWith('已退出编辑，可创建新草稿');
+  });
+
+  it('displays platform rule decisions returned by the campaign sync service', () => {
+    const notify = vi.fn();
+    const state: PersistedWorkflow = { ...baseState, campaigns: [
+      {
+        id: 'campaign-stop', name: '止损计划', video: '视频 A', budget: 5000, spend: 3200, views: 120000, conversion: 2.1, roi: 1.2, status: 'ROI异常' as const,
+        stopLoss: true, autoScale: false, productId: 'p1', videoId: 'v1', targetRoi: 2.5, startDate: '2026-09-20', endDate: '2026-09-27',
+        ruleDecision: { evaluatedAt: '2026-09-20T10:00:00.000Z', spend: 3200, gmv: 3840, roi: 1.2, targetRoi: 2.5, stopLossTriggered: true, autoScaleTriggered: false, nextStatus: 'paused', allowedBudgetIncreasePercent: 0 },
+      },
+      {
+        id: 'campaign-scale', name: '放量计划', video: '视频 B', budget: 8000, spend: 2400, views: 260000, conversion: 3.6, roi: 4.8, status: '投放中' as const,
+        stopLoss: true, autoScale: true, productId: 'p1', videoId: 'v1', targetRoi: 2.8, startDate: '2026-09-20', endDate: '2026-09-27',
+        ruleDecision: { evaluatedAt: '2026-09-20T10:00:00.000Z', spend: 2400, gmv: 11520, roi: 4.8, targetRoi: 2.8, stopLossTriggered: false, autoScaleTriggered: true, nextStatus: null, allowedBudgetIncreasePercent: 30 },
+      },
+      {
+        id: 'campaign-waiting', name: '等待计划', video: '视频 C', budget: 6000, spend: 0, views: 0, conversion: 0, roi: 0, status: '投放中' as const,
+        stopLoss: true, autoScale: false, productId: 'p1', videoId: 'v1', targetRoi: 3, startDate: '2026-09-20', endDate: '2026-09-27',
+      },
+    ]};
+    render(<AdflowPage state={state} patch={vi.fn()} notify={notify} />);
+    expect(screen.getByTestId('campaign.decision.campaign-stop')).toHaveTextContent('已止损');
+    expect(screen.getByTestId('campaign.decision.campaign-scale')).toHaveTextContent('已放量');
+    expect(screen.getByTestId('campaign.decision.campaign-scale')).toHaveTextContent('允许 +30%');
+    expect(screen.getByTestId('campaign.decision.campaign-waiting')).toHaveTextContent('等待平台指标回传');
+  });
+
+
+  it('persists operator-edited stop-loss and auto-scale thresholds in the draft payload', () => {
+    const notify = vi.fn();
+    render(<AdflowPage state={baseState} patch={vi.fn()} notify={notify} />);
+    fireEvent.change(screen.getByTestId('campaign.rule.stoploss.spend'), { target: { value: '888' } });
+    fireEvent.change(screen.getByTestId('campaign.rule.stoploss.roi'), { target: { value: '1.5' } });
+    expect(screen.getByDisplayValue('888')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('1.5')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('campaign.rule.autoscale'));
+    fireEvent.change(screen.getByTestId('campaign.rule.autoscale.multiplier'), { target: { value: '1.8' } });
+    fireEvent.change(screen.getByTestId('campaign.rule.autoscale.maxIncrease'), { target: { value: '50' } });
+    expect(screen.getByDisplayValue('1.8')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('50')).toBeInTheDocument();
+  });
   it('shows audience insights and recalculates budget allocation from the editable budget', () => {
     const notify = vi.fn();
     render(<AdflowPage state={baseState} patch={vi.fn()} notify={notify} />);

@@ -50,9 +50,9 @@ describe('platform state finance exposure', () => {
   function renderAppShellAt(role: Role, path: string) {
     return render(
       <MemoryRouter initialEntries={[path]}>
-        <AppShell role={role} setRole={() => undefined} state={defaultPersistedWorkflow} notify={() => undefined}>
+        <AuthSessionProvider><AppShell role={role} state={defaultPersistedWorkflow} notify={() => undefined}>
           {null}
-        </AppShell>
+        </AppShell></AuthSessionProvider>
       </MemoryRouter>,
     );
   }

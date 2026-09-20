@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { PlatformDataProvider } from '../../services/data/platform-data-provider';
 import type { PlatformDataClient } from '../../services/data/platform-data-client';
-import type { CampaignPerformanceReport, CampaignPerformanceItem } from '../../features/workspace/types';
+import type { CampaignMetricSummary, CampaignPerformanceReport, CampaignPerformanceItem } from '../../features/workspace/types';
 import type { Order, AttributionRecord } from '@longdao/contracts';
 import { CampaignPerformancePage } from './CampaignPerformancePage';
 
@@ -56,6 +56,17 @@ const order: Order = {
   updatedAt: '2026-09-15T07:00:00.000Z',
 };
 
+const campaignMetric: CampaignMetricSummary = {
+  id: 'metric-1',
+  campaignId: 'camp-1',
+  periodStart: '2026-09-14',
+  periodEnd: '2026-09-15',
+  metrics: { impressions: 120000, clicks: 4300, orders: 210, gmv: 125000, spend: 21000, conversionRate: 0.0488 },
+  source: 'douyin',
+  status: 'realtime',
+  capturedAt: '2026-09-15T08:10:00.000Z',
+};
+
 const attribution: AttributionRecord = {
   id: 'attr-1',
   workspaceId: 'ws-1',
@@ -89,6 +100,7 @@ function createClient(overrides: ClientOverrides = {}): PlatformDataClient {
     list: vi.fn().mockResolvedValue([]),
     orders: vi.fn().mockResolvedValue([order]),
     attributions: vi.fn().mockResolvedValue([attribution]),
+    metrics: vi.fn().mockResolvedValue({ items: [campaignMetric], total: 1, pageInfo: { page: 1, pageSize: 20, totalPages: 1, hasNextPage: false, hasPreviousPage: false } }),
     ...overrides.campaigns,
   } as PlatformDataClient['campaigns'];
   const orders = {
@@ -134,6 +146,14 @@ describe('CampaignPerformancePage', () => {
     });
     renderPage(client);
     expect(await screen.findByRole('alert')).toHaveTextContent('计划绩效暂时无法加载');
+  });
+
+  it('shows campaign metric rows after switching to sync metrics', async () => {
+    renderPage(createClient());
+    await screen.findAllByText('爆品增长计划');
+    fireEvent.click(screen.getByRole('button', { name: '同步指标' }));
+    await waitFor(() => expect(screen.getByText('120,000')).toBeInTheDocument());
+    expect(screen.getByText('¥21,000.00')).toBeInTheDocument();
   });
 
   it('refunds a paid order from order detail', async () => {

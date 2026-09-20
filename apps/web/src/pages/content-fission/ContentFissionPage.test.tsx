@@ -86,4 +86,5 @@ describe('ContentFissionPage', () => {
     fireEvent.click(screen.getByTestId('content.push.adflow'));
     expect(onPushToAdflow).toHaveBeenCalledOnce();
   });
+
 });

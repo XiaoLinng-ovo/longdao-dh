@@ -12,6 +12,10 @@ import { PlatformRouter } from '../../app/router';
 
 vi.mock('../../services/api-client', () => ({
   apiMode: 'server',
+  apiBaseUrl: 'https://api.longdao.test',
+  apiModeLabel: '真实服务',
+  isMockMode: false,
+  assertServerConfig: () => null,
   apiClient: {
     dashboard: {
       get: vi.fn().mockResolvedValue({
@@ -81,6 +85,16 @@ function Probe() {
   return <span data-testid="probe">{`${mode}:${status}`}</span>;
 }
 
+function LogoutProbe() {
+  const { mode, status, logout } = useAuthSession();
+  return (
+    <>
+      <span data-testid="probe">{`${mode}:${status}`}</span>
+      <button type="button" onClick={() => void logout()}>退出登录</button>
+    </>
+  );
+}
+
 function renderWithServerProviders(
   ui: React.ReactElement,
   auth: ReturnType<typeof createServerAuth>,
@@ -132,6 +146,27 @@ describe('AuthSessionProvider in server mode', () => {
   });
 });
 
+  it('调用退出登录后清除会话并回到匿名状态', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        data: { id: 'u1', email: 'admin@longdao.local', displayName: 'Admin', workspaceId: 'ws-1', role: 'platform_admin' },
+        error: null,
+      }))
+      .mockResolvedValueOnce(jsonResponse({ data: { loggedOut: true }, error: null }));
+    const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+
+    render(<AuthSessionProvider auth={auth}><LogoutProbe /></AuthSessionProvider>);
+
+    await waitFor(() => expect(screen.getByTestId('probe').textContent).toBe('server:authenticated'));
+    fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+
+    await waitFor(() => expect(screen.getByTestId('probe').textContent).toBe('server:anonymous'));
+    expect(fetchMock).toHaveBeenLastCalledWith('https://api.longdao.test/api/auth/logout', expect.objectContaining({
+      method: 'POST',
+      body: '{}',
+    }));
+  });
+
 describe('server-mode auth UI switching', () => {
   it('renders ServerLogin when the server session check reports anonymous', async () => {
     const fetchMock = unauthenticatedFetch();
@@ -143,6 +178,54 @@ describe('server-mode auth UI switching', () => {
     expect(screen.getByTestId('login.submit')).toBeInTheDocument();
   });
 
+  it('退出登录后平台路由回到登录页', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(meSuccessResponse())
+      .mockResolvedValueOnce(jsonResponse({ data: { loggedOut: true }, error: null }));
+    const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+
+    renderWithServerProviders(<PlatformRouter />, auth, {
+      client: dataBoundPlatformDataClient(),
+      initialEntries: ['/dashboard'],
+    });
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: '数据绑定驾驶舱' })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
+    expect(fetchMock).toHaveBeenLastCalledWith('https://api.longdao.test/api/auth/logout', expect.objectContaining({
+      method: 'POST',
+      body: '{}',
+    }));
+  });
+
+  it('退出登录后可以重新提交账号并恢复已登录页面', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(meSuccessResponse())
+      .mockResolvedValueOnce(jsonResponse({ data: { loggedOut: true }, error: null }))
+      .mockResolvedValueOnce(loginSuccessResponse())
+      .mockResolvedValueOnce(meSuccessResponse());
+    const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+
+    renderWithServerProviders(<PlatformRouter />, auth, {
+      client: dataBoundPlatformDataClient(),
+      initialEntries: ['/dashboard'],
+    });
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: '数据绑定驾驶舱' })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
+
+    fireEvent.change(screen.getByTestId('login.email'), { target: { value: 'creator@longdao.local' } });
+    fireEvent.change(screen.getByTestId('login.password'), { target: { value: 'creator-password' } });
+    fireEvent.click(screen.getByTestId('login.submit'));
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: '数据绑定驾驶舱' })).toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledWith('https://api.longdao.test/api/auth/login', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ email: 'creator@longdao.local', password: 'creator-password' }),
+    }));
+  });
   it('uses DataBoundDashboard as the default dashboard in authenticated server mode', async () => {
     const fetchMock = vi.fn().mockResolvedValue(meSuccessResponse());
     const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { VideoMaterialsPage } from './VideoMaterialsPage';
+import { ServerApiError } from '../../services/server-api';
 
 describe('VideoMaterialsPage', () => {
   it('loads, filters, previews, favorites, selects and confirms videos', async () => {
@@ -31,11 +32,30 @@ describe('VideoMaterialsPage', () => {
     unmount();
   });
 
+  it('keeps displayed materials constrained to the selected products', async () => {
+    const listVideos = vi.fn().mockResolvedValue([
+      { id: 'v1', productId: 'p1', title: '选中商品素材', creatorName: '达人一', platform: '抖音', views: 100000, conversionRate: 5.5, durationSeconds: 30 },
+      { id: 'v2', productId: 'p2', title: '未选商品素材', creatorName: '达人二', platform: '抖音', views: 90000, conversionRate: 4.8, durationSeconds: 28 },
+    ]);
+
+    render(<VideoMaterialsPage selectedProductIds={['p1']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByTestId('video.card.v1')).toBeInTheDocument());
+    expect(screen.queryByTestId('video.card.v2')).not.toBeInTheDocument();
+    expect(listVideos).toHaveBeenLastCalledWith(expect.objectContaining({ productIds: ['p1'] }));
+  });
   it('renders recoverable loading, error and empty states', async () => {
     const listVideos = vi.fn().mockRejectedValue(new Error('down'));
     render(<VideoMaterialsPage selectedProductIds={[]} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
     expect(screen.getByRole('status')).toHaveTextContent('正在加载');
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('无法加载'));
+  });
+
+  it('shows the product mapping error instead of silently treating it as an empty result', async () => {
+    const listVideos = vi.fn().mockRejectedValue(new ServerApiError('当前选品商品尚未关联平台商品，无法查询短视频素材。', 'PRODUCT_SELECTION_MAPPING_REQUIRED', 409));
+    render(<VideoMaterialsPage selectedProductIds={['mock-product-1-1']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('当前选品商品尚未关联平台商品'));
+    expect(screen.getByRole('alert')).not.toHaveTextContent('暂无匹配的视频素材');
   });
 
   it('falls back to an explicit preview message when no media source is available', async () => {

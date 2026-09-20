@@ -21,12 +21,37 @@ describe('platform workflow', () => {
     expect(window.localStorage.getItem('longdao.workflow.v1')).toContain('p1');
   });
 
-  it('denies finance to brand operators and allows it after role switch', async () => {
+  it('does not expose an in-platform role switch', async () => {
     render(<App />);
     fireEvent.click(screen.getByRole('link', { name: /设置/ }));
-    fireEvent.click(screen.getByRole('button', { name: /平台管理员/ }));
-    fireEvent.click(screen.getByRole('link', { name: /财务看板/ }));
-    await waitFor(() => expect(screen.getByRole('heading', { name: '经营与财务看板' })).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /平台管理员/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/权限由登录会话决定/)).toBeInTheDocument();
+  });
+
+  it('exposes the stable navigation links for the default operator account', async () => {
+    render(<App />);
+    await waitFor(() => expect(screen.queryByText('正在加载经营数据...')).not.toBeInTheDocument());
+    const links = [
+      ['/product-selection', '数据选品'],
+      ['/video-materials', '短视频素材筛选'],
+      ['/content-fission', '裂变短视频'],
+      ['/adflow', '智能投流'],
+      ['/analytics', '营销分析'],
+      ['/operations', '运营看板'],
+      ['/prompts', '提示词管理'],
+      ['/campaign-performance', '计划绩效'],
+      ['/generation-tasks', '生成任务'],
+      ['/workflow-center', '工作流中心'],
+      ['/review-center', '审核与成本'],
+      ['/resource-center', '资源中心'],
+      ['/workspaces', '工作空间'],
+      ['/dashboard', '总览首页'],
+      ['/settings', '设置'],
+    ] as const;
+
+    for (const [href, label] of links) {
+      expect(screen.getByRole('link', { name: new RegExp(label) })).toHaveAttribute('href', href);
+    }
   });
 
   it('cleans malformed persisted state', async () => {

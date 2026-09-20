@@ -8,6 +8,11 @@ type ProductQuery = {
   page?: string;
   pageSize?: string;
   workspaceId?: string;
+  keyword?: string;
+  categoryPath?: string;
+  leaderboard?: string;
+  period?: string;
+  priceRange?: string;
 };
 
 type ProductBody = {
@@ -24,6 +29,11 @@ function positiveInteger(value: string | undefined, fallback: number, maximum: n
   return Math.min(parsed, maximum);
 }
 
+function parseList(value: string | undefined): string[] | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+  return value.split(',').map((item) => item.trim()).filter(Boolean);
+}
+
 export async function registerCatalogRoutes(app: FastifyInstance) {
   app.get<{ Querystring: ProductQuery }>('/api/v1/products', async (request) => {
     const page = positiveInteger(request.query.page, 1, 10_000);
@@ -35,6 +45,11 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
       workspaceId,
       page,
       pageSize,
+      keyword: request.query.keyword,
+      categoryPath: parseList(request.query.categoryPath),
+      leaderboard: request.query.leaderboard,
+      period: request.query.period,
+      priceRange: request.query.priceRange,
     });
     const items = result?.items ?? [];
     const total = result?.total ?? 0;

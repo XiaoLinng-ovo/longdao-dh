@@ -9,11 +9,13 @@ type Props = {
   setAnalysis: (draft: Partial<AnalysisDraft>) => void;
   setSavedAnalysis: (value: AnalysisDraft) => void;
   persist: (next: Partial<PersistedFission>) => void;
+  analysisLoading?: boolean;
+  onAnalyze?: () => void;
   onSave: () => void;
   onCancel: () => void;
 };
 
-export function FissionAnalysis({ frame, analysis, persistedFission, setFrame, setAnalysis, setSavedAnalysis, persist, onSave, onCancel }: Props) {
+export function FissionAnalysis({ frame, analysis, persistedFission, setFrame, setAnalysis, setSavedAnalysis, persist, analysisLoading = false, onAnalyze, onSave, onCancel }: Props) {
   return <Card title="源视频单帧分析" subtitle="AI 自动拆解 · 可人工微调">
     <div className="frame-strip">{[0, 1, 2, 3].map((item) => <button key={item} className={frame === item ? 'active' : ''} onClick={() => { const next = persistedFission?.analysisByFrame?.[String(item)]; setFrame(item); }} data-testid="content.frame.switch"><span>{item + 1}</span>关键帧 {item + 1}</button>)}</div>
     <div className="analysis-grid">
@@ -27,6 +29,10 @@ export function FissionAnalysis({ frame, analysis, persistedFission, setFrame, s
         <label>裂变方向<textarea value={analysis.direction} onChange={(e) => setAnalysis({ direction: e.target.value })} data-testid="content.analysis.direction" /></label>
       </div>
     </div>
-    <div className="analysis-actions"><button className="btn outline" onClick={onCancel}>取消</button><button className="btn primary" onClick={onSave}>保存微调</button></div>
+    <div className="analysis-actions">
+      {onAnalyze ? <button className="btn outline" disabled={analysisLoading} onClick={onAnalyze} data-testid="content.frame.analyze">{analysisLoading ? 'AI 分析中…' : '✦ AI 单帧分析'}</button> : null}
+      <button className="btn outline" onClick={onCancel}>取消</button>
+      <button className="btn primary" onClick={onSave}>保存微调</button>
+    </div>
   </Card>;
 }

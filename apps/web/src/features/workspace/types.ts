@@ -3,11 +3,67 @@ import type { AsyncTaskStatus, WorkflowStep } from '@longdao/contracts';
 export type { WorkflowStep } from '@longdao/contracts';
 
 export interface ProductFilters {
+  industry?: string;
   categoryPath: string[];
   leaderboard: string;
   period: string;
   keyword: string;
   priceRange?: string;
+}
+
+export type ProductSelectionOptionLevel = 'industry' | 'category' | 'subcategory' | 'leaf';
+
+export interface ProductSelectionOption {
+  id: string;
+  name: string;
+  level: ProductSelectionOptionLevel;
+  parentId?: string;
+  count?: number;
+}
+
+export interface ProductSelectionCategories {
+  industries: ProductSelectionOption[];
+  categories: ProductSelectionOption[];
+  subcategories: ProductSelectionOption[];
+  leafCategories: ProductSelectionOption[];
+  source: string;
+  syncedAt?: string;
+}
+
+export interface ProductSelectionFilterOptions extends ProductSelectionCategories {
+  periods: ProductSelectionOption[];
+  leaderboards: ProductSelectionOption[];
+  gmvRanges: ProductSelectionOption[];
+}
+export interface ProductSelectionQuery extends ProductFilters {
+  page?: number;
+  pageSize?: number;
+  industry?: string;
+}
+
+export interface ProductSelectionPage {
+  items: Product[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+  source: string;
+  fallback?: boolean;
+  fallbackReason?: string;
+  syncedAt?: string;
+}
+
+export interface ProductSelectionSnapshot {
+  id: string;
+  workspaceId: string;
+  name: string | null;
+  productIds: string[];
+  filters: Record<string, unknown>;
+  sourcePeriod: string | null;
+  createdBy: string;
+  createdAt: string;
 }
 
 export interface Product {
@@ -36,6 +92,8 @@ export interface VideoFilters {
   period?: string;
   creatorLevel?: string;
   duration?: string;
+  reviewStatus?: 'pending' | 'approved' | 'rejected';
+  productIds?: string[];
 }
 
 export interface VideoMaterial {
@@ -49,6 +107,13 @@ export interface VideoMaterial {
   durationSeconds: number;
   coverUrl?: string;
   sourceUrl?: string;
+  reviewStatus?: 'pending' | 'approved' | 'rejected';
+  score?: number;
+  copyrightStatus?: 'safe' | 'review' | 'risk' | 'unknown';
+  copyrightHint?: string;
+  scriptHooks?: string[];
+  spokenScript?: string;
+  publishCopy?: string;
 }
 
 export interface AnalysisFields {
@@ -88,6 +153,20 @@ export interface FissionState {
   approved: boolean;
 }
 
+export interface CampaignRules {
+  stopLoss: boolean;
+  autoScale: boolean;
+  stopLossThreshold?: {
+    spend?: number;
+    roi?: number;
+    durationHours?: number;
+  };
+  autoScaleThreshold?: {
+    roiMultiplier?: number;
+    maxBudgetIncreasePercent?: number;
+  };
+}
+
 export interface CampaignDraft {
   accountId: string;
   productId: string;
@@ -96,6 +175,7 @@ export interface CampaignDraft {
   start: string;
   end: string;
   targetRoi: number;
+  rules?: CampaignRules;
 }
 
 export interface Campaign extends CampaignDraft {
@@ -105,14 +185,71 @@ export interface Campaign extends CampaignDraft {
   views: number;
   conversion: number;
   roi: number;
+  rules?: CampaignRules;
 }
 
+export type CampaignMetricStatus = 'realtime' | 'delayed' | 'estimated' | 'final';
+
+export interface CampaignMetricSummary {
+  id: string;
+  campaignId: string;
+  periodStart: string;
+  periodEnd: string;
+  metrics: {
+    impressions?: number;
+    clicks?: number;
+    orders?: number;
+    gmv?: number;
+    spend?: number;
+    conversionRate?: number;
+  };
+  source: string;
+  status: CampaignMetricStatus | string;
+  capturedAt: string;
+}
+
+export interface CampaignMetricListInput {
+  page?: number;
+  pageSize?: number;
+  periodStart?: string;
+  periodEnd?: string;
+}
+
+export interface CampaignRuleDecision {
+  evaluatedAt: string;
+  spend: number;
+  gmv: number;
+  roi: number;
+  targetRoi: number;
+  stopLossTriggered: boolean;
+  autoScaleTriggered: boolean;
+  nextStatus: string | null;
+  allowedBudgetIncreasePercent: number;
+  appliedAction?: 'auto_pause' | 'auto_scale' | null;
+  previousBudget?: number;
+  nextBudget?: number | null;
+  externalActionStatus?: string | null;
+  executionError?: string | null;
+}
 export interface CampaignSummary {
   id: string;
   productId: string;
   videoId: string;
   status: string;
   budget: number;
+  spend?: number;
+  gmv?: number;
+  roi?: number;
+  targetRoi?: number;
+  startAt?: string;
+  endAt?: string;
+  accountId?: string;
+  syncStatus?: string | null;
+  views?: number;
+  clicks?: number;
+  conversion?: number;
+  rules?: CampaignRules | null;
+  ruleDecision?: CampaignRuleDecision | null;
 }
 
 export interface CampaignState {
@@ -131,6 +268,12 @@ export interface MetricsSummary {
   spend: number;
   roi: number;
   refundRate: number;
+  contentConversionRate?: number;
+  budgetUsageRate?: number;
+  materialOutputEfficiency?: number;
+  budget?: number;
+  approvedMaterials?: number;
+  generationTasks?: number;
 }
 
 export interface FunnelStage {
@@ -159,6 +302,35 @@ export interface Suggestion {
   applied: boolean;
 }
 
+export type MetricFreshness = 'realtime' | 'delayed' | 'estimated';
+
+export interface MetricMeta {
+  key: string;
+  name: string;
+  formula: string;
+  unit: string;
+  period: string;
+  source: string;
+  updatedAt: string | null;
+  freshness: MetricFreshness;
+  realtime: boolean;
+}
+
+export interface AnalyticsMeta {
+  period: string;
+  periodStart: string;
+  periodEnd: string;
+  timezone: string;
+  currency: string;
+  generatedAt: string;
+  metrics: {
+    overallRoi: MetricMeta;
+    contentConversionRate: MetricMeta;
+    budgetUsageRate: MetricMeta;
+    materialOutputEfficiency: MetricMeta;
+  };
+}
+
 export interface AnalyticsReport {
   summary: MetricsSummary;
   contentFunnel: FunnelStage[];
@@ -166,6 +338,7 @@ export interface AnalyticsReport {
   roiTrend: TrendSeries[];
   channelContribution: ChannelContribution[];
   suggestions: Suggestion[];
+  meta?: AnalyticsMeta;
 }
 
 export interface WorkflowState {
@@ -192,6 +365,24 @@ export interface PlatformAsset {
   sourceAssetId: string;
 }
 
+export interface PlatformAssetUploadInput {
+  assetType: PlatformAssetKind;
+  mimeType: string;
+  objectKey: string;
+}
+
+export interface PlatformAssetUploadUrl {
+  uploadUrl: string;
+  expiresInSeconds: number;
+  objectKey: string;
+  method: string;
+  headers?: Record<string, string>;
+}
+
+export interface PlatformAssetStatusInput {
+  status: 'ready' | 'processing' | 'failed' | 'invalid';
+}
+
 export interface GenerationTask {
   id: string;
   type: string;
@@ -201,15 +392,61 @@ export interface GenerationTask {
   videoId: string;
   createdAt: string;
   updatedAt: string;
+  outputAssetId?: string;
+  inputAssetId?: string;
+  provider?: string;
+  model?: string;
+  promptVersion?: string;
+  providerResult?: unknown;
+  costAmount?: number;
+  costCurrency?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  parameters?: Record<string, unknown>;
 }
-
+export interface GenerationVersion {
+  id: string;
+  taskId: string;
+  version: number;
+  origin?: 'generated' | 'manual-edit';
+  provider?: string;
+  model?: string;
+  promptVersion?: string;
+  inputAssetIds: string[];
+  outputAssetIds: string[];
+  parameters: Record<string, unknown>;
+  cost?: number;
+  createdBy?: string;
+  createdAt: string;
+}
 export interface GenerationTaskListInput {
+  type?: string;
   status?: string;
   page?: number;
   pageSize?: number;
   empty?: boolean;
   fail?: boolean;
   latencyMs?: number;
+}
+export interface GenerationVersionCreateInput {
+  parameters: Record<string, unknown>;
+  provider?: string;
+  model?: string;
+  promptVersion?: string;
+  inputAssetIds?: string[];
+  outputAssetIds?: string[];
+  cost?: number;
+}
+export interface GenerationTaskCreateInput {
+  type: 'frame-analysis' | 'storyboard' | 'product-video' | 'batch-fission';
+  productId?: string;
+  videoId?: string;
+  inputAssetId?: string;
+  parameters?: Record<string, unknown>;
+  provider?: string;
+  model?: string;
+  promptVersion?: string;
+  async?: boolean;
 }
 export interface FinanceCampaignItem {
   id: string;
@@ -263,6 +500,22 @@ export interface PlatformConnectionListInput {
   latencyMs?: number;
 }
 
+export interface PlatformConnectionOrderSyncResult {
+  connectionId: string;
+  platformCode: string;
+  cursor: string | null;
+  hasMore: boolean;
+  result: {
+    received: number;
+    imported: number;
+    updated: number;
+    skipped: number;
+    attributed: number;
+    unAttributed: number;
+    refunds: number;
+  };
+}
+
 export interface PlatformConnectionSyncMaterialsResult {
   accepted: boolean;
   jobId: string;
@@ -270,6 +523,81 @@ export interface PlatformConnectionSyncMaterialsResult {
   platformCode: string;
 }
 
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  timezone: string;
+  role: string;
+}
+export type AdAccountStatus = 'active' | 'paused' | 'revoked';
+
+export interface AdAccount {
+  id: string;
+  workspaceId: string;
+  platform: string;
+  externalAccountId: string;
+  displayName: string;
+  status: AdAccountStatus;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdAccountCreateInput {
+  platform: string;
+  externalAccountId: string;
+  displayName: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface AdAccountUpdateInput {
+  status?: AdAccountStatus;
+  displayName?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface AdAccountListInput {
+  page?: number;
+  pageSize?: number;
+  platform?: string;
+  status?: string;
+  empty?: boolean;
+  fail?: boolean;
+  latencyMs?: number;
+}
+
+export interface AdflowIntelligenceInput {
+  productId: string;
+  videoId?: string;
+  budget?: number;
+}
+
+export interface AdflowAudienceInsight {
+  primaryAudience: string;
+  genderRatio: number;
+  coreInterests: string[];
+  activeHours: string[];
+  basis: string[];
+}
+
+export interface AdflowBudgetAllocation {
+  label: string;
+  percentage: number;
+  amount: number;
+  color: string;
+  reason: string;
+}
+
+export interface AdflowIntelligence {
+  generatedAt: string;
+  productTitle: string;
+  videoTitle: string | null;
+  suggestedDailyBudget: number;
+  suggestedTargetRoi: number;
+  audience: AdflowAudienceInsight;
+  allocation: AdflowBudgetAllocation[];
+  rationale: string[];
+}
 export interface PlatformConnectionSyncStatus {
   id?: string;
   status: string;
@@ -353,6 +681,49 @@ export interface AnalyticsViewListInput {
   page?: number;
   pageSize?: number;
   viewType?: AnalyticsViewType;
+}
+
+export type MetricAggregation = 'sum' | 'count';
+
+export type MetricDimension = 'campaign_id' | 'product_id' | 'platform' | 'source_platform' | 'status' | 'task_type';
+
+export interface MetricAggregationRow {
+  dimensions: Partial<Record<MetricDimension, string | null>>;
+  value: number;
+  minorValue: number | null;
+}
+
+export interface MetricAggregationMetric {
+  key: string;
+  name: string;
+  formula: string;
+  unit: string;
+  aggregation: MetricAggregation;
+  currency: string;
+  timezone: string;
+  source: string;
+  attributionWindow: string;
+  dedupRule: string;
+  refundHandling: string;
+  freshness: MetricMeta['freshness'];
+}
+
+export interface MetricAggregationResult {
+  metric: MetricAggregationMetric;
+  dimensions: MetricDimension[];
+  rows: MetricAggregationRow[];
+  totalRow: MetricAggregationRow;
+  warnings: string[];
+  generatedAt: string;
+  query: {
+    workspaceId: string;
+    from: string | null;
+    to: string | null;
+    groupBy: MetricDimension[];
+    connectionId: string | null;
+    productId: string | null;
+    campaignId: string | null;
+  };
 }
 
 export interface OrderRefundInput {
@@ -530,4 +901,128 @@ export interface RbacAuditLogListInput {
   action?: string;
   resourceType?: string;
   actorUserId?: string;
+}
+
+
+export type AiModelProvider = 'openai-compatible';
+
+export interface AiModelConfig {
+  id: string;
+  workspaceId: string;
+  name: string;
+  provider: AiModelProvider;
+  baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+  model: string | null;
+  enabled: boolean;
+  isDefault: boolean;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiModelConfigCreateInput {
+  name: string;
+  baseUrl: string;
+  apiKey?: string;
+  model?: string;
+  enabled?: boolean;
+  isDefault?: boolean;
+}
+
+export interface AiModelConfigUpdateInput {
+  name?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  enabled?: boolean;
+  isDefault?: boolean;
+}
+
+export interface AiModelListResult {
+  id: string;
+  ownedBy: string | null;
+  created: number | null;
+}
+
+export interface AiModelTestModelsInput {
+  baseUrl: string;
+  apiKey: string;
+}
+
+export interface AiModelTestModelsResult {
+  provider: AiModelProvider;
+  models: AiModelListResult[];
+}
+export type WorkspaceRole = 'brand_operator' | 'creator' | 'reviewer' | 'agency_operator' | 'platform_admin';
+
+export interface WorkspaceMember {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  userEmail: string;
+  userDisplayName: string;
+  role: string;
+  createdAt: string;
+}
+
+export interface WorkspaceMemberCreateInput {
+  email: string;
+  role: WorkspaceRole;
+}
+
+export interface WorkspaceMemberUpdateInput {
+  role: WorkspaceRole;
+}
+
+
+export interface BrandSummary {
+  id: string;
+  workspaceId: string;
+  name: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface BrandCreateInput {
+  name: string;
+  metadata?: Record<string, unknown>;
+}
+
+
+export type BrandAccessAction = 'read' | 'write' | 'manage';
+
+export interface BrandAccessGrantRecord {
+  id: string;
+  grantorWorkspaceId: string;
+  grantingWorkspaceId: string;
+  granteeWorkspaceId: string;
+  brandId: string;
+  brandName: string;
+  resourceScope: string;
+  actions: BrandAccessAction[];
+  startsAt: string;
+  endsAt: string | null;
+  revokedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BrandAccessGrantListInput {
+  page?: number;
+  pageSize?: number;
+  brandId?: string;
+  activeOnly?: boolean;
+}
+
+export interface BrandAccessGrantCreateInput {
+  granteeWorkspaceId: string;
+  brandId: string;
+  actions: BrandAccessAction[];
+  startsAt: string;
+  endsAt: string;
+  resource?: string;
+  resourceId?: string;
 }

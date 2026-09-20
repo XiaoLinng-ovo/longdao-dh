@@ -33,8 +33,7 @@ export async function insertOutboxEvent(client: PoolClient, input: OutboxEventIn
                    attempts = 0,
                    last_error = NULL,
                    available_at = EXCLUDED.available_at,
-                   published_at = NULL,
-                   
+                   published_at = NULL
      RETURNING id, workspace_id AS "workspaceId", topic, event_type AS "eventType", payload,
                status, attempts, available_at AS "availableAt", last_error AS "lastError",
                dispatch_key AS "dispatchKey", idempotency_key AS "idempotencyKey",
@@ -84,6 +83,48 @@ export async function claimPendingOutboxEvents(input: {
 
 export async function markOutboxEventPublished(client: PoolClient, id: string, workspaceId: string): Promise<void> {
   await client.query(
+    `UPDATE outbox_events
+        SET status = 'published', published_at = now(), last_error = NULL
+      WHERE id = $1 AND workspace_id = $2`,
+    [id, workspaceId],
+  );
+}
+/** 读取单个事件（派发 Worker 使用），不做状态变更。 */
+export async function getOutboxEvent(id: string, workspaceId: string): Promise<OutboxEvent | undefined> {
+  const result = await query<OutboxEvent>(
+    `SELECT id, workspace_id AS "workspaceId", topic, event_type AS "eventType", payload,
+             status, attempts, available_at AS "availableAt", last_error AS "lastError",
+             dispatch_key AS "dispatchKey", idempotency_key AS "idempotencyKey",
+             created_at AS "createdAt", published_at AS "publishedAt"
+        FROM outbox_events
+       WHERE id = $1 AND workspace_id = $2`,
+    [id, workspaceId],
+  );
+  return result?.rows[0];
+}
+
+/** 派发失败：累加尝试次数，超过上限标记 dead，否则按退避时间重试。 */
+export async function markOutboxEventFailed(
+  id: string,
+  workspaceId: string,
+  error: string,
+  options: { maxAttempts?: number; backoffMs?: number } = {},
+): Promise<void> {
+  const maxAttempts = options.maxAttempts ?? 5;
+  const backoffMs = options.backoffMs ?? 30_000;
+  await query(
+    `UPDATE outbox_events
+        SET status = CASE WHEN attempts >= $3 THEN 'dead' ELSE 'failed' END,
+            last_error = $4,
+            available_at = now() + ($5::int * interval '1 millisecond')
+      WHERE id = $1 AND workspace_id = $2 AND status <> 'published'`,
+    [id, workspaceId, maxAttempts, error.slice(0, 2000), backoffMs],
+  );
+}
+
+/** 供派发 Worker 直接消费时标记 published（按 id 精确更新）。 */
+export async function markOutboxEventPublishedById(id: string, workspaceId: string): Promise<void> {
+  await query(
     `UPDATE outbox_events
         SET status = 'published', published_at = now(), last_error = NULL
       WHERE id = $1 AND workspace_id = $2`,

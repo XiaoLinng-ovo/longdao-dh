@@ -54,3 +54,57 @@ describe('ProductSelectionPage', () => {
   });
 
 });
+  it('默认按每页20条展示商品，并把GMV筛选和四级类目条件传给服务', async () => {
+    const products = Array.from({ length: 20 }, (_, index) => ({
+      id: `p-${index + 1}`,
+      name: `投影机商品${index + 1}`,
+      category: '办公设备',
+      subcategory: '投影机类',
+      leafCategory: '投影机',
+      gmv: 200000 + index,
+      growth: 10,
+      conversionRate: 3,
+      sales: 100 + index,
+    }));
+    const listProducts = vi.fn().mockResolvedValue({
+      items: products,
+      total: 80,
+      page: 1,
+      pageSize: 20,
+      totalPages: 4,
+      hasNextPage: true,
+      hasPreviousPage: false,
+      source: 'mock',
+    });
+
+    render(<ProductSelectionPage selectedProductIds={[]} listProducts={listProducts} onSelectedProductIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByTestId('product.card.p-1')).toBeInTheDocument());
+    expect(screen.getAllByTestId(/^product\.card\./)).toHaveLength(20);
+    expect(screen.getByText('商品列表（共 80 条）')).toBeInTheDocument();
+    expect(listProducts).toHaveBeenCalledWith(expect.objectContaining({ page: 1, pageSize: 20 }));
+
+    fireEvent.change(screen.getByTestId('product.filter.price'), { target: { value: '200-500K' } });
+    await waitFor(() => expect(listProducts).toHaveBeenLastCalledWith(expect.objectContaining({ priceRange: '200-500K', page: 1, pageSize: 20 })));
+  });
+
+  it('精确条件无结果时展示服务端 fallback 提示而不是空白结果', async () => {
+    const listProducts = vi.fn().mockResolvedValue({
+      items: [{ id: 'fallback-1', name: '同类推荐商品', category: '办公设备', subcategory: '投影机类', leafCategory: '投影机', gmv: 250000, growth: 12, conversionRate: 4, sales: 120 }],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      hasNextPage: false,
+      hasPreviousPage: false,
+      source: 'mock',
+      fallback: true,
+      fallbackReason: '当前关键词暂无精确结果，已保留行业、类目和 GMV 条件展示同类目推荐',
+    });
+
+    render(<ProductSelectionPage selectedProductIds={[]} listProducts={listProducts} onSelectedProductIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByTestId('product.card.fallback-1')).toBeInTheDocument());
+    expect(screen.getByText('已为你展示推荐商品')).toBeInTheDocument();
+    expect(screen.getByText('当前关键词暂无精确结果，已保留行业、类目和 GMV 条件展示同类目推荐')).toBeInTheDocument();
+  });

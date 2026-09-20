@@ -6,6 +6,7 @@ export const queueNames = [
   'outbox-dispatch',
   'material-processing',
   'campaign-sync',
+  'order-sync',
 ] as const;
 
 export type QueueName = (typeof queueNames)[number];

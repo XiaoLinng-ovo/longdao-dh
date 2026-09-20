@@ -1,2 +1,32 @@
 import { Card, Status } from '../../components/ui';
-export function AdflowAudience() { return <Card title="AI 人群画像分析" subtitle="基于爆款产品 + 源视频数据自动生成"><div className="audience"><div className="audience-ring">72%<small>女性</small></div><div><b>核心兴趣</b><div className="tag-list"><Status tone="red">美妆护肤</Status><Status tone="orange">国货品牌</Status><Status tone="blue">生活方式</Status></div><b>高活跃时段</b><div className="tag-list"><Status tone="gray">12:00-14:00</Status><Status tone="gray">20:00-23:00</Status></div></div></div></Card>; }
+import type { AdflowAudienceInsight } from '../../features/workspace/types';
+
+type Props = {
+  insight?: AdflowAudienceInsight;
+  loading?: boolean;
+};
+
+const defaultInsight: AdflowAudienceInsight = {
+  primaryAudience: '25-30岁 · 72% 女性',
+  genderRatio: 72,
+  coreInterests: ['美妆护肤', '国货品牌', '生活方式'],
+  activeHours: ['12:00-14:00', '20:00-23:00'],
+  basis: ['静态演示策略'],
+};
+
+export function AdflowAudience({ insight, loading }: Props) {
+  const data = insight ?? defaultInsight;
+  const toneFor = (index: number): 'red' | 'orange' | 'blue' | 'gray' => ['red', 'orange', 'blue', 'gray'][index % 4] as 'red' | 'orange' | 'blue' | 'gray';
+  return <Card title="AI 人群画像分析" subtitle={loading ? '正在基于商品与素材重新生成…' : '基于爆款产品 + 源视频数据自动生成'}>
+    <div className="audience">
+      <div className="audience-ring">{data.genderRatio}%<small>女性</small></div>
+      <div>
+        <b>{data.primaryAudience}</b>
+        <b>核心兴趣</b>
+        <div className="tag-list">{data.coreInterests.map((item, index) => <Status key={item} tone={toneFor(index)}>{item}</Status>)}</div>
+        <b>高活跃时段</b>
+        <div className="tag-list">{data.activeHours.map((item) => <Status key={item} tone="gray">{item}</Status>)}</div>
+      </div>
+    </div>
+  </Card>;
+}

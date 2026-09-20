@@ -4,13 +4,16 @@ import { registerAuthRoutes } from './modules/auth/index.js';
 import { registerCatalogRoutes } from './modules/catalog/index.js';
 import { registerCatalogExtendedRoutes } from './modules/catalog-extended/index.js';
 import { registerPlatformConnectionRoutes } from './modules/platform-connections.js';
+import { registerAdAccountRoutes } from './modules/ad-accounts.js';
 import { registerAssetRoutes } from './modules/assets.js';
 import { registerVideoMaterialRoutes } from './modules/video-materials.js';
 import { registerGenerationTaskRoutes } from './modules/generation-tasks.js';
 import { registerCampaignRoutes } from './modules/campaigns.js';
+import { registerAdflowIntelligenceRoutes } from './modules/adflow-intelligence.js';
 import { registerAnalyticsRoutes } from './modules/analytics.js';
 import { registerAnalyticsViewRoutes } from './modules/analytics-views.js';
 import { registerPromptRoutes } from './modules/prompts.js';
+import { registerAiModelRoutes } from './modules/ai-models.js';
 import { registerAiCostRoutes } from './modules/ai-cost.js';
 import { registerRbacRoutes } from './modules/rbac/index.js';
 import { registerReviewRoutes } from './modules/reviews.js';
@@ -19,7 +22,10 @@ import { registerHealthRoutes } from './modules/health.js';
 import { registerSystemRoutes } from './modules/system.js';
 import { registerContractRoutes } from './modules/contracts.js';
 import { registerWorkspaceRoutes } from './modules/workspaces/index.js';
+import { registerOrganizationRoutes } from './modules/organizations/index.js';
+import { registerWorkspaceMemberRoutes } from './modules/workspace-members.js';
 import { registerOpenApiRoutes } from './modules/openapi.js';
+import { registerProductSelectionRoutes } from './modules/product-selection/index.js';
 import { HttpError, workspaceUser } from './infrastructure/http.js';
 import { hasSessionCookie, readCsrfCookie, CSRF_HEADER } from './infrastructure/session.js';
 import { idempotencyOnSend, idempotencyPreHandler } from './infrastructure/idempotency.js';
@@ -28,10 +34,24 @@ import { fail } from './types.js';
 export function buildApp(): FastifyInstance {
   const app = Fastify({ logger: true });
 
-  const allowedOrigin = process.env.WEB_ORIGIN ?? 'http://127.0.0.1:4174';
+  const configuredOrigins = (process.env.WEB_ORIGIN ?? 'http://127.0.0.1:4174')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  // In local development the same app is reachable through both localhost and 127.0.0.1.
+  const allowedOrigins = process.env.NODE_ENV === 'production'
+    ? configuredOrigins
+    : Array.from(new Set([
+        ...configuredOrigins,
+        'http://127.0.0.1:5173',
+        'http://localhost:5173',
+        'http://127.0.0.1:4174',
+        'http://localhost:4174',
+      ]));
+  const isAllowedOrigin = (origin: string) => allowedOrigins.includes(origin);
   app.addHook('onRequest', async (request, reply) => {
     const origin = request.headers.origin;
-    if (!origin || origin === allowedOrigin) {
+    if (!origin || isAllowedOrigin(origin)) {
       if (origin) reply.header('access-control-allow-origin', origin);
       reply.header('access-control-allow-credentials', 'true');
       reply.header('access-control-allow-headers', 'Content-Type, X-Request-ID, Idempotency-Key, X-CSRF-Token');
@@ -58,12 +78,12 @@ export function buildApp(): FastifyInstance {
     const referer = request.headers.referer;
 
     if (origin) {
-      if (origin !== allowedOrigin) throw new HttpError(403, 'ORIGIN_DENIED');
+      if (!isAllowedOrigin(origin)) throw new HttpError(403, 'ORIGIN_DENIED');
     } else if (referer) {
       const refererOrigin = (() => {
         try { return new URL(referer).origin; } catch { return null; }
       })();
-      if (refererOrigin && refererOrigin !== allowedOrigin) throw new HttpError(403, 'REFERER_DENIED');
+      if (refererOrigin && !isAllowedOrigin(refererOrigin)) throw new HttpError(403, 'REFERER_DENIED');
     } else if (hasSessionCookie(request)) {
       const headerToken = request.headers[CSRF_HEADER];
       const cookieToken = readCsrfCookie(request);
@@ -95,17 +115,23 @@ export function buildApp(): FastifyInstance {
   void registerContractRoutes(app);
   void registerAuthRoutes(app);
   void registerWorkspaceRoutes(app);
+  void registerOrganizationRoutes(app);
+  void registerWorkspaceMemberRoutes(app);
   void registerCatalogRoutes(app);
+  void registerProductSelectionRoutes(app);
   void registerCatalogExtendedRoutes(app);
   void registerPlatformConnectionRoutes(app);
+  void registerAdAccountRoutes(app);
   void registerAssetRoutes(app);
   void registerVideoMaterialRoutes(app);
   void registerGenerationTaskRoutes(app);
   void registerCampaignRoutes(app);
+  void registerAdflowIntelligenceRoutes(app);
   void registerAnalyticsRoutes(app);
   void registerAnalyticsViewRoutes(app);
   void registerPromptRoutes(app);
   void registerAiCostRoutes(app);
+  void registerAiModelRoutes(app);
   void registerRbacRoutes(app);
   void registerReviewRoutes(app);
   void registerWorkflowRoutes(app);
@@ -113,3 +139,6 @@ export function buildApp(): FastifyInstance {
 
   return app;
 }
+
+
+

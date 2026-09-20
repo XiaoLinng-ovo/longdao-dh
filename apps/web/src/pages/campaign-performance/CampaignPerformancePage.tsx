@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   useCampaignAttributionsQuery,
+  useCampaignMetricsQuery,
   useCampaignOrdersQuery,
   useCampaignPerformanceQuery,
 } from '../../services/data/query-hooks';
@@ -12,7 +13,7 @@ const money = (value: number) => `¥${value.toLocaleString('zh-CN', { minimumFra
 const percent = (value: number) => `${(value * 100).toFixed(1)}%`;
 const roi = (value: number) => value.toFixed(2);
 
-type DetailMode = 'orders' | 'attributions';
+type DetailMode = 'orders' | 'attributions' | 'metrics';
 
 export function CampaignPerformancePage() {
   const [campaignId, setCampaignId] = useState('');
@@ -24,6 +25,7 @@ export function CampaignPerformancePage() {
   const selectedId = campaignId || performanceQuery.data?.items[0]?.id || '';
   const ordersQuery = useCampaignOrdersQuery(selectedId, { enabled: detailMode === 'orders' && Boolean(selectedId) });
   const attributionsQuery = useCampaignAttributionsQuery(selectedId, { enabled: detailMode === 'attributions' && Boolean(selectedId) });
+  const metricsQuery = useCampaignMetricsQuery(selectedId, { enabled: detailMode === 'metrics' && Boolean(selectedId) });
 
   const refundMutation = useMutation({
     mutationFn: ({ id, amount }: { id: string; amount: number }) => client.orders.refund(id, { status: 'refunded', refundAmount: amount }),
@@ -106,6 +108,7 @@ export function CampaignPerformancePage() {
         </select></label>
         <button type="button" onClick={() => setDetailMode('orders')} disabled={detailMode === 'orders'}>订单明细</button>
         <button type="button" onClick={() => setDetailMode('attributions')} disabled={detailMode === 'attributions'}>归因明细</button>
+        <button type="button" onClick={() => setDetailMode('metrics')} disabled={detailMode === 'metrics'}>同步指标</button>
       </div>
 
       {!selectedId && <div className="empty" role="status">请选择计划查看订单或归因明细。</div>}
@@ -152,6 +155,21 @@ export function CampaignPerformancePage() {
             <table>
               <thead><tr><th>归因 ID</th><th>订单 ID</th><th>类型</th><th>视频素材</th><th>归因时间</th></tr></thead>
               <tbody>{attributionsQuery.data.map((record) => <tr key={record.id}><td>{record.id}</td><td>{record.orderId}</td><td>{record.attributionType}</td><td>{record.videoMaterialId ?? '—'}</td><td>{new Date(record.attributedAt).toLocaleString('zh-CN')}</td></tr>)}</tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {selectedId && detailMode === 'metrics' && (
+        <div className="table-panel">
+          <h3>平台同步指标</h3>
+          {metricsQuery.isLoading && <div className="state-page" role="status">正在加载同步指标...</div>}
+          {metricsQuery.isError && <div className="state-page error" role="alert">同步指标暂时无法加载。</div>}
+          {!metricsQuery.isLoading && !metricsQuery.isError && !metricsQuery.data?.items.length && <div className="empty" role="status">暂无同步指标。</div>}
+          {!!metricsQuery.data?.items.length && (
+            <table>
+              <thead><tr><th>周期开始</th><th>周期结束</th><th>曝光</th><th>点击</th><th>订单</th><th>GMV</th><th>消耗</th><th>状态</th><th>同步时间</th></tr></thead>
+              <tbody>{metricsQuery.data.items.map((item) => <tr key={item.id}><td>{item.periodStart}</td><td>{item.periodEnd}</td><td>{item.metrics.impressions?.toLocaleString('zh-CN') ?? '—'}</td><td>{item.metrics.clicks?.toLocaleString('zh-CN') ?? '—'}</td><td>{item.metrics.orders?.toLocaleString('zh-CN') ?? '—'}</td><td>{item.metrics.gmv ? money(item.metrics.gmv) : '—'}</td><td>{item.metrics.spend ? money(item.metrics.spend) : '—'}</td><td>{item.status}</td><td>{item.capturedAt ? new Date(item.capturedAt).toLocaleString('zh-CN') : '—'}</td></tr>)}</tbody>
             </table>
           )}
         </div>

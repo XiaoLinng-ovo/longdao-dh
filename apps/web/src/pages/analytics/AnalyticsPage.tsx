@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { logOperation } from '../../services/operation-log';
 import { PageHeader } from '../../components/PageHeader';
 import { apiClient, apiMode } from '../../services/api-client';
-import type { AiCostReport, AnalyticsReport, AnalyticsQuery, AnalyticsView, AnalyticsViewCreateInput } from '../../features/workspace/types';
+import type { AiCostReport, AnalyticsReport, AnalyticsQuery, AnalyticsView, AnalyticsViewCreateInput, MetricMeta, MetricAggregationResult } from '../../features/workspace/types';
 
 type AnalyticsGetter = (query: AnalyticsQuery) => Promise<AnalyticsReport>;
 
@@ -19,6 +19,7 @@ type AnalyticsPageProps = {
   saveView?: (input: AnalyticsViewCreateInput) => Promise<AnalyticsView>;
   deleteView?: (id: string) => Promise<{ deleted: boolean; id: string }>;
   exportAnalytics?: (period: string) => Promise<string>;
+  getViewResult?: (id: string) => Promise<MetricAggregationResult>;
 };
 
 function formatMoney(value: number): string {
@@ -35,7 +36,64 @@ function formatRoi(value: number): string {
   return value === 0 ? '0' : value.toFixed(2);
 }
 
-export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel, getAnalytics = apiClient.analytics.get, getAiCost = apiClient.analytics.aiCost, getViews = apiClient.analytics.views.list, saveView = apiClient.analytics.views.save, deleteView = apiClient.analytics.views.remove, exportAnalytics = apiClient.analytics.export }: AnalyticsPageProps) {
+function formatMetricValue(value: number, unit: string): string {
+  if (unit === 'percent') return `${value.toFixed(2)}%`;
+  if (unit === 'ratio') return Number(value.toFixed(4)).toString();
+  if (unit === 'CNY') return `¥${value.toFixed(2)}`;
+  return value.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+}
+
+function dimensionLabel(dimension: string): string {
+  const labels: Record<string, string> = {
+    campaign_id: '投流计划',
+    product_id: '商品',
+    platform: '平台',
+    source_platform: '来源平台',
+    status: '状态',
+    task_type: '任务类型',
+  };
+  return labels[dimension] ?? dimension;
+}
+
+const FRESHNESS_LABEL: Record<MetricMeta['freshness'], { text: string; tone: string }> = {
+  realtime: { text: '实时', tone: 'green' },
+  delayed: { text: '延迟', tone: 'orange' },
+  estimated: { text: '预估', tone: 'blue' },
+};
+
+function formatMetaTime(value: string | null): string {
+  if (!value) return '暂无更新记录';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString('zh-CN', { hour12: false });
+}
+
+function MetricMetaPanel({ metrics, period, generatedAt, Status }: { metrics: MetricMeta[]; period: string; generatedAt?: string; Status: React.ComponentType<any> }) {
+  if (!metrics.length) return null;
+  return (
+    <div className="metric-meta-panel" data-testid="analytics.metric-meta">
+      <div className="metric-meta-head">
+        <strong>指标口径与数据新鲜度</strong>
+        <span>周期 {period} · 生成于 {generatedAt ? formatMetaTime(generatedAt) : '—'}</span>
+      </div>
+      <div className="metric-meta-grid">
+        {metrics.map((metric) => {
+          const freshness = FRESHNESS_LABEL[metric.freshness];
+          return (
+            <div className="metric-meta-item" key={metric.key}>
+              <div className="metric-meta-title"><span>{metric.name}</span><Status tone={freshness.tone}>{freshness.text}</Status></div>
+              <small>{metric.formula}</small>
+              <small>来源：{metric.source}</small>
+              <small>更新时间：{formatMetaTime(metric.updatedAt)}</small>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel, getAnalytics = apiClient.analytics.get, getAiCost = apiClient.analytics.aiCost, getViews = apiClient.analytics.views.list, saveView = apiClient.analytics.views.save, deleteView = apiClient.analytics.views.remove, exportAnalytics = apiClient.analytics.export, getViewResult = apiClient.analytics.views.result }: AnalyticsPageProps) {
   const [period, setPeriod] = useState('近7天');
   const [product, setProduct] = useState('全部已选商品');
   const [applied, setApplied] = useState<string[]>([]);
@@ -45,6 +103,9 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
   const [viewName, setViewName] = useState('');
   const [savingView, setSavingView] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [viewResult, setViewResult] = useState<MetricAggregationResult | null>(null);
+  const [viewResultId, setViewResultId] = useState('');
+  const [loadingViewResult, setLoadingViewResult] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -87,7 +148,12 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
     ['整体 ROI', summary ? formatRoi(summary.roi) : '--', 'GMV ÷ 消耗'],
     ['投放消耗', summary ? formatMoney(summary.spend) : '--', '实时累计'],
     ['退款率', summary ? `${summary.refundRate.toFixed(1)}%` : '--', '周期退款 ÷ 成交'],
+    ['内容转化率', summary?.contentConversionRate != null ? `${summary.contentConversionRate.toFixed(1)}%` : '--', '成交订单 ÷ 视频点击'],
+    ['预算使用率', summary?.budgetUsageRate != null ? `${summary.budgetUsageRate.toFixed(1)}%` : '--', '已消耗 ÷ 总预算'],
+    ['素材产出效率', summary?.materialOutputEfficiency != null ? summary.materialOutputEfficiency.toFixed(2) : '--', '有效素材 ÷ 生成任务'],
   ] as const;
+
+  const metaMetrics: MetricMeta[] = report?.meta ? [report.meta.metrics.overallRoi, report.meta.metrics.contentConversionRate, report.meta.metrics.budgetUsageRate, report.meta.metrics.materialOutputEfficiency].filter(Boolean) : [];
 
   const trendSeries = report?.roiTrend?.find((series) => series.points.length > 1);
   const funnelStages = (report?.contentFunnel?.length ? report.contentFunnel : report?.trafficFunnel) ?? [];
@@ -117,6 +183,22 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
       notify('分析视图已删除');
     } catch {
       notify('分析视图删除失败');
+    }
+  };
+
+  const handleViewResult = async (id: string) => {
+    if (loadingViewResult) return;
+    setLoadingViewResult(true);
+    setViewResultId(id);
+    try {
+      const next = await getViewResult(id);
+      setViewResult(next);
+      notify('已加载保存视图结果');
+    } catch {
+      setViewResult(null);
+      notify('保存视图结果加载失败');
+    } finally {
+      setLoadingViewResult(false);
     }
   };
 
@@ -176,6 +258,8 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
       <div className="stat-card" key={label}><span className="stat-label">{label}</span><strong>{value}</strong><small>{trend}</small></div>
     ))}</div>
 
+    <MetricMetaPanel metrics={metaMetrics} period={report?.meta?.period ?? period} generatedAt={report?.meta?.generatedAt} Status={Status} />
+
     <div className="dashboard-grid">
       <Card title="内容链路漏斗" subtitle="选品池 → 视频匹配 → 裂变生成 → 曝光 → 成交">
         {funnelStages.length ? <Funnel stages={funnelStages} /> : <div className="empty" role="status">暂无漏斗数据</div>}
@@ -215,13 +299,62 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
                 <tr key={view.id}>
                   <td>{view.name}</td>
                   <td>{view.viewType}</td>
-                  <td><button className="btn outline" onClick={() => void handleDeleteView(view.id)}>删除</button></td>
+                  <td>
+                    <button className="btn outline" onClick={() => void handleViewResult(view.id)} disabled={loadingViewResult && viewResultId === view.id} data-testid={`analytics.views.result.${view.id}`}>{loadingViewResult && viewResultId === view.id ? '加载中...' : '查看结果'}</button>
+                    <button className="btn outline" onClick={() => void handleDeleteView(view.id)}>删除</button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       ) : <div className="empty" role="status">暂无保存的分析视图</div>}
+      {viewResult && (
+        <div className="view-result-panel" data-testid="analytics.view-result">
+          <div className="view-result-head">
+            <div>
+              <strong>{viewResult.metric.name}</strong>
+              <small>{viewResult.metric.formula}</small>
+            </div>
+            <span>生成于 {formatMetaTime(viewResult.generatedAt)}</span>
+          </div>
+          <div className="view-result-meta">
+            <span>单位：{viewResult.metric.unit}</span>
+            <span>来源：{viewResult.metric.source}</span>
+            <span>口径：{viewResult.metric.attributionWindow}</span>
+            <span>去重：{viewResult.metric.dedupRule}</span>
+          </div>
+          {viewResult.rows.length ? (
+            <div className="table-panel">
+              <table>
+                <thead>
+                  <tr>
+                    {viewResult.dimensions.map((dimension) => <th key={dimension}>{dimensionLabel(dimension)}</th>)}
+                    <th>指标值</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {viewResult.rows.map((row, index) => (
+                    <tr key={index}>
+                      {viewResult.dimensions.map((dimension) => <td key={dimension}>{row.dimensions[dimension] ?? '—'}</td>)}
+                      <td>{formatMetricValue(row.value, viewResult.metric.unit)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <div className="empty" role="status">当前视图暂无聚合数据</div>}
+          <div className="view-result-total">
+            <span>合计（{viewResult.metric.aggregation}）</span>
+            <strong>{formatMetricValue(viewResult.totalRow.value, viewResult.metric.unit)}</strong>
+          </div>
+          {viewResult.warnings.length > 0 && (
+            <div className="view-result-warnings" role="status">
+              {viewResult.warnings.map((warning) => <span key={warning}>{warning}</span>)}
+            </div>
+          )}
+        </div>
+      )}
     </Card>
 
     <Card title="AI 成本分析" subtitle="按供应商、模型与 Prompt 版本聚合生成任务的成本与成功率">

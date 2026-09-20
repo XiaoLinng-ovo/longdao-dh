@@ -1,4 +1,7 @@
+import { loadRootEnv } from './infrastructure/load-env.js';
 import { buildApp } from './app.js';
+
+loadRootEnv();
 
 const app = buildApp();
 const port = Number(process.env.PORT ?? 4000);

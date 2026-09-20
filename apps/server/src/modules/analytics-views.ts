@@ -2,7 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError, workspaceUser, writerRoles, uuidSchema, idParams, pageProperties, pageResult, audit } from '../infrastructure/http.js';
 import { ok } from '../types.js';
-import { buildAnalyticsCsv } from './analytics-export.js';
+import { buildAnalyticsCsv, type AnalyticsExportMeta } from './analytics-export.js';
+import { executeSavedMetricView, validateSavedMetricViewConfig } from './metric-query.js';
 
 const fields = `id, workspace_id AS "workspaceId", name, view_type AS "viewType", config,
   created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`;
@@ -18,6 +19,13 @@ const createSchema = {
     viewType: { type: 'string', enum: [...viewTypes] },
     config: { type: 'object' },
   },
+};
+
+const metricResultParams = {
+  type: 'object',
+  required: ['id'],
+  properties: { id: uuidSchema },
+  additionalProperties: false,
 };
 
 const updateSchema = {
@@ -54,9 +62,21 @@ export async function registerAnalyticsViewRoutes(app: FastifyInstance) {
     return ok(request, result.rows[0]);
   });
 
+  app.get<{ Params: { id: string } }>('/api/v1/analytics/views/:id/result', { schema: { params: metricResultParams } }, async (request) => {
+    const user = await workspaceUser(request);
+    const result = await query<{ id: string; viewType: string; config: Record<string, unknown> }>(
+      `SELECT id, view_type AS "viewType", config FROM chart_views WHERE id=$1 AND workspace_id=$2`,
+      [request.params.id, user.workspaceId],
+    );
+    const view = result?.rows[0];
+    if (!view) throw new HttpError(404, 'CHART_VIEW_NOT_FOUND');
+    return ok(request, await executeSavedMetricView({ workspaceId: user.workspaceId, config: view.config, chartViewType: view.viewType }));
+  });
+
   app.put<{ Params: { id: string }; Body: UpdateBody }>('/api/v1/analytics/views/:id', { schema: { params: idParams, body: updateSchema } }, async (request) => {
     const user = await workspaceUser(request, writerRoles);
     const body = request.body;
+    if (body.config) validateSavedMetricViewConfig(body.config, body.viewType);
     const outcome = await withTransaction(async (client) => {
       const updated = await client.query(
         `UPDATE chart_views
@@ -100,6 +120,7 @@ export async function registerAnalyticsViewRoutes(app: FastifyInstance) {
   app.post<{ Body: CreateBody }>('/api/v1/analytics/views', { schema: { body: createSchema } }, async (request, reply) => {
     const user = await workspaceUser(request, writerRoles);
     const body = request.body;
+    validateSavedMetricViewConfig(body.config, body.viewType);
     const outcome = await withTransaction(async (client) => {
       const result = await client.query(
         `INSERT INTO chart_views(workspace_id,name,view_type,config,created_by)
@@ -149,6 +170,41 @@ export async function registerAnalyticsViewRoutes(app: FastifyInstance) {
     );
 
     const rows = result?.rows ?? [];
+    const metaRow = await query<{ orders: string; clicks: string; budget: string; spend: string; approved: string; tasks: string }>(
+      `SELECT
+         (SELECT count(*) FROM orders o WHERE o.workspace_id=$1 AND coalesce(o.ordered_at,o.created_at) >= now() - ($2::int || ' days')::interval)::text AS orders,
+         (SELECT coalesce(sum(coalesce((cm.metrics->>'clicks')::numeric,0)),0) FROM campaign_metrics cm JOIN campaigns c ON c.id=cm.campaign_id AND c.workspace_id=cm.workspace_id WHERE cm.workspace_id=$1 AND cm.created_at >= now() - ($2::int || ' days')::interval)::text AS clicks,
+         (SELECT coalesce(sum(coalesce(nullif(c.total_budget,0),c.budget)),0) FROM campaigns c WHERE c.workspace_id=$1 AND c.created_at >= now() - ($2::int || ' days')::interval)::text AS budget,
+         (SELECT coalesce(sum(c.spend),0) FROM campaigns c WHERE c.workspace_id=$1 AND c.created_at >= now() - ($2::int || ' days')::interval)::text AS spend,
+         (SELECT count(*) FROM video_materials vm WHERE vm.workspace_id=$1 AND vm.review_status='approved' AND vm.created_at >= now() - ($2::int || ' days')::interval)::text AS approved,
+         (SELECT count(*) FROM generation_tasks gt WHERE gt.workspace_id=$1 AND gt.status='succeeded' AND gt.created_at >= now() - ($2::int || ' days')::interval)::text AS tasks`,
+      [user.workspaceId, days],
+    );
+    const metrics = metaRow?.rows[0];
+    const toNumber = (value: string | undefined) => Number(value ?? 0) || 0;
+    const ordersCount = toNumber(metrics?.orders);
+    const clicks = toNumber(metrics?.clicks);
+    const budgetTotal = toNumber(metrics?.budget);
+    const spendTotal = toNumber(metrics?.spend);
+    const approvedCount = toNumber(metrics?.approved);
+    const taskCount = toNumber(metrics?.tasks);
+    const viewsFallback = await query<{ views: string }>(
+      `SELECT coalesce(sum(vm.views),0)::text AS views FROM video_materials vm WHERE vm.workspace_id=$1 AND vm.review_status='approved' AND vm.created_at >= now() - ($2::int || ' days')::interval`,
+      [user.workspaceId, days],
+    );
+    const views = toNumber(viewsFallback?.rows[0]?.views);
+    const conversionBase = clicks > 0 ? clicks : views;
+    const exportMeta: AnalyticsExportMeta = {
+      period: days === 30 ? '近30天' : '近7天',
+      periodStart: `now() - ${days} days`,
+      periodEnd: 'now()',
+      timezone: 'Asia/Shanghai',
+      currency: 'CNY',
+      generatedAt: new Date().toISOString(),
+      contentConversionRate: conversionBase > 0 ? Number(((ordersCount / conversionBase) * 100).toFixed(2)) : 0,
+      budgetUsageRate: budgetTotal > 0 ? Number(((spendTotal / budgetTotal) * 100).toFixed(2)) : 0,
+      materialOutputEfficiency: taskCount > 0 ? Number((approvedCount / taskCount).toFixed(3)) : 0,
+    };
     const items = rows.map((row) => ({
       name: row.name,
       status: row.status,
@@ -169,7 +225,7 @@ export async function registerAnalyticsViewRoutes(app: FastifyInstance) {
       })(),
     };
 
-        const csv = buildAnalyticsCsv(items, summary);
+        const csv = buildAnalyticsCsv(items, summary, exportMeta);
     reply
       .header('Content-Type', 'text/csv; charset=utf-8')
       .header('Content-Disposition', `attachment; filename="analytics-${days}d.csv"`)
