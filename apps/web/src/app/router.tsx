@@ -18,14 +18,13 @@ import { PromptManagementPage } from '../pages/prompts/PromptManagementPage';
 import { GenerationTasksPage } from '../pages/generation-tasks/GenerationTasksPage';
 import { CampaignPerformancePage } from '../pages/campaign-performance/CampaignPerformancePage';
 import { WorkflowCenterPage } from '../pages/workflow-center/WorkflowCenterPage';
-import { WorkspaceSwitcherPage } from '../pages/workspace-switcher/WorkspaceSwitcherPage';
 import { ReviewCenterPage } from '../pages/review-center/ReviewCenterPage';
 import { ResourceCenterPage } from '../pages/resource-center/ResourceCenterPage';
 import { SettingsPage } from '../pages/settings/SettingsPage';
 import { SchemaFormTableDemo } from '../pages/settings/SchemaFormTableDemo';
 import { BrandAccessGrantsPage } from '../pages/brand-access/BrandAccessGrantsPage';
 import { BrandsPage } from '../pages/brands/BrandsPage';
-import { WorkspaceMembersPage } from '../pages/workspace-members/WorkspaceMembersPage';
+import { ModelConfigPage } from '../pages/model-config/ModelConfigPage';
 import { AdflowPage } from '../pages/adflow/AdflowPage';
 import { AnalyticsPage } from '../pages/analytics/AnalyticsPage';
 import { usePlatformState } from './usePlatformState';
@@ -71,13 +70,15 @@ export function PlatformRouter() {
       <Route path="/campaign-performance" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><CampaignPerformancePage /></PermissionGate>} />
       <Route path="/generation-tasks" element={<PermissionGate role={role} permission={PERMISSIONS.contentRead}><GenerationTasksPage /></PermissionGate>} />
       <Route path="/workflow-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><WorkflowCenterPage /></PermissionGate>} />
-      <Route path="/workspaces" element={<WorkspaceSwitcherPage />} />
       <Route path="/review-center" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><ReviewCenterPage /></PermissionGate>} />
       <Route path="/resource-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><ResourceCenterPage /></PermissionGate>} />
       <Route path="/settings" element={<SettingsPage role={role} notify={notify} Card={Card} Status={Status} />} />
+      <Route path="/model-config" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><ModelConfigPage /></PermissionGate>} />
       <Route path="/brand-access" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><BrandAccessGrantsPage /></PermissionGate>} />
       <Route path="/brands" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><BrandsPage /></PermissionGate>} />
-      <Route path="/workspace-members" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><WorkspaceMembersPage /></PermissionGate>} />
+      {/* 兼容旧链接，但不再展示成员管理或工作空间切换页面。 */}
+      <Route path="/workspace-members" element={<Navigate to="/model-config" replace />} />
+      <Route path="/workspaces" element={<Navigate to="/dashboard" replace />} />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
   </AppShell>;

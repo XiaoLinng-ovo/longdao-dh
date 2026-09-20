@@ -44,7 +44,6 @@ describe('platform workflow', () => {
       ['/workflow-center', '工作流中心'],
       ['/review-center', '审核与成本'],
       ['/resource-center', '资源中心'],
-      ['/workspaces', '工作空间'],
       ['/dashboard', '总览首页'],
       ['/settings', '设置'],
     ] as const;
@@ -52,6 +51,9 @@ describe('platform workflow', () => {
     for (const [href, label] of links) {
       expect(screen.getByRole('link', { name: new RegExp(label) })).toHaveAttribute('href', href);
     }
+    expect(screen.queryByRole('link', { name: /工作空间/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /成员/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /模型配置/ })).not.toBeInTheDocument();
   });
 
   it('cleans malformed persisted state', async () => {
@@ -81,3 +83,4 @@ describe('platform workflow', () => {
   });
 
 });
+

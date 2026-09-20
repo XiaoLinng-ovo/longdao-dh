@@ -26,4 +26,10 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '管理' }));
     expect(notify).toHaveBeenCalledWith('账户设置已打开');
   });
+  it('exposes model configuration only for the platform administrator', () => {
+    render(<MemoryRouter><AuthSessionProvider><SettingsPage role="platform_admin" notify={vi.fn()} Card={Card} Status={Status} /></AuthSessionProvider></MemoryRouter>);
+    expect(screen.getByRole('link', { name: '进入配置' })).toHaveAttribute('href', '/model-config');
+    expect(screen.getByText('AI 大模型配置')).toBeInTheDocument();
+  });
 });
+
