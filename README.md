@@ -1,122 +1,189 @@
-# 智能带货平台 Demo
+# AI_DH · 智能带货平台
 
-## 项目说明
+面向品牌、电商运营和内容团队的智能带货协作平台，覆盖商品选品、内容裂变、视频素材、投流管理、数据分析、工作流审核和 AI 生成任务等核心场景。
 
-本仓库包含智能带货平台的产品原型 Demo 和逐步建设中的正式工程。当前正式工程处于 Phase 1，优先建立可维护的基础架构，再逐步迁移业务能力。
+本仓库同时保留产品原型和正式工程：`demo/` 用于快速体验与视觉回归，`apps/web/`、`apps/server/` 和共享包用于持续建设可维护的正式系统。
 
-## 当前 Demo 说明
+> 当前项目处于持续开发阶段。部分平台连接、AI 模型和对象存储能力需要配置真实服务后才能使用；未配置凭据时，开发环境会优先使用明确标记的 Mock 数据，不会伪造真实平台结果。
 
-- `D:\work\智能带货平台\demo\index.html`：现有纯前端单页 Demo，无需安装依赖。
-- `D:\work\智能带货平台\docs\智能带货平台开发需求文档.docx`：正式开发需求文档。
-- `D:\work\智能带货平台\docs\智能带货平台开发需求文档.pdf`：便于预览和评审的 PDF 版。
+## 主要能力
 
-启动 Demo：
+- **工作区与权限**：组织、工作区、成员、角色、品牌授权和审计日志。
+- **商品与选品**：商品目录、分类、渠道、达人、选品快照及可扩展的数据源适配器。
+- **内容与素材**：视频素材、素材处理、内容裂变、AI 生成任务和生成版本管理。
+- **投流与营销**：广告账户、投流计划、预算、规则和平台指标同步。
+- **工作流与审核**：工作流编排、步骤执行、审核中心和任务状态跟踪。
+- **经营分析**：经营概览、财务、活动表现、平台指标、导出和 AI 成本分析。
+- **基础设施**：PostgreSQL、Redis/BullMQ、Outbox 事件、S3 兼容对象存储和平台适配器。
 
-```powershell
-python -m http.server 4173 --directory "D:\work\智能带货平台\demo"
+## 技术栈
+
+- **前端**：React 19、TypeScript、Vite、React Router、TanStack Query/Table、Zustand、React Hook Form、Zod、ECharts。
+- **正式后端**：Node.js 22.12+、TypeScript、Fastify、PostgreSQL、Redis、BullMQ、AWS SDK S3。
+- **兼容 API 层**：Cloudflare Workers、Hono、D1、Wrangler。
+- **测试**：Vitest、Testing Library、Playwright、Node.js Test Runner。
+- **工程管理**：npm workspaces、共享 TypeScript contracts/domain 包。
+
+## 项目结构
+
+```text
+.
+├─ apps/
+│  ├─ web/                 # React + Vite 正式前端
+│  ├─ server/              # Fastify 正式业务后端
+│  └─ api/                 # Cloudflare Workers/Hono 兼容 API 层
+├─ packages/
+│  ├─ contracts/           # 前后端共享 API 契约和类型
+│  └─ domain/              # 领域模型与业务规则
+├─ demo/                   # 纯前端产品原型和交互参考
+├─ tests/                  # 后端、领域和跨模块测试
+├─ scripts/                # 数据库、认证和本地开发辅助脚本
+├─ docs/                   # 需求、架构、开发、部署和维护文档
+├─ .env.example            # 环境变量模板，不包含真实凭据
+└─ package.json            # Workspace 根配置和常用命令
 ```
 
-然后打开 `http://127.0.0.1:4173`。Demo 使用模拟数据，不调用真实平台 API；它是产品原型和视觉/交互回归参考，不能替代正式系统。
-Demo 交互包括：
+## 环境要求
 
-- 左侧导航切换工作台、自动选品、爆款视频、AI 创作台、智能投流和营销分析。
-- 自动选品支持商品搜索与加入项目反馈。
-- 爆款视频支持收藏反馈。
-- AI 创作台支持脚本编辑、模拟上传和生成任务反馈。
-- 智能投流支持规则开关、创建计划和止损反馈。
-- 营销分析支持采纳放量建议反馈。
+- Node.js `>= 22.12.0`
+- npm `11.x`（项目使用 npm workspaces）
+- 正式后端本地开发：PostgreSQL
+- 异步任务：Redis
+- 图片/视频资产：MinIO 或其他 S3 兼容对象存储（可选）
+- Cloudflare API 层开发：Wrangler 及对应 Cloudflare 资源（可选）
 
-## 正式工程目录
+## 快速开始
 
-- `apps/web/`：未来正式前端，React + TypeScript + Vite。
-- `apps/api/`：未来正式后端，Cloudflare Workers + Hono + TypeScript。
-- `apps/api/migrations/`：Cloudflare D1 migration。
-- `packages/contracts/`：前后端共享 API 契约和类型。
-- `packages/domain/`：稳定的领域模型和业务规则。
-- `scripts/`：本地开发与工程脚本。
-- `tests/`：自动化测试。
-- `demo/`：产品原型和回归参考，保持与正式系统隔离。
+### 1. 安装依赖
 
-## 本地开发方式
-
-安装依赖：
-
-```powershell
+```bash
 npm install
 ```
 
-启动正式前端：
+### 2. 创建本地环境文件
+
+```bash
+cp .env.example .env
+```
+
+Windows PowerShell 可以使用：
 
 ```powershell
+Copy-Item .env.example .env
+```
+
+根据本地环境修改 `.env`。真实数据库密码、访问令牌、云平台密钥和对象存储密钥只能保存在本地或密钥管理系统中，不能提交到 Git。
+
+### 3. 启动前端
+
+```bash
 npm run dev:web
 ```
 
-启动正式 API（另一个终端）：
+### 4. 启动正式后端
 
-```powershell
+先准备 PostgreSQL，然后执行迁移和本地种子：
+
+```bash
+npm run db:ensure-local
+npm run db:migrate:server
+npm run db:seed:server
+npm run dev:server
+```
+
+### 5. 启动兼容 API 层（可选）
+
+```bash
 npm run dev:api
 ```
 
-API 健康检查地址：`http://127.0.0.1:8787/api/health`。
+### 6. 体验产品原型（可选）
 
-### 本地 D1
+`demo/` 不依赖正式后端，可直接启动静态服务器：
 
-当前只允许使用本地 D1，不连接生产数据库：
-
-```powershell
-npm run db:migrate:local --workspace @longdao/api
-npm run db:seed:local --workspace @longdao/api
+```bash
+python -m http.server 4173 --directory demo
 ```
 
-Wrangler 配置中的全零 UUID 是仅供本地开发使用的占位值，本项目当前未创建或访问远程 D1。
+然后访问 `http://127.0.0.1:4173`。
 
-### 正式 MySQL 数据库（Phase 1-04A）
+## 常用命令
 
-正式业务数据库为 PostgreSQL 数据库 `smart_commerce`，平台业务表位于独立的 `commerce` schema。图片和视频使用 MinIO/S3 对象存储，数据库只保存资产元数据和权限引用。真实 `.env`、密码和完整连接字符串不会提交到 Git；现有 D1/Hono 仅保留认证兼容能力，不新增正式业务数据。
+```bash
+# 构建全部工作区
+npm run build
 
-本地 Node.js 检查和 migration 命令：
-
-```powershell
-npm run db:check:mysql
-npm run db:migrate:mysql
-```
-
-当 `DB_HOST`、`DB_USER`、`DB_PASSWORD` 未配置时，连接检查会安全跳过；配置齐全且本地安装了可选的 `mysql2` 驱动后，才会执行真实 MySQL 查询。上述脚本不会输出密码，也不会默认猜测账号。`apps/api/migrations/mysql/` 与历史 `apps/api/migrations/`（D1）分开维护，使用 `schema_migrations` 按版本记录已应用的 MySQL migration。
-### 本地认证用户
-
-认证集成测试和手工登录验证需要通过环境变量显式提供本地密码。密码不会写入仓库、README 或数据库明文：
-
-```powershell
-$env:LOCAL_AUTH_PASSWORD = '<仅本地临时密码>'
-npm run db:create-local-user
-```
-
-该脚本仅创建或更新本地 `dev_admin` 用户，并将 PBKDF2 密码哈希写入本地 D1。完成验证后可清理本地数据库状态；不要将此密码用于生产。
-
-## Demo 与正式系统的关系
-
-`demo/index.html` 及配套资源是产品原型和视觉/交互回归参照。`apps/web` 和 `apps/api` 是后续逐步建设的正式系统入口。工程化改造不得以重写 Demo 为代价；当前认证 API 也不会修改 Demo 的业务逻辑。
-
-## 验证命令
-
-```powershell
-npm run typecheck
+# 分别构建
 npm run build:web
+npm run build:server
 npm run build:api
-$env:LOCAL_AUTH_PASSWORD = '<仅本地临时密码>'
+
+# 类型检查
+npm run typecheck
+npm run typecheck:web
+npm run typecheck:server
+
+# 前端单元测试和 E2E 测试
+npm run test:web
+npm run test:e2e
+
+# 运行后端与跨模块测试
 npm test
 ```
 
-`build:api` 使用 Wrangler 的 `--dry-run` 进行本地打包检查，不会部署到 Cloudflare。认证集成测试使用 `wrangler dev --local` 和本地 D1，不使用 `--remote`，也不会部署生产环境。
+部分测试会读取 `.env`，并依赖本地 PostgreSQL、Redis 或外部服务。首次运行前请先阅读 `docs/local-postgres-quickstart.md` 和相关测试说明。
 
-## 当前 Phase 1 开发计划
+## 数据库与服务模式
 
-1. **Phase 1-01：工程初始化与版本控制基础**（已完成）
-2. **Phase 1-02：D1 数据库基础设施与认证基础数据模型**（已完成）
-3. **Phase 1-03：认证业务实现（Login / Logout / Me / Session）**（已完成）
-4. **Phase 1-04A：正式 MySQL 数据库接入准备**（当前阶段）
-5. Phase 1-04：用户、角色、权限管理与 RBAC middleware
-6. Phase 1-05：正式前端 App Shell、登录页和 API 接入
-7. Phase 1-06：基础业务实体、业务工作流、异常处理、日志和测试完善
+正式业务数据由 `apps/server/` 管理，PostgreSQL 迁移文件位于：
 
-当前阶段不实现 RAG、MCP、Agent、A2A、BI、复杂 AI 能力、大模型业务能力、商品/视频业务 API 或真实投放接口。
+```text
+apps/server/migrations/postgres/
+```
+
+推荐的本地初始化流程：
+
+```bash
+npm run db:ensure-local
+npm run db:migrate:server
+npm run db:seed:server
+```
+
+开发环境中的选品数据源可以通过以下变量控制：
+
+```dotenv
+PRODUCT_SELECTION_DEFAULT_SOURCE=mock
+JULIANG_BAIYING_ENABLED=false
+```
+
+平台适配器默认使用真实模式；仅在本地演示或自动化测试中，才建议显式设置：
+
+```dotenv
+PLATFORM_ADAPTER_MODE=mock
+```
+
+## 安全说明
+
+- `.env`、`.env.*`、`.local/`、数据库文件、日志、私钥、证书和本地数据文件已加入 `.gitignore`。
+- `.env.example` 只提供变量名和示例值，不应填写真实密钥后提交。
+- 不要将平台 Access Token、AI API Key、数据库密码、S3 密钥或用户数据写入源码、测试快照和文档。
+- 如果凭据曾经被提交到 Git，应立即撤销并重新生成；仅删除工作区文件不能清除 Git 历史中的泄露。
+
+## 文档索引
+
+- [开发任务看板](docs/development-task-board.md)
+- [实现路线图](docs/implementation-roadmap.md)
+- [开发进度与技术栈汇总](docs/项目开发进度与技术栈汇总.md)
+- [Server 模式开发说明](docs/server-mode-development.md)
+- [本地 PostgreSQL 快速启动](docs/local-postgres-quickstart.md)
+- [数据库与存储决策](docs/database-storage-decision.md)
+- [维护记录](docs/maintenance-log.md)
+- [技术参考设计评审](docs/technology-reference-design-review.md)
+
+## 开发状态
+
+项目正在持续迭代中。提交功能代码时，请同步更新必要的数据库迁移、共享契约、测试和开发文档，并确认未将任何本地凭据或业务数据加入提交。
+
+## License
+
+当前仓库尚未声明开源许可证，未经项目维护者授权请勿将其作为开源项目再分发。
