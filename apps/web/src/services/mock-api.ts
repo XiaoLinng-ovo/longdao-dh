@@ -775,15 +775,70 @@ const productSelectionLeaves = [
   '面膜', '精华', '防晒霜', '洁面乳', '乳液面霜', '腮红', '口红', '眼影盘', '洗发水', '护发素',
   '连衣裙', '短袖T恤', '羽绒服', '运动鞋', '坚果炒货', '咖啡', '牛奶', '苹果', '收纳箱', '空气炸锅',
 ];
-function makeSelectionOptions(names: string[], level: ProductSelectionOption['level'], prefix: string, parentId?: string): ProductSelectionOption[] {
-  return names.map((name, index) => ({ id: `${prefix}-${index + 1}`, name, level, ...(parentId ? { parentId } : {}), count: 20 + index }));
+function makeSelectionOptions(
+  names: string[],
+  level: ProductSelectionOption['level'],
+  prefix: string,
+  parentIds?: readonly (string | undefined)[],
+): ProductSelectionOption[] {
+  return names.map((name, index) => ({
+    id: `${prefix}-${index + 1}`,
+    name,
+    level,
+    ...(parentIds?.[index] ? { parentId: parentIds[index] } : {}),
+    count: 20 + index,
+  }));
 }
-function mockProductSelectionCategories(industry?: string): ProductSelectionCategories {
+
+// Keep the mock catalog as a real four-level tree so every branch can be tested locally.
+const productSelectionCategoryParents = [
+  'industry-1', 'industry-1', 'industry-2', 'industry-2', 'industry-3', 'industry-3', 'industry-3', 'industry-12',
+  'industry-4', 'industry-4', 'industry-14', 'industry-19', 'industry-5', 'industry-5', 'industry-5', 'industry-6',
+  'industry-7', 'industry-17', 'industry-9', 'industry-9',
+] as const;
+const productSelectionSubcategoryParents = [
+  'category-1', 'category-1', 'category-1', 'category-1', 'category-2', 'category-2', 'category-3', 'category-3',
+  'category-5', 'category-5', 'category-6', 'category-7', 'category-10', 'category-11', 'category-9', 'category-12',
+  'category-13', 'category-14', 'category-17', 'category-20',
+] as const;
+const productSelectionLeafParents = [
+  'subcategory-1', 'subcategory-2', 'subcategory-3', 'subcategory-4', 'subcategory-5', 'subcategory-6', 'subcategory-7', 'subcategory-8',
+  'subcategory-9', 'subcategory-10', 'subcategory-11', 'subcategory-12', 'subcategory-13', 'subcategory-14', 'subcategory-15', 'subcategory-16',
+  'subcategory-17', 'subcategory-18', 'subcategory-19', 'subcategory-20',
+] as const;
+
+function mockProductSelectionCategories(industry?: string, parentId?: string): ProductSelectionCategories {
   const industries = makeSelectionOptions(productSelectionIndustries, 'industry', 'industry');
-  const categories = makeSelectionOptions(productSelectionCategories, 'category', 'category', industry ? 'industry-1' : undefined);
-  const subcategories = makeSelectionOptions(productSelectionSubcategories, 'subcategory', 'subcategory', categories[0]?.id);
-  const leafCategories = makeSelectionOptions(productSelectionLeaves, 'leaf', 'leaf', subcategories[0]?.id);
-  return { industries, categories, subcategories, leafCategories, source: 'mock', syncedAt: new Date().toISOString() };
+  const categories = makeSelectionOptions(productSelectionCategories, 'category', 'category', productSelectionCategoryParents);
+  const subcategories = makeSelectionOptions(productSelectionSubcategories, 'subcategory', 'subcategory', productSelectionSubcategoryParents);
+  const leafCategories = makeSelectionOptions(productSelectionLeaves, 'leaf', 'leaf', productSelectionLeafParents);
+  const allOptions = [...industries, ...categories, ...subcategories, ...leafCategories];
+  const byId = new Map(allOptions.map((item) => [item.id, item]));
+  const resolveId = (value: string | undefined) => allOptions.find((item) => item.id === value || item.name === value)?.id;
+  const scopeId = resolveId(parentId) ?? resolveId(industry);
+
+  const isDescendantOf = (itemId: string, ancestorId: string) => {
+    let current = byId.get(itemId);
+    while (current?.parentId) {
+      if (current.parentId === ancestorId) return true;
+      current = byId.get(current.parentId);
+    }
+    return false;
+  };
+  const inScope = (item: ProductSelectionOption) => !scopeId
+    || item.id === scopeId
+    || isDescendantOf(item.id, scopeId)
+    || isDescendantOf(scopeId, item.id);
+  const scoped = (items: ProductSelectionOption[]) => items.filter(inScope);
+
+  return {
+    industries: scoped(industries),
+    categories: scoped(categories),
+    subcategories: scoped(subcategories),
+    leafCategories: scoped(leafCategories),
+    source: 'mock',
+    syncedAt: new Date().toISOString(),
+  };
 }
 
 export function createMockApi(): MockApi {
@@ -1000,7 +1055,7 @@ export function createMockApi(): MockApi {
       }),
     },
     productSelection: {
-      categories: (input) => respond(input, () => mockProductSelectionCategories(input?.industry)),
+      categories: (input) => respond(input, () => mockProductSelectionCategories(input?.industry, input?.parentId)),
       list: (input) => respond(input, () => {
         const page = Math.max(1, input.page ?? 1);
         const pageSize = Math.max(1, input.pageSize ?? 20);

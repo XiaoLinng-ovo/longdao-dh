@@ -61,6 +61,21 @@ const defaultProps = {
 };
 
 describe('AnalyticsPage', () => {
+  it('用卡片点击切换分析周期和商品范围', async () => {
+    const getAnalytics = vi.fn().mockResolvedValue(emptyReport);
+    render(<AnalyticsPage {...defaultProps} getAnalytics={getAnalytics} />);
+
+    expect(screen.getByTestId('analytics.switch.card.近7天')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('analytics.product.card.全部已选商品')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByTestId('analytics.switch.card.近30天'));
+    fireEvent.click(screen.getByTestId('analytics.product.card.p1'));
+
+    await waitFor(() => expect(getAnalytics).toHaveBeenLastCalledWith({ period: '30d', productId: 'p1' }));
+    expect(screen.getByTestId('analytics.switch.card.近30天')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('analytics.product.card.p1')).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('renders loading then a populated report with metric, funnel, trend and channel sections', async () => {
     let resolveReport: (report: AnalyticsReport) => void = () => {};
     const getAnalytics = vi.fn().mockReturnValue(new Promise<AnalyticsReport>((resolve) => { resolveReport = resolve; }));

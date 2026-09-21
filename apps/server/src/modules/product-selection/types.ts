@@ -74,6 +74,8 @@ export interface ProductSelectionProductsResponse extends ProductSelectionSearch
 }
 
 export interface ProductSelectionFilterOption {
+  /** 展示值与稳定资源 ID 分离，避免前端按 parentId 过滤时丢失层级关系。 */
+  id?: string;
   value: string;
   label: string;
   count: number;

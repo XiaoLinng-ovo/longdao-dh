@@ -101,14 +101,56 @@ export function CampaignPerformancePage() {
         </div>
       )}
 
-      <div className="toolbar">
-        <label>计划 <select value={campaignId} onChange={(event) => setCampaignId(event.target.value)} aria-label="选择计划">
+      <div className="filter-card campaign-performance-selector">
+        <div className="selection-card-heading">
+          <span>选择计划</span>
+          <small>{report?.items.length ? `共 ${report.items.length} 个投流计划` : '暂无可查看计划'}</small>
+        </div>
+        {report?.items.length ? (
+          <div className="selection-card-grid campaign-performance-plan-grid" role="group" aria-label="选择计划">
+            {report.items.map((item) => {
+              const selected = item.id === selectedId;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`selection-card${selected ? ' selected' : ''}`}
+                  aria-pressed={selected}
+                  data-testid={`campaign.performance.plan.${item.id}`}
+                  onClick={() => setCampaignId(item.id)}
+                >
+                  <span className="selection-card-icon" aria-hidden="true">{selected ? '✓' : '○'}</span>
+                  <span className="selection-card-content">
+                    <strong>{item.name || item.id}</strong>
+                    <small>{item.status} · ROI {roi(item.roi)}</small>
+                    <em>净 GMV {money(item.netGmv)} · {item.orders.toLocaleString('zh-CN')} 单</em>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : <div className="selection-card-empty" role="status">暂无计划</div>}
+        <select className="selection-card-compat" value={campaignId} onChange={(event) => setCampaignId(event.target.value)} aria-label="选择计划兼容选择器">
           <option value="">{report?.items.length ? '选择计划' : '暂无计划'}</option>
           {report?.items.map((item) => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
-        </select></label>
-        <button type="button" onClick={() => setDetailMode('orders')} disabled={detailMode === 'orders'}>订单明细</button>
-        <button type="button" onClick={() => setDetailMode('attributions')} disabled={detailMode === 'attributions'}>归因明细</button>
-        <button type="button" onClick={() => setDetailMode('metrics')} disabled={detailMode === 'metrics'}>同步指标</button>
+        </select>
+      </div>
+
+      <div className="filter-card campaign-detail-mode-selector">
+        <div className="selection-card-heading"><span>查看内容</span><small>点击卡片切换明细</small></div>
+        <div className="selection-card-grid" role="group" aria-label="查看内容">
+          {[
+            { value: 'orders' as const, title: '订单明细', description: '查看订单金额与退款状态' },
+            { value: 'attributions' as const, title: '归因明细', description: '查看视频与订单归因记录' },
+            { value: 'metrics' as const, title: '同步指标', description: '查看平台回传的周期指标' },
+          ].map((item) => {
+            const selected = detailMode === item.value;
+            return <button key={item.value} type="button" className={`selection-card${selected ? ' selected' : ''}`} aria-label={item.title} aria-pressed={selected} data-testid={`campaign.performance.mode.${item.value}`} onClick={() => setDetailMode(item.value)}>
+              <span className="selection-card-icon" aria-hidden="true">{selected ? '✓' : '○'}</span>
+              <span className="selection-card-content"><strong>{item.title}</strong><small>{item.description}</small></span>
+            </button>;
+          })}
+        </div>
       </div>
 
       {!selectedId && <div className="empty" role="status">请选择计划查看订单或归因明细。</div>}

@@ -26,6 +26,14 @@ function formatDate(value: string): string {
 
 const corePipeline = ['product', 'video', 'fission', 'adflow'];
 
+const workflowTypeOptions = [
+  { value: 'core-pipeline', title: '核心链路', description: '选品 → 素材 → 裂变 → 投流' },
+  { value: 'campaign-review', title: '投流审核链路', description: '核心链路 + 数据复盘审核' },
+  { value: 'fission', title: '内容裂变', description: '直接生成多版本内容素材' },
+  { value: 'adflow', title: '智能投流', description: '直接进入投流执行与止损' },
+] as const;
+
+
 function defaultStepsForType(type: string): string[] {
   const known: Record<string, string[]> = {
     'core-pipeline': corePipeline,
@@ -130,15 +138,21 @@ export function WorkflowCenterPage() {
           </div>
           <div className="card-body">
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-                工作流类型
-                <select value={createType} onChange={(event) => setCreateType(event.target.value)} style={{ border: '1px solid var(--gray-2)', borderRadius: 8, padding: '7px 10px', background: '#fff' }}>
-                  <option value="core-pipeline">核心链路（选品→素材→裂变→投流）</option>
-                  <option value="campaign-review">投流审核链路</option>
-                  <option value="fission">内容裂变</option>
-                  <option value="adflow">智能投流</option>
+              <div className="selection-card-field workflow-type-selector" data-testid="workflow.create.type.group">
+                <div className="selection-card-heading"><span>工作流类型</span><small>选择后自动生成步骤</small></div>
+                <div className="selection-card-grid workflow-type-grid" role="group" aria-label="工作流类型">
+                  {workflowTypeOptions.map((option) => {
+                    const selected = createType === option.value;
+                    return <button key={option.value} type="button" className={`selection-card${selected ? ' selected' : ''}`} aria-pressed={selected} data-testid={`workflow.create.type.${option.value}`} onClick={() => setCreateType(option.value)}>
+                      <span className="selection-card-icon" aria-hidden="true">{selected ? '✓' : '○'}</span>
+                      <span className="selection-card-content"><strong>{option.title}</strong><small>{option.description}</small></span>
+                    </button>;
+                  })}
+                </div>
+                <select className="selection-card-compat" aria-label="工作流类型兼容选择器" value={createType} onChange={(event) => setCreateType(event.target.value)}>
+                  {workflowTypeOptions.map((option) => <option key={option.value} value={option.value}>{option.title}</option>)}
                 </select>
-              </label>
+              </div>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
                 商品 ID（可选）
                 <input value={createProductId} onChange={(event) => setCreateProductId(event.target.value)} placeholder="productId" style={{ border: '1px solid var(--gray-2)', borderRadius: 8, padding: '7px 10px', minWidth: 180 }} />

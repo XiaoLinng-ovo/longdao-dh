@@ -11,6 +11,48 @@ const kindLabels: Record<PromptKind, string> = {
   'review': '人工审核',
 };
 
+
+type PromptChoice = { value: string; label: string; description: string };
+
+function PromptChoiceCards({
+  label, value, options, onChange, testIdPrefix, ariaLabel,
+}: {
+  label: string;
+  value: string;
+  options: PromptChoice[];
+  onChange(value: string): void;
+  testIdPrefix: string;
+  ariaLabel: string;
+}) {
+  return (
+    <section className="selection-card-field prompt-choice-field" aria-labelledby={`${testIdPrefix}-heading`}>
+      <div className="selection-card-heading"><span id={`${testIdPrefix}-heading`}>{label}</span><small>点击卡片选择</small></div>
+      <div className="selection-card-grid prompt-choice-grid" role="group" aria-label={ariaLabel}>
+        {options.map((option) => {
+          const selected = option.value === value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className={`selection-card${selected ? ' selected' : ''}`}
+              aria-label={option.label}
+              aria-pressed={selected}
+              data-testid={`${testIdPrefix}.card.${option.value}`}
+              onClick={() => onChange(option.value)}
+            >
+              <span className="selection-card-icon" aria-hidden="true">{selected ? '✓' : '○'}</span>
+              <span className="selection-card-content"><strong>{option.label}</strong><small>{option.description}</small></span>
+            </button>
+          );
+        })}
+      </div>
+      <select className="selection-card-compat" aria-label={`${label}兼容选择器`} data-testid={testIdPrefix} value={value} onChange={(event) => onChange(event.target.value)}>
+        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </section>
+  );
+}
+
 function formatDate(value: string): string {
   return new Date(value).toLocaleString('zh-CN', { hour12: false });
 }
@@ -103,21 +145,31 @@ export function PromptManagementPage() {
       actions={<button className="btn" onClick={create}>＋ 新建模板</button>}
     />
     <div className="filter-card">
-      <div className="filter-row">
-        <label>类型
-          <select value={kind} onChange={(event) => setKind(event.target.value as PromptKind | '')}>
-            <option value="">全部类型</option>
-            {Object.entries(kindLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-        <label>状态
-          <select value={status} onChange={(event) => setStatus(event.target.value as 'active' | 'archived' | '')}>
-            <option value="">全部状态</option>
-            <option value="active">启用</option>
-            <option value="archived">已归档</option>
-          </select>
-        </label>
-        <span className="status cyan">{loading ? '加载中' : '已加载 ' + templates.length + ' 个模板'}</span>
+      <div className="filter-row prompt-filter-row">
+        <PromptChoiceCards
+          label="类型"
+          value={kind}
+          options={[
+            { value: '', label: '全部类型', description: '查看全部提示词模板' },
+            ...Object.entries(kindLabels).map(([value, label]) => ({ value, label, description: '按生成链路筛选' })),
+          ]}
+          onChange={(value) => setKind(value as PromptKind | '')}
+          testIdPrefix="prompt.filter.kind"
+          ariaLabel="提示词类型"
+        />
+        <PromptChoiceCards
+          label="状态"
+          value={status}
+          options={[
+            { value: '', label: '全部状态', description: '显示启用和已归档模板' },
+            { value: 'active', label: '启用', description: '当前可用于生成' },
+            { value: 'archived', label: '已归档', description: '保留历史版本审计' },
+          ]}
+          onChange={(value) => setStatus(value as 'active' | 'archived' | '')}
+          testIdPrefix="prompt.filter.status"
+          ariaLabel="提示词状态"
+        />
+        <span className="status cyan prompt-filter-status">{loading ? '加载中' : '已加载 ' + templates.length + ' 个模板'}</span>
       </div>
     </div>
     {error && <div className="task-error" role="alert">{error}</div>}
@@ -168,11 +220,14 @@ export function PromptManagementPage() {
       <div className="card-header"><div><h3>新建 Prompt 模板</h3><span>创建后自动生成 v1 版本</span></div></div>
       <div className="card-body form-grid">
         <label>模板名称<input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="例如：产品卖点口播" /></label>
-        <label>模板类型
-          <select value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value as PromptKind })}>
-            {Object.entries(kindLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
+        <PromptChoiceCards
+          label="模板类型"
+          value={draft.kind}
+          options={Object.entries(kindLabels).map(([value, label]) => ({ value, label, description: '选择该模板服务的生成环节' }))}
+          onChange={(value) => setDraft({ ...draft, kind: value as PromptKind })}
+          testIdPrefix="prompt.draft.kind"
+          ariaLabel="新建模板类型"
+        />
         <label className="span-2">系统提示词<textarea value={draft.systemPrompt} onChange={(event) => setDraft({ ...draft, systemPrompt: event.target.value })} rows={3} /></label>
         <label className="span-2">用户提示词<textarea value={draft.userPrompt} onChange={(event) => setDraft({ ...draft, userPrompt: event.target.value })} rows={3} placeholder="可用 {{ productName }} 等变量" /></label>
         <label>变量（逗号分隔）<input value={draft.variables?.join(', ') ?? ''} onChange={(event) => setDraft({ ...draft, variables: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} /></label>

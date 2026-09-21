@@ -160,6 +160,67 @@ test('选品 Provider 契约：类目接口和筛选项接口均非空', async (
   assert.ok(options.gmvRanges.filter((option) => option.value !== '全部GMV').every((option) => option.count >= 20));
 });
 
+test('选品 Provider 类目链路：初始和逐级筛选都保留完整的四级类目选项', async () => {
+  const allCategories = await provider.getCategories({ workspaceId });
+  const flatten = (nodes: typeof allCategories): typeof allCategories => nodes.flatMap((node) => [node, ...flatten(node.children ?? [])]);
+  const levels = new Set(flatten(allCategories).map((node) => node.level));
+  assert.deepEqual([...levels].sort(), ['category', 'industry', 'leaf', 'subcategory']);
+
+  const initial = await provider.getFilterOptions({ workspaceId });
+  assert.ok(initial.industries.length > 0);
+  assert.ok(initial.categories.length > 0);
+  assert.ok(initial.subcategories.length > 0);
+  assert.ok(initial.leafCategories.length > 0);
+
+  const byCategory = await provider.getFilterOptions({
+    workspaceId,
+    industry: '办公',
+    categoryPath: ['办公', '办公设备'],
+  });
+  assert.ok(byCategory.industries.some((option) => option.value === '办公'));
+  assert.ok(byCategory.categories.some((option) => option.value === '办公设备'));
+  assert.ok(byCategory.subcategories.length > 0);
+  assert.ok(byCategory.leafCategories.length > 0);
+  assert.ok(byCategory.leafCategories.every((option) => ['投影机', '打印机', '收银机', '安防监控'].includes(option.value)));
+
+  const bySubcategory = await provider.getFilterOptions({
+    workspaceId,
+    categoryPath: ['办公', '办公设备', '投影机类'],
+  });
+  assert.ok(bySubcategory.categories.length > 0);
+  assert.ok(bySubcategory.subcategories.some((option) => option.value === '投影机类'));
+  assert.ok(bySubcategory.leafCategories.some((option) => option.value === '投影机'));
+
+  // 兼容历史三段路径：传入叶子名称时也不能把父级或叶子选项清空。
+  const byLegacyLeaf = await provider.getFilterOptions({
+    workspaceId,
+    categoryPath: ['办公', '办公设备', '投影机'],
+  });
+  assert.ok(byLegacyLeaf.industries.length > 0);
+  assert.ok(byLegacyLeaf.categories.length > 0);
+  assert.ok(byLegacyLeaf.subcategories.some((option) => option.value === '投影机类'));
+  assert.ok(byLegacyLeaf.leafCategories.some((option) => option.value === '投影机'));
+});
+
+test('选品 Provider 类目链路：按父级读取子树时每一级数量与层级正确', async () => {
+  const industries = await provider.getCategories({ workspaceId });
+  const office = industries.find((category) => category.name === '办公');
+  assert.ok(office);
+  const categories = await provider.getCategories({ workspaceId, parentId: office.id });
+  assert.ok(categories.length > 0);
+  assert.ok(categories.every((category) => category.level === 'category'));
+  const devices = categories.find((category) => category.name === '办公设备');
+  assert.ok(devices);
+  const subcategories = await provider.getCategories({ workspaceId, parentId: devices.id });
+  assert.ok(subcategories.length > 0);
+  assert.ok(subcategories.every((category) => category.level === 'subcategory'));
+  const projectorGroup = subcategories.find((category) => category.name === '投影机类');
+  assert.ok(projectorGroup);
+  const leaves = await provider.getCategories({ workspaceId, parentId: projectorGroup.id });
+  assert.ok(leaves.length > 0);
+  assert.ok(leaves.every((category) => category.level === 'leaf'));
+});
+
 test('巨量百应 Provider 契约：未配置时返回 not_configured 状态并拒绝搜索', async () => {
   const envKeys = [
     'JULIANG_BAIYING_ENABLED',
@@ -415,6 +476,203 @@ test('选品数据源解析：开发环境未配置真实凭据时默认使用�
   } finally {
     for (const key of keys) {
       const value = original[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('巨量百应 Provider 解析：支持多层 data/result/payload envelope、别名数组和嵌套 request id', async () => {
+  const envKeys = [
+    'JULIANG_BAIYING_ENABLED',
+    'JULIANG_BAIYING_BASE_URL',
+    'JULIANG_BAIYING_ACCESS_TOKEN',
+    'JULIANG_BAIYING_CATEGORIES_PATH',
+    'JULIANG_BAIYING_FILTER_OPTIONS_PATH',
+    'JULIANG_BAIYING_PRODUCTS_PATH',
+  ] as const;
+  const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  try {
+    process.env.JULIANG_BAIYING_ENABLED = 'true';
+    process.env.JULIANG_BAIYING_BASE_URL = 'https://baiying.example.test/api';
+    process.env.JULIANG_BAIYING_ACCESS_TOKEN = 'test-access-token';
+    process.env.JULIANG_BAIYING_CATEGORIES_PATH = '/nested/categories';
+    process.env.JULIANG_BAIYING_FILTER_OPTIONS_PATH = '/nested/filter-options';
+    process.env.JULIANG_BAIYING_PRODUCTS_PATH = '/nested/products';
+
+    globalThis.fetch = (async (input) => {
+      const url = String(input);
+      if (url.includes('/nested/categories')) {
+        return new Response(JSON.stringify({ result: { request_id: 'nested-category', data: { categoryTree: [{ id: 'industry-office', name: '办公', level: 'industry', children: [{ id: 'category-device', name: '办公设备', level: 'category' }] }] } } }), { status: 200 });
+      }
+      if (url.includes('/nested/filter-options')) {
+        return new Response(JSON.stringify({ payload: { requestId: 'nested-filter', data: { filterOptions: { industries: [{ value: '办公', label: '办公' }], subCategories: { items: [{ value: '办公设备', label: '办公设备' }] }, gmv_ranges: [{ value: '0-50K', label: '0-50K', count: 20 }] } } } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: { result: { request_id: 'nested-products', product_list: [{ itemId: 'p-1', productName: '办公投影机', category_path: ['办公', '办公设备'], price: '99.9' }], total_count: 1, current_page: 1, page_size: 20, pagination: { total_pages: 1, has_next_page: false } } } }), { status: 200 });
+    }) as typeof fetch;
+
+    const juliangProvider = new JuliangBaiyingProductDataProvider();
+    const categories = await juliangProvider.getCategories({ workspaceId });
+    assert.equal(categories[0]?.name, '办公');
+    assert.equal(categories[0]?.children?.[0]?.name, '办公设备');
+    assert.equal((categories as { requestId?: string }).requestId, 'nested-category');
+
+    const options = await juliangProvider.getFilterOptions({ workspaceId });
+    assert.equal(options.industries[0]?.value, '办公');
+    assert.equal(options.subcategories[0]?.value, '办公设备');
+    assert.equal(options.gmvRanges[0]?.value, '0-50K');
+    assert.equal((options as { requestId?: string }).requestId, 'nested-filter');
+
+    const result = await juliangProvider.searchProducts(searchInput());
+    assert.equal(result.items[0]?.id, 'p-1');
+    assert.equal(result.items[0]?.title, '办公投影机');
+    assert.equal(result.total, 1);
+    assert.equal(result.pageInfo.totalPages, 1);
+    assert.equal((result as { requestId?: string }).requestId, 'nested-products');
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const key of envKeys) {
+      const value = originalEnv[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('巨量百应 Provider 类目链路：filter-options 仅返回 categoryTree 时仍展开四级选项', async () => {
+  const envKeys = ['JULIANG_BAIYING_ENABLED', 'JULIANG_BAIYING_BASE_URL', 'JULIANG_BAIYING_ACCESS_TOKEN', 'JULIANG_BAIYING_FILTER_OPTIONS_PATH'] as const;
+  const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  try {
+    process.env.JULIANG_BAIYING_ENABLED = 'true';
+    process.env.JULIANG_BAIYING_BASE_URL = 'https://baiying.example.test/api';
+    process.env.JULIANG_BAIYING_ACCESS_TOKEN = 'test-access-token';
+    process.env.JULIANG_BAIYING_FILTER_OPTIONS_PATH = '/tree/filter-options';
+    globalThis.fetch = (async () => new Response(JSON.stringify({ data: {
+      categoryTree: [{ id: 'industry-office', name: '办公', children: [{ id: 'category-device', name: '办公设备', children: [{ id: 'subcategory-projector', name: '投影机类', children: [{ id: 'leaf-projector', name: '投影机', count: 20 }] }] }] }],
+      periods: [{ value: '30d', label: '近30天', count: 20 }],
+    } }), { status: 200 })) as typeof fetch;
+
+    const juliangProvider = new JuliangBaiyingProductDataProvider();
+    const options = await juliangProvider.getFilterOptions({ workspaceId });
+    assert.deepEqual(options.industries.map((option) => option.value), ['industry-office']);
+    assert.deepEqual(options.categories.map((option) => option.value), ['category-device']);
+    assert.deepEqual(options.subcategories.map((option) => option.value), ['subcategory-projector']);
+    assert.deepEqual(options.leafCategories.map((option) => option.value), ['leaf-projector']);
+    assert.equal(options.leafCategories[0]?.parentId, 'subcategory-projector');
+    assert.equal(options.periods[0]?.value, '30d');
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const key of envKeys) {
+      const value = originalEnv[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('巨量百应 Provider 类目链路：扁平 parentId 类目也会重建为四级树', async () => {
+  const envKeys = ['JULIANG_BAIYING_ENABLED', 'JULIANG_BAIYING_BASE_URL', 'JULIANG_BAIYING_ACCESS_TOKEN'] as const;
+  const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  try {
+    process.env.JULIANG_BAIYING_ENABLED = 'true';
+    process.env.JULIANG_BAIYING_BASE_URL = 'https://baiying.example.test/api';
+    process.env.JULIANG_BAIYING_ACCESS_TOKEN = 'test-access-token';
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/categories')) {
+        return new Response(JSON.stringify({ data: { items: [
+          { id: 'industry-office', name: '办公', level: 'industry', parentId: null },
+          { id: 'category-device', name: '办公设备', level: 'category', parentId: 'industry-office' },
+          { id: 'subcategory-projector', name: '投影机类', level: 'subcategory', parentId: 'category-device' },
+          { id: 'leaf-projector', name: '投影机', level: 'leaf', parentId: 'subcategory-projector', count: 20 },
+        ] } }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const juliangProvider = new JuliangBaiyingProductDataProvider();
+    const categories = await juliangProvider.getCategories({ workspaceId });
+    assert.equal(categories.length, 1);
+    assert.equal(categories[0]?.level, 'industry');
+    assert.equal(categories[0]?.children?.[0]?.level, 'category');
+    assert.equal(categories[0]?.children?.[0]?.children?.[0]?.level, 'subcategory');
+    assert.equal(categories[0]?.children?.[0]?.children?.[0]?.children?.[0]?.level, 'leaf');
+    assert.equal(categories[0]?.children?.[0]?.children?.[0]?.children?.[0]?.parentId, 'subcategory-projector');
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const key of envKeys) {
+      const value = originalEnv[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('巨量百应 Provider 类目链路：筛选项别名为单数时仍返回完整四级选项', async () => {
+  const envKeys = ['JULIANG_BAIYING_ENABLED', 'JULIANG_BAIYING_BASE_URL', 'JULIANG_BAIYING_ACCESS_TOKEN'] as const;
+  const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  try {
+    process.env.JULIANG_BAIYING_ENABLED = 'true';
+    process.env.JULIANG_BAIYING_BASE_URL = 'https://baiying.example.test/api';
+    process.env.JULIANG_BAIYING_ACCESS_TOKEN = 'test-access-token';
+    globalThis.fetch = (async () => new Response(JSON.stringify({ data: {
+      subcategory: [{ value: 'subcategory-projector', label: '投影机类', parentId: 'category-device', count: 20 }],
+      leaf: [{ value: 'leaf-projector', label: '投影机', parentId: 'subcategory-projector', count: 20 }],
+      category: [{ value: 'category-device', label: '办公设备', parentId: 'industry-office', count: 80 }],
+      industry: [{ value: 'industry-office', label: '办公', parentId: null, count: 80 }],
+    } }), { status: 200 })) as typeof fetch;
+
+    const juliangProvider = new JuliangBaiyingProductDataProvider();
+    const options = await juliangProvider.getFilterOptions({ workspaceId });
+    assert.deepEqual(options.industries.map((option) => option.value), ['industry-office']);
+    assert.deepEqual(options.categories.map((option) => option.value), ['category-device']);
+    assert.deepEqual(options.subcategories.map((option) => option.value), ['subcategory-projector']);
+    assert.deepEqual(options.leafCategories.map((option) => option.value), ['leaf-projector']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const key of envKeys) {
+      const value = originalEnv[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('巨量百应 Provider 解析：HTTP 200 的 success=false/code 非零也会转成明确业务错误', async () => {
+  const envKeys = ['JULIANG_BAIYING_ENABLED', 'JULIANG_BAIYING_BASE_URL', 'JULIANG_BAIYING_ACCESS_TOKEN'] as const;
+  const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  try {
+    process.env.JULIANG_BAIYING_ENABLED = 'true';
+    process.env.JULIANG_BAIYING_BASE_URL = 'https://baiying.example.test/api';
+    process.env.JULIANG_BAIYING_ACCESS_TOKEN = 'test-access-token';
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ result: { success: false, code: 1001, msg: 'invalid app credential', requestId: 'req-business-error' } }), { status: 200 });
+    }) as typeof fetch;
+
+    const juliangProvider = new JuliangBaiyingProductDataProvider({ maxRetries: 0 });
+    await assert.rejects(
+      () => juliangProvider.searchProducts(searchInput()),
+      (error: unknown) => {
+        assert.ok(error instanceof JuliangBaiyingProviderError);
+        assert.equal(error.code, 'PLATFORM_REQUEST_FAILED');
+        assert.equal(error.status, 200);
+        assert.equal(error.requestId, 'req-business-error');
+        assert.match(error.message, /invalid app credential/);
+        return true;
+      },
+    );
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const key of envKeys) {
+      const value = originalEnv[key];
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import type { PersistedWorkflow } from './types';
-import { defaultPersistedWorkflow, loadPersistedWorkflow, savePersistedWorkflow } from './types';
+import { defaultPersistedWorkflow, loadPersistedWorkflow, savePersistedWorkflow, WORKFLOW_STORAGE_KEY } from './types';
 
 export interface PlatformStateStore {
   state: PersistedWorkflow;
@@ -24,7 +24,14 @@ export function PlatformStateProvider({ children }: PropsWithChildren) {
   }, [toast]);
   const patch = useCallback((next: Partial<PersistedWorkflow>) => setState((current) => ({ ...current, ...next })), []);
   const notify = useCallback((message: string) => setToast(message), []);
-  const reset = useCallback(() => setState(freshDefaultState), []);
+  const reset = useCallback(() => {
+    setState(freshDefaultState());
+    try {
+      window.localStorage.removeItem(WORKFLOW_STORAGE_KEY);
+    } catch {
+      // 本地存储不可用时仍然重置内存中的账号业务状态。
+    }
+  }, []);
   const value = useMemo<PlatformStateStore>(() => ({ state, patch, notify, toast, reset }), [state, patch, notify, toast, reset]);
   return <PlatformStateContext.Provider value={value}>{children}</PlatformStateContext.Provider>;
 }

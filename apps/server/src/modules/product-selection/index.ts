@@ -74,7 +74,7 @@ export async function registerProductSelectionRoutes(app: FastifyInstance) {
     const flatten = (items: typeof tree): typeof tree => items.flatMap((item) => [item, ...flatten(item.children ?? [])]);
     const nodes = flatten(tree);
     const unique = (level: typeof tree[number]['level']) => [...new Map(nodes.filter((item) => item.level === level).map((item) => [item.id, item])).values()];
-    const toOption = (item: (typeof nodes)[number]) => ({ value: item.id, label: item.name, count: item.productCount, parentId: item.parentId, level: item.level });
+    const toOption = (item: (typeof nodes)[number]) => ({ id: item.id, value: item.id, label: item.name, count: item.productCount, parentId: item.parentId, level: item.level });
     return ok(request, { items: tree, industries: unique('industry').map(toOption), categories: unique('category').map(toOption), subcategories: unique('subcategory').map(toOption), leafCategories: unique('leaf').map(toOption), source, syncedAt: new Date().toISOString() });
   });
 

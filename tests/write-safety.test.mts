@@ -61,6 +61,9 @@ test('accepts matching CSRF token for cookie-authenticated writes without Origin
     });
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().data.loggedOut, true);
+    const setCookie = String(res.headers['set-cookie']);
+    assert.match(setCookie, /ld_session=;/);
+    assert.match(setCookie, /ld_csrf=;/);
   } finally {
     await app.close();
   }

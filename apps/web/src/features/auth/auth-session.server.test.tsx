@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServerAuth } from '../../services/server-api';
 import type { PlatformDataClient } from '../../services/data/platform-data-client';
@@ -9,6 +9,7 @@ import { RoleProvider } from './useRole';
 import { PlatformStateProvider } from '../../app/usePlatformState';
 import { PlatformDataProvider } from '../../services/data/platform-data-provider';
 import { PlatformRouter } from '../../app/router';
+import { PermissionDeniedPage } from '../../app/routes';
 
 vi.mock('../../services/api-client', () => ({
   apiMode: 'server',
@@ -61,6 +62,13 @@ function meSuccessResponse() {
   });
 }
 
+function adminMeSuccessResponse() {
+  return jsonResponse({
+    data: { id: 'u1', email: 'admin@longdao.local', displayName: 'Admin', workspaceId: 'ws-1', role: 'platform_admin' },
+    error: null,
+  });
+}
+
 const dashboardSnapshot = {
   gmv: 4820000,
   orders: 28640,
@@ -93,6 +101,10 @@ function LogoutProbe() {
       <button type="button" onClick={() => void logout()}>退出登录</button>
     </>
   );
+}
+
+function LocationProbe() {
+  return <span data-testid="location">{useLocation().pathname}</span>;
 }
 
 function renderWithServerProviders(
@@ -178,6 +190,17 @@ describe('server-mode auth UI switching', () => {
     expect(screen.getByTestId('login.submit')).toBeInTheDocument();
   });
 
+
+  it('未登录访问受保护路径时重定向到登录根路径', async () => {
+    const fetchMock = unauthenticatedFetch();
+    const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+
+    renderWithServerProviders(<><PlatformRouter /><LocationProbe /></>, auth, { initialEntries: ['/product-selection'] });
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/'));
+  });
+
   it('退出登录后平台路由回到登录页', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(meSuccessResponse())
@@ -199,9 +222,28 @@ describe('server-mode auth UI switching', () => {
     }));
   });
 
-  it('退出登录后可以重新提交账号并恢复已登录页面', async () => {
+  it.each(['/workspaces', '/workspace-members', '/workspace-switcher', '/rbac', '/role-management'])('旧的%s入口统一回到账号设置，不打开工作空间或角色管理页面', async (path) => {
+    const fetchMock = vi.fn().mockResolvedValue(meSuccessResponse());
+    const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+
+    renderWithServerProviders(<PlatformRouter />, auth, {
+      client: dataBoundPlatformDataClient(),
+      initialEntries: [path],
+    });
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: '账号与平台设置' })).toBeInTheDocument());
+    expect(screen.queryByText(/工作空间切换|成员管理/)).not.toBeInTheDocument();
+  });
+
+  it('权限不足时提示退出当前账号并重新登录，不提示切换工作空间角色', () => {
+    render(<MemoryRouter><PermissionDeniedPage /></MemoryRouter>);
+
+    expect(screen.getByText(/退出当前账号后重新登录具备相应权限的账号/)).toBeInTheDocument();
+    expect(screen.queryByText(/切换工作空间角色/)).not.toBeInTheDocument();
+  });
+  it('退出登录后可以使用不同账号重新提交并恢复已登录页面', async () => {
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(meSuccessResponse())
+      .mockResolvedValueOnce(adminMeSuccessResponse())
       .mockResolvedValueOnce(jsonResponse({ data: { loggedOut: true }, error: null }))
       .mockResolvedValueOnce(loginSuccessResponse())
       .mockResolvedValueOnce(meSuccessResponse());
@@ -212,15 +254,22 @@ describe('server-mode auth UI switching', () => {
       initialEntries: ['/dashboard'],
     });
 
+    window.localStorage.setItem('longdao.workflow.v1', JSON.stringify({ selectedProductIds: ['account-a-product'], selectedVideoIds: ['account-a-video'] }));
+
     await waitFor(() => expect(screen.getByRole('heading', { name: '数据绑定驾驶舱' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
     await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
+
+    const persistedAfterLogout = window.localStorage.getItem('longdao.workflow.v1');
+    expect(persistedAfterLogout).not.toContain('account-a-product');
+    expect(persistedAfterLogout).not.toContain('account-a-video');
 
     fireEvent.change(screen.getByTestId('login.email'), { target: { value: 'creator@longdao.local' } });
     fireEvent.change(screen.getByTestId('login.password'), { target: { value: 'creator-password' } });
     fireEvent.click(screen.getByTestId('login.submit'));
 
     await waitFor(() => expect(screen.getByRole('heading', { name: '数据绑定驾驶舱' })).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: '退出登录' })).toHaveTextContent('Creator');
     expect(fetchMock).toHaveBeenCalledWith('https://api.longdao.test/api/auth/login', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ email: 'creator@longdao.local', password: 'creator-password' }),

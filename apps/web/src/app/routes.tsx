@@ -37,7 +37,7 @@ export function ForbiddenPage() {
 }
 
 export function PermissionDeniedPage() {
-  return <div className="state-page"><span className="state-icon">403</span><h2>暂无访问权限</h2><p>当前角色没有访问该模块的权限，请切换工作空间角色后重试。</p><Link className="btn primary" to="/dashboard">返回总览</Link></div>;
+  return <div className="state-page"><span className="state-icon">403</span><h2>暂无访问权限</h2><p>当前账号没有访问该模块的权限，请退出当前账号后重新登录具备相应权限的账号。</p><Link className="btn primary" to="/dashboard">返回总览</Link></div>;
 }
 
 export function NotFoundPage() {

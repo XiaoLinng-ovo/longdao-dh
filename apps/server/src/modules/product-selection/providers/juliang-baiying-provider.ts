@@ -17,12 +17,96 @@ const isObject = (value: unknown): value is JsonObject => Boolean(value) && type
 const asObject = (value: unknown): JsonObject => isObject(value) ? value : {};
 const asString = (value: unknown, fallback = '') => value === undefined || value === null ? fallback : String(value);
 const asNumber = (value: unknown, fallback = 0) => { const parsed = typeof value === 'number' ? value : Number(value); return Number.isFinite(parsed) ? parsed : fallback; };
-const payloadOf = (value: unknown): unknown => isObject(value) && value.data !== undefined && value.data !== null ? value.data : value;
-const arrayFrom = (value: unknown, keys: string[]): unknown[] => {
+const ENVELOPE_KEYS = ['data', 'result', 'payload', 'response', 'body'] as const;
+
+/**
+ * 巨量百应不同接口的响应 envelope 不完全一致：有的使用 data，有的使用
+ * result/payload，且网关可能再套一层 data。这里只解包有限层数，避免把商品
+ * 对象内部的任意 data 字段误当成响应体。
+ */
+const payloadOf = (value: unknown, maxDepth = 5): unknown => {
+  let current = value;
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    if (Array.isArray(current)) return current;
+    const object = asObject(current);
+    const key = ENVELOPE_KEYS.find((candidate) => object[candidate] !== undefined && object[candidate] !== null);
+    if (!key) return current;
+    current = object[key];
+  }
+  return current;
+};
+
+const arrayFrom = (value: unknown, keys: string[], maxDepth = 4): unknown[] => {
   if (Array.isArray(value)) return value;
+  if (maxDepth <= 0) return [];
   const object = asObject(value);
-  for (const key of keys) if (Array.isArray(object[key])) return object[key] as unknown[];
+  for (const key of keys) {
+    const candidate = object[key];
+    if (Array.isArray(candidate)) return candidate;
+    if (isObject(candidate)) {
+      const nested = arrayFrom(candidate, keys, maxDepth - 1);
+      if (nested.length) return nested;
+    }
+  }
+  for (const key of ENVELOPE_KEYS) {
+    const candidate = object[key];
+    if (candidate !== undefined && candidate !== null) {
+      const nested = arrayFrom(candidate, keys, maxDepth - 1);
+      if (nested.length) return nested;
+    }
+  }
   return [];
+};
+
+const firstString = (value: unknown, keys: string[], maxDepth = 5): string | undefined => {
+  if (maxDepth < 0) return undefined;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = firstString(item, keys, maxDepth - 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  const object = asObject(value);
+  for (const key of keys) {
+    const candidate = object[key];
+    if (candidate !== undefined && candidate !== null && String(candidate).trim()) return String(candidate).trim();
+  }
+  for (const key of ENVELOPE_KEYS) {
+    const candidate = object[key];
+    if (candidate !== undefined && candidate !== null) {
+      const found = firstString(candidate, keys, maxDepth - 1);
+      if (found) return found;
+    }
+  }
+  return undefined;
+};
+
+type UpstreamBusinessError = { message?: string; code?: unknown };
+
+const businessErrorFrom = (value: unknown, maxDepth = 5): UpstreamBusinessError | undefined => {
+  if (maxDepth < 0 || value === null || value === undefined) return undefined;
+  if (Array.isArray(value)) return undefined;
+  const object = asObject(value);
+  const error = object.error;
+  if (error !== undefined && error !== null && error !== false && error !== '') {
+    const errorObject = asObject(error);
+    return { code: errorObject.code ?? errorObject.errorCode, message: asString(errorObject.message ?? errorObject.msg ?? errorObject.detail ?? error) };
+  }
+  if (object.success === false || object.status === 'error' || object.status === 'failed' || object.status === 'failure') {
+    return { code: object.code ?? object.errorCode, message: asString(object.message ?? object.msg ?? object.detail) };
+  }
+  if (object.code !== undefined && object.code !== null && !['0', '200', 'ok', 'OK', 'success', 'SUCCESS'].includes(String(object.code))) {
+    return { code: object.code, message: asString(object.message ?? object.msg ?? object.detail) };
+  }
+  for (const key of ENVELOPE_KEYS) {
+    const candidate = object[key];
+    if (candidate !== undefined && candidate !== null) {
+      const nested = businessErrorFrom(candidate, maxDepth - 1);
+      if (nested) return nested;
+    }
+  }
+  return undefined;
 };
 const queryPath = (path: string, params: Record<string, string | undefined>) => {
   const query = new URLSearchParams();
@@ -85,11 +169,7 @@ function requestIdFrom(response: Response, payload: unknown): string | undefined
     const value = response.headers.get(name)?.trim();
     if (value) return value;
   }
-  const object = asObject(payload);
-  const nested = asObject(object.data);
-  const value = object.requestId ?? object.request_id ?? object.traceId ?? object.trace_id ?? object.logId
-    ?? nested.requestId ?? nested.request_id ?? nested.traceId ?? nested.trace_id;
-  return value === undefined || value === null ? undefined : String(value);
+  return firstString(payload, ['requestId', 'request_id', 'requestID', 'traceId', 'trace_id', 'logId', 'log_id']);
 }
 
 /**
@@ -134,11 +214,11 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
     this.ensureConfigured();
     const { data: raw, requestId } = await this.fetchJson(queryPath(this.endpoint('categories'), { industry: input.industry, parentId: input.parentId }));
     const payload = payloadOf(raw);
-    const object = asObject(payload);
-    const nested = asObject(object.categories);
-    const directItems = arrayFrom(payload, ['items', 'categories', 'categoryTree', 'list']);
-    const items = directItems.length ? directItems : arrayFrom(nested, ['items', 'categories', 'list']);
-    const result = items.map((item, index) => this.mapCategory(item, null, index));
+    const directItems = arrayFrom(payload, ['items', 'categories', 'categoryTree', 'category_tree', 'list']);
+    const mappedItems = directItems.map((item, index) => this.mapCategory(item, null, index));
+    // 上游有时返回嵌套树，有时返回带 parentId 的扁平数组。统一重建成树，
+    // 这样 /categories 的 items 和四级平铺选项都不会因为返回结构不同而缺级。
+    const result = this.buildCategoryTree(mappedItems);
     return Object.assign(result, requestId ? { requestId } : {});
   }
 
@@ -147,16 +227,25 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
     const { data: raw, requestId } = await this.fetchJson(queryPath(this.endpoint('filterOptions'), { industry: input.industry, categoryPath: input.categoryPath?.length ? input.categoryPath.join(',') : undefined }));
     const payload = payloadOf(raw);
     const object = asObject(payload);
-    const optionPayload = asObject(object.filterOptions ?? object.options ?? payload);
-    const optionList = (key: string, level?: ProductSelectionCategoryLevel): ProductSelectionFilterOption[] => arrayFrom(optionPayload[key], ['items', 'options', 'list']).map((item, index) => this.mapFilterOption(item, level, index));
+    const optionPayload = asObject(payloadOf(object.filterOptions ?? object.filter_options ?? object.options ?? payload));
+    const optionList = (key: string, aliases: string[], level?: ProductSelectionCategoryLevel): ProductSelectionFilterOption[] => {
+      const candidates = [key, ...aliases].map((candidate) => optionPayload[candidate]);
+      const raw = candidates.find((candidate) => arrayFrom(candidate, ['items', 'options', 'list']).length)
+        ?? candidates.find((candidate) => candidate !== undefined);
+      return arrayFrom(raw, ['items', 'options', 'list']).map((item, index) => this.mapFilterOption(item, level, index));
+    };
+    // 有些上游只返回 categoryTree，不返回四组平铺选项。先读取显式选项，
+    // 缺少的层级再从树中展开，避免 /filter-options 因响应结构不同而出现空级联。
+    const treeOptions = this.categoryOptionsFromTree(optionPayload, payload);
+    const optionsOrTree = (explicit: ProductSelectionFilterOption[], level: ProductSelectionCategoryLevel) => explicit.length ? explicit : treeOptions[level];
     const result: ProductSelectionFilterOptions & { requestId?: string } = {
-      industries: optionList('industries', 'industry'),
-      categories: optionList('categories', 'category'),
-      subcategories: optionList('subcategories', 'subcategory'),
-      leafCategories: optionList('leafCategories', 'leaf'),
-      periods: optionList('periods'),
-      leaderboards: optionList('leaderboards'),
-      gmvRanges: optionList('gmvRanges'),
+      industries: optionsOrTree(optionList('industries', ['industry'], 'industry'), 'industry'),
+      categories: optionsOrTree(optionList('categories', ['category'], 'category'), 'category'),
+      subcategories: optionsOrTree(optionList('subcategories', ['subCategories', 'subcategory'], 'subcategory'), 'subcategory'),
+      leafCategories: optionsOrTree(optionList('leafCategories', ['leaf_categories', 'leaf'], 'leaf'), 'leaf'),
+      periods: optionList('periods', ['period'], undefined),
+      leaderboards: optionList('leaderboards', ['leaderboard'], undefined),
+      gmvRanges: optionList('gmvRanges', ['gmv_ranges', 'gmvRange'], undefined),
       source: this.name,
       syncedAt: typeof optionPayload.syncedAt === 'string' ? optionPayload.syncedAt : now(),
     };
@@ -169,12 +258,12 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
     const { data: raw, requestId } = await this.fetchJson(queryPath(this.endpoint('products'), { page: String(input.page), pageSize: String(input.pageSize), industry: input.industry, keyword: input.keyword, leaderboard: input.leaderboard, period: input.period, gmvRange: input.gmvRange, categoryPath: input.categoryPath?.length ? input.categoryPath.join(',') : undefined }));
     const payload = payloadOf(raw);
     const object = asObject(payload);
-    const items = arrayFrom(payload, ['items', 'products', 'list']);
-    const upstreamPageInfo = asObject(object.pageInfo);
-    const page = asNumber(object.page ?? upstreamPageInfo.page, input.page);
-    const pageSize = asNumber(object.pageSize ?? upstreamPageInfo.pageSize, input.pageSize);
-    const total = asNumber(object.total ?? upstreamPageInfo.total, items.length);
-    const totalPages = asNumber(object.totalPages ?? upstreamPageInfo.totalPages, total === 0 ? 0 : Math.ceil(total / pageSize));
+    const items = arrayFrom(payload, ['items', 'products', 'productList', 'product_list', 'list']);
+    const upstreamPageInfo = asObject(object.pageInfo ?? object.page_info ?? object.pagination ?? object.paginationInfo);
+    const page = asNumber(object.page ?? object.currentPage ?? object.current_page ?? upstreamPageInfo.page ?? upstreamPageInfo.currentPage, input.page);
+    const pageSize = asNumber(object.pageSize ?? object.page_size ?? upstreamPageInfo.pageSize ?? upstreamPageInfo.page_size, input.pageSize);
+    const total = asNumber(object.total ?? object.totalCount ?? object.total_count ?? upstreamPageInfo.total ?? upstreamPageInfo.totalCount, items.length);
+    const totalPages = asNumber(object.totalPages ?? object.total_pages ?? upstreamPageInfo.totalPages ?? upstreamPageInfo.total_pages, total === 0 ? 0 : Math.ceil(total / pageSize));
     const result: ProductSelectionSearchResult & { requestId?: string } = {
       items: items.map((item, index) => this.mapProduct(asObject(item), input.workspaceId, index)),
       total,
@@ -184,7 +273,7 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
       fallback: object.fallback === true,
       ...(typeof object.fallbackReason === 'string' ? { fallbackReason: object.fallbackReason } : {}),
       syncedAt: typeof object.syncedAt === 'string' ? object.syncedAt : now(),
-      pageInfo: { page, pageSize, totalPages, hasNextPage: typeof upstreamPageInfo.hasNextPage === 'boolean' ? upstreamPageInfo.hasNextPage : page < totalPages, hasPreviousPage: typeof upstreamPageInfo.hasPreviousPage === 'boolean' ? upstreamPageInfo.hasPreviousPage : page > 1 },
+      pageInfo: { page, pageSize, totalPages, hasNextPage: typeof (upstreamPageInfo.hasNextPage ?? upstreamPageInfo.has_next_page) === 'boolean' ? (upstreamPageInfo.hasNextPage ?? upstreamPageInfo.has_next_page) as boolean : page < totalPages, hasPreviousPage: typeof (upstreamPageInfo.hasPreviousPage ?? upstreamPageInfo.has_previous_page) === 'boolean' ? (upstreamPageInfo.hasPreviousPage ?? upstreamPageInfo.has_previous_page) as boolean : page > 1 },
     };
     if (requestId) result.requestId = requestId;
     return result;
@@ -227,6 +316,72 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
     if (!this.configured) throw new JuliangBaiyingProviderError('NOT_CONFIGURED', this.notConfiguredMessage, { status: 503 });
   }
 
+  private buildCategoryTree(items: ProductSelectionCategory[]): ProductSelectionCategory[] {
+    const byId = new Map<string, ProductSelectionCategory>();
+    const all: ProductSelectionCategory[] = [];
+    const visit = (item: ProductSelectionCategory) => {
+      if (byId.has(item.id)) return;
+      const normalized: ProductSelectionCategory = { ...item };
+      delete normalized.children;
+      byId.set(normalized.id, normalized);
+      all.push(normalized);
+      for (const child of item.children ?? []) visit(child);
+    };
+    items.forEach(visit);
+
+    const roots: ProductSelectionCategory[] = [];
+    for (const item of all) {
+      const parent = item.parentId ? byId.get(item.parentId) : undefined;
+      if (parent && parent.id !== item.id) {
+        parent.children = [...(parent.children ?? []), item];
+      } else {
+        roots.push(item);
+      }
+    }
+    return roots;
+  }
+
+  private categoryOptionsFromTree(...values: unknown[]): Record<ProductSelectionCategoryLevel, ProductSelectionFilterOption[]> {
+    const result: Record<ProductSelectionCategoryLevel, ProductSelectionFilterOption[]> = {
+      industry: [],
+      category: [],
+      subcategory: [],
+      leaf: [],
+    };
+    const seen = new Set<string>();
+    const roots = values.flatMap((value) => arrayFrom(value, ['categoryTree', 'category_tree', 'category_tree_list', 'categories'], 4));
+    const visit = (value: unknown, parentId: string | null, parentLevel: ProductSelectionCategoryLevel | undefined, index: number) => {
+      const item = asObject(value);
+      const levelValue = item.level ?? item.categoryLevel ?? item.category_level ?? item.type;
+      const level: ProductSelectionCategoryLevel = levelValue === 'industry' || levelValue === 'category' || levelValue === 'subcategory' || levelValue === 'leaf'
+        ? levelValue
+        : parentLevel === 'industry'
+          ? 'category'
+          : parentLevel === 'category'
+            ? 'subcategory'
+            : parentLevel === 'subcategory'
+              ? 'leaf'
+              : 'industry';
+      const id = asString(item.id ?? item.value ?? item.code ?? item.categoryId ?? item.category_id ?? item.name, `category-option-${index + 1}`);
+      const name = asString(item.name ?? item.label ?? item.title, id);
+      const key = `${level}:${id}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        result[level].push({
+          value: id,
+          label: name,
+          count: asNumber(item.productCount ?? item.product_count ?? item.count ?? item.total),
+          parentId: item.parentId === null || item.parent_id === null ? null : asString(item.parentId ?? item.parent_id ?? parentId) || parentId,
+          level,
+        });
+      }
+      const children = arrayFrom(item.children, ['items', 'categories', 'list']);
+      children.forEach((child, childIndex) => visit(child, id, level, childIndex));
+    };
+    roots.forEach((root, index) => visit(root, null, undefined, index));
+    return result;
+  }
+
   private mapCategory(value: unknown, parentId: string | null, index: number, parentLevel?: ProductSelectionCategoryLevel): ProductSelectionCategory {
     const item = asObject(value);
     const children = arrayFrom(item.children, ['items', 'categories', 'list']);
@@ -238,7 +393,7 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
   private mapFilterOption(value: unknown, fallbackLevel: ProductSelectionCategoryLevel | undefined, index: number): ProductSelectionFilterOption {
     const item = asObject(value);
     const optionValue = asString(item.value ?? item.id ?? item.code ?? item.name, `option-${index + 1}`);
-    return { value: optionValue, label: asString(item.label ?? item.name ?? item.title, optionValue), count: asNumber(item.count ?? item.productCount ?? item.total), ...(item.parentId !== undefined ? { parentId: item.parentId === null ? null : String(item.parentId) } : {}), ...(item.level === 'industry' || item.level === 'category' || item.level === 'subcategory' || item.level === 'leaf' ? { level: item.level } : fallbackLevel ? { level: fallbackLevel } : {}) };
+    return { id: optionValue, value: optionValue, label: asString(item.label ?? item.name ?? item.title, optionValue), count: asNumber(item.count ?? item.productCount ?? item.total), ...(item.parentId !== undefined ? { parentId: item.parentId === null ? null : String(item.parentId) } : {}), ...(item.level === 'industry' || item.level === 'category' || item.level === 'subcategory' || item.level === 'leaf' ? { level: item.level } : fallbackLevel ? { level: fallbackLevel } : {}) };
   }
 
   private mapProduct(item: JsonObject, workspaceId: string, index: number): ProductSelectionProduct {
@@ -302,10 +457,8 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
 
       const requestId = requestIdFrom(response, parseError ? undefined : data);
       this.lastRequestId = requestId;
-      const object = asObject(data);
-      const errorValue = object.error;
-      const hasEnvelopeError = errorValue !== undefined && errorValue !== null && errorValue !== false;
-      const hasError = !response.ok || hasEnvelopeError;
+      const errorEnvelope = parseError ? undefined : businessErrorFrom(data);
+      const hasError = !response.ok || Boolean(errorEnvelope);
       const transient = response.status === 429 || response.status >= 500;
 
       if (parseError && transient && attempt < maxRetries) {
@@ -324,10 +477,9 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
         continue;
       }
       if (hasError) {
-        const errorObject = asObject(errorValue);
         const message = asString(
-          errorObject.message ?? errorObject.msg ?? object.message ?? errorValue,
-          response.statusText || `HTTP ${response.status}`,
+          errorEnvelope?.message ?? response.statusText,
+          `HTTP ${response.status}`,
         );
         throw new JuliangBaiyingProviderError(
           platformErrorCode(response.status),

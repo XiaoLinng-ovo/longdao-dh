@@ -55,5 +55,21 @@ function actionButton(campaign: AdflowCampaign, onLaunch: (id: string) => void, 
 }
 
 export function AdflowCampaignTable({ campaigns, onLaunch, onSubmitReview, onToggle, onToggleRule, onEdit, onWithdraw, onSync }: Props) {
-  return <Card title="投流计划" subtitle="支持草稿编辑、投放、暂停与恢复" className="mt"><div className="table-wrap"><table><thead><tr><th>计划名称</th><th>关联视频</th><th>预算</th><th>消耗</th><th>曝光</th><th>ROI</th><th>状态</th><th>止损/放量</th><th>操作</th></tr></thead><tbody>{campaigns.map((campaign) => <tr key={campaign.id}><td><b>{campaign.name}</b></td><td>{campaign.video}</td><td>¥{campaign.budget.toLocaleString()}</td><td>¥{campaign.spend.toLocaleString()}</td><td>{campaign.views ? (campaign.views / 10000).toFixed(1) + 'W' : '-'}</td><td>{campaign.roi || '-'}</td><td><Status tone={statusTone(campaign.status)}>{campaign.status}</Status>{campaign.syncStatus && campaign.syncStatus !== 'synced' ? <span className="status gray">{campaign.syncStatus}</span> : null}</td><td><div className="rule-flags"><button type="button" className={campaign.stopLoss ? 'flag on' : 'flag'} onClick={() => onToggleRule(campaign.id, 'stopLoss')} data-testid={'campaign.stoploss.' + campaign.id}>{campaign.stopLoss ? '止损开' : '止损关'}</button><button type="button" className={campaign.autoScale ? 'flag on' : 'flag'} onClick={() => onToggleRule(campaign.id, 'autoScale')} data-testid={'campaign.autoscale.' + campaign.id}>{campaign.autoScale ? '放量开' : '放量关'}</button></div><small className="rule-decision" data-testid={'campaign.decision.' + campaign.id}>{ruleDecisionText(campaign)}</small></td><td>{actionButton(campaign, onLaunch, onSubmitReview, onToggle, onEdit, onWithdraw, onSync)}</td></tr>)}</tbody></table>{!campaigns.length && <div className="empty">保存一个计划后，会在这里看到投放状态。</div>}</div></Card>;
+  return <Card title="投流计划" subtitle="支持草稿编辑、投放、暂停与恢复" className="mt">
+    {campaigns.length ? <div className="campaign-card-grid">
+      {campaigns.map((campaign) => <article className="campaign-card" key={campaign.id} data-testid={`campaign.card.${campaign.id}`}>
+        <div className="campaign-card-head"><div><span className="eyebrow">投流计划</span><h4>{campaign.name}</h4></div><Status tone={statusTone(campaign.status)}>{campaign.status}</Status></div>
+        <div className="campaign-card-video">关联视频：<b>{campaign.video}</b></div>
+        <div className="campaign-card-metrics">
+          <div><span>预算</span><strong>¥{campaign.budget.toLocaleString()}</strong></div>
+          <div><span>消耗</span><strong>¥{campaign.spend.toLocaleString()}</strong></div>
+          <div><span>曝光</span><strong>{campaign.views ? (campaign.views / 10000).toFixed(1) + 'W' : '-'}</strong></div>
+          <div><span>ROI</span><strong>{campaign.roi || '-'}</strong></div>
+        </div>
+        <div className="campaign-card-rules"><div className="rule-flags"><button type="button" className={campaign.stopLoss ? 'flag on' : 'flag'} onClick={() => onToggleRule(campaign.id, 'stopLoss')} data-testid={'campaign.stoploss.' + campaign.id}>{campaign.stopLoss ? '止损开' : '止损关'}</button><button type="button" className={campaign.autoScale ? 'flag on' : 'flag'} onClick={() => onToggleRule(campaign.id, 'autoScale')} data-testid={'campaign.autoscale.' + campaign.id}>{campaign.autoScale ? '放量开' : '放量关'}</button></div><small className="rule-decision" data-testid={'campaign.decision.' + campaign.id}>{ruleDecisionText(campaign)}</small></div>
+        {campaign.syncStatus && campaign.syncStatus !== 'synced' ? <div className="campaign-sync-status">数据同步：{campaign.syncStatus}</div> : null}
+        <div className="campaign-card-actions">{actionButton(campaign, onLaunch, onSubmitReview, onToggle, onEdit, onWithdraw, onSync)}</div>
+      </article>)}
+    </div> : <div className="empty">保存一个计划后，会在这里看到投放状态。</div>}
+  </Card>;
 }

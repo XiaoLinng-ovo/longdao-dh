@@ -68,6 +68,56 @@ function formatMetaTime(value: string | null): string {
   return date.toLocaleString('zh-CN', { hour12: false });
 }
 
+type AnalyticsChoice = { value: string; label: string };
+
+function AnalyticsChoiceCards({
+  label,
+  hint,
+  value,
+  options,
+  selectTestId,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  value: string;
+  options: readonly AnalyticsChoice[];
+  selectTestId: string;
+  onChange(value: string): void;
+}) {
+  return (
+    <div className="analytics-choice-field" data-testid={`${selectTestId}.group`}>
+      <div className="analytics-choice-heading"><span>{label}</span><small>{hint}</small></div>
+      <div className="analytics-choice-grid" role="group" aria-label={label}>
+        {options.map((option) => {
+          const selected = option.value === value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className={`analytics-choice-card${selected ? ' selected' : ''}`}
+              aria-pressed={selected}
+              data-testid={`${selectTestId}.card.${option.value}`}
+              onClick={() => onChange(option.value)}
+            >
+              <span aria-hidden="true">{selected ? '✓' : '○'}</span><strong>{option.label}</strong>
+            </button>
+          );
+        })}
+      </div>
+      <select
+        className="selection-card-compat"
+        aria-label={`${label}兼容选择器`}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        data-testid={selectTestId}
+      >
+        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </div>
+  );
+}
+
 function MetricMetaPanel({ metrics, period, generatedAt, Status }: { metrics: MetricMeta[]; period: string; generatedAt?: string; Status: React.ComponentType<any> }) {
   if (!metrics.length) return null;
   return (
@@ -235,18 +285,23 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
       actions={<button className="btn outline" onClick={() => void handleExport()} disabled={exporting} data-testid="analytics.export">{exporting ? '导出中...' : '⇩ 导出报告'}</button>}
     />
     <Card className="filter-card">
-      <div className="filter-row">
-        <label>时间范围
-          <select value={period} onChange={(event) => { setPeriod(event.target.value); logOperation('analytics.period.switch', event.target.value); }} data-testid="analytics.switch">
-            <option>近7天</option><option>近30天</option>
-          </select>
-        </label>
-        <label>商品
-          <select value={product} onChange={(event) => { setProduct(event.target.value); logOperation('analytics.product.switch', event.target.value); }}>
-            <option>全部已选商品</option>
-            {state.selectedProductIds.map((id) => <option key={id}>{id}</option>)}
-          </select>
-        </label>
+      <div className="analytics-filter-grid">
+        <AnalyticsChoiceCards
+          label="时间范围"
+          hint="选择统计周期"
+          value={period}
+          options={[{ value: '近7天', label: '近7天' }, { value: '近30天', label: '近30天' }]}
+          selectTestId="analytics.switch"
+          onChange={(value) => { setPeriod(value); logOperation('analytics.period.switch', value); }}
+        />
+        <AnalyticsChoiceCards
+          label="商品"
+          hint="选择分析范围"
+          value={product}
+          options={[{ value: '全部已选商品', label: '全部已选商品' }, ...state.selectedProductIds.map((id) => ({ value: id, label: id }))]}
+          selectTestId="analytics.product"
+          onChange={(value) => { setProduct(value); logOperation('analytics.product.switch', value); }}
+        />
         <Status tone="cyan">{apiMode === 'server' ? '服务数据已连接' : '实时模拟数据'}</Status>
       </div>
     </Card>
@@ -291,22 +346,17 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
         <button className="btn" onClick={() => void handleSaveView()} disabled={savingView || !viewName.trim()} data-testid="analytics.views.save">{savingView ? '保存中...' : '保存视图'}</button>
       </div>
       {views.length ? (
-        <div className="table-panel">
-          <table>
-            <thead><tr><th>名称</th><th>类型</th><th>操作</th></tr></thead>
-            <tbody>
-              {views.map((view) => (
-                <tr key={view.id}>
-                  <td>{view.name}</td>
-                  <td>{view.viewType}</td>
-                  <td>
-                    <button className="btn outline" onClick={() => void handleViewResult(view.id)} disabled={loadingViewResult && viewResultId === view.id} data-testid={`analytics.views.result.${view.id}`}>{loadingViewResult && viewResultId === view.id ? '加载中...' : '查看结果'}</button>
-                    <button className="btn outline" onClick={() => void handleDeleteView(view.id)}>删除</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="analysis-view-card-grid">
+          {views.map((view) => (
+            <article className="analysis-view-card" key={view.id} data-testid={`analytics.views.card.${view.id}`}>
+              <div className="analysis-view-card-head"><div><span className="eyebrow">保存视图</span><h4>{view.name}</h4></div><span className="status gray">{view.viewType}</span></div>
+              <div className="analysis-view-card-meta"><span>维度：{Array.isArray(view.config?.dimensions) && view.config.dimensions.length ? (view.config.dimensions as string[]).map(dimensionLabel).join('、') : '默认维度'}</span><span>更新时间：{formatMetaTime(view.updatedAt)}</span></div>
+              <div className="inline-actions">
+                <button className="btn primary" onClick={() => void handleViewResult(view.id)} disabled={loadingViewResult && viewResultId === view.id} data-testid={`analytics.views.result.${view.id}`}>{loadingViewResult && viewResultId === view.id ? '加载中...' : '查看结果'}</button>
+                <button className="btn outline" onClick={() => void handleDeleteView(view.id)}>删除</button>
+              </div>
+            </article>
+          ))}
         </div>
       ) : <div className="empty" role="status">暂无保存的分析视图</div>}
       {viewResult && (

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useRole } from '../features/auth/useRole';
 import type { Role } from '../features/auth/roles';
 import { can, PERMISSIONS, type Permission } from '../features/auth/permissions';
@@ -33,15 +33,24 @@ import { ForbiddenPage, FissionRoute, NotFoundPage, PermissionDeniedPage, Produc
 export function PlatformRouter() {
   const { role, setRole } = useRole();
   const { mode, status, session } = useAuthSession();
-  const { state, patch, notify, toast } = usePlatformState();
+  const location = useLocation();
+  const { state, patch, notify, toast, reset } = usePlatformState();
   const isServerMode = mode === 'server';
 
   useEffect(() => {
-    if (isServerMode && session?.role) setRole(session.role);
-  }, [isServerMode, session?.role, setRole]);
+    if (!isServerMode) return;
+    if (status === 'authenticated') {
+      // 权限只来自当前登录账号；账号没有服务端角色时回到最低默认角色，避免继承上一个账号。
+      setRole(session?.role ?? 'brand_operator');
+    } else if (status === 'anonymous') {
+      // 退出后立即清掉旧账号的权限上下文，下一次登录必须重新建立权限。
+      setRole('brand_operator');
+    }
+  }, [isServerMode, session?.role, setRole, status]);
 
   if (status !== 'authenticated') {
     if (status === 'checking') return <div className="state-page"><span className="state-icon">⌛</span><h2>正在连接服务</h2><p>正在校验登录会话…</p></div>;
+    if (location.pathname !== '/') return <Navigate to="/" replace />;
     return <ServerLogin />;
   }
 
@@ -49,7 +58,7 @@ export function PlatformRouter() {
   const legacyDashboard = <DashboardPage Card={Card} Stat={Stat} Status={Status} />;
   const dashboardRoute = isServerMode ? dataBoundDashboard : legacyDashboard;
 
-  return <AppShell role={role} state={state} notify={notify}>
+  return <AppShell role={role} state={state} notify={notify} resetPlatformState={reset}>
     {toast && <div className="toast" role="status">{toast}</div>}
     <Routes>
       <Route path="/" element={isServerMode ? dataBoundDashboard : <Navigate to="/dashboard" replace />} />
@@ -76,9 +85,12 @@ export function PlatformRouter() {
       <Route path="/model-config" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><ModelConfigPage /></PermissionGate>} />
       <Route path="/brand-access" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><BrandAccessGrantsPage /></PermissionGate>} />
       <Route path="/brands" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><BrandsPage /></PermissionGate>} />
-      {/* 兼容旧链接，但不再展示成员管理或工作空间切换页面。 */}
-      <Route path="/workspace-members" element={<Navigate to="/model-config" replace />} />
-      <Route path="/workspaces" element={<Navigate to="/dashboard" replace />} />
+      {/* 兼容旧链接，但不再展示成员管理、权限管理或工作空间切换页面。 */}
+      <Route path="/workspace-members" element={<Navigate to="/settings" replace />} />
+      <Route path="/workspaces" element={<Navigate to="/settings" replace />} />
+      <Route path="/workspace-switcher" element={<Navigate to="/settings" replace />} />
+      <Route path="/rbac" element={<Navigate to="/settings" replace />} />
+      <Route path="/role-management" element={<Navigate to="/settings" replace />} />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
   </AppShell>;
@@ -87,3 +99,5 @@ export function PlatformRouter() {
 function PermissionGate({ role, permission, children }: { role: Role; permission: Permission; children: React.ReactNode }) {
   return can(role, permission) ? children : <PermissionDeniedPage />;
 }
+
+

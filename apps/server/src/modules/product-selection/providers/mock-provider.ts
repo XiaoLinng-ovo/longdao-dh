@@ -17,6 +17,8 @@ import type {
  */
 type CategoryDefinition = { name: string; subcategories: Array<{ name: string; leaves: string[] }> };
 
+const CATEGORY_GROUP_ONLY_NAMES = new Set(['超级立减', '抢省钱补贴', '领省钱补贴', '热销榜单']);
+
 const CATEGORY_DEFINITIONS: CategoryDefinition[] = [
   { name: '超级立减', subcategories: [{ name: '促销爆款', leaves: ['限时特价', '满减优惠', '买赠专区'] }, { name: '补贴商品', leaves: ['百亿补贴', '品牌补贴', '政府补贴'] }] },
   { name: '抢省钱补贴', subcategories: [{ name: '补贴爆款', leaves: ['家电补贴', '数码补贴', '日用补贴'] }, { name: '省钱专区', leaves: ['限时补贴', '新人补贴', '回购补贴'] }] },
@@ -64,14 +66,17 @@ const CATEGORY_DEFINITIONS: CategoryDefinition[] = [
   { name: '宠物', subcategories: [{ name: '宠物食品', leaves: ['狗粮', '猫粮', '宠物零食'] }, { name: '宠物用品', leaves: ['猫砂', '宠物窝', '牵引绳'] }] },
 ];
 
+// 顶部淘宝分类组中的促销/榜单快捷入口不是正式行业，不能参与四级类目和商品索引。
+const INDUSTRY_DEFINITIONS = CATEGORY_DEFINITIONS.filter((item) => !CATEGORY_GROUP_ONLY_NAMES.has(item.name));
+
 const now = () => new Date().toISOString();
 const round = (value: number, digits = 2) => Number(value.toFixed(digits));
-const option = (value: string, count: number, metadata: { parentId?: string | null; level?: ProductSelectionCategory['level'] } = {}): ProductSelectionFilterOption => ({ value, label: value, count, ...metadata });
+const option = (value: string, count: number, metadata: { id?: string; parentId?: string | null; level?: ProductSelectionCategory['level'] } = {}): ProductSelectionFilterOption => ({ value, label: value, count, ...metadata });
 const PRODUCTS_PER_GMV_RANGE = 20;
 const PRODUCTS_PER_LEAF = PRODUCTS_PER_GMV_RANGE * 4;
 
 function makeCategories(): ProductSelectionCategory[] {
-  return CATEGORY_DEFINITIONS.map((definition, industryIndex) => {
+  return INDUSTRY_DEFINITIONS.map((definition, industryIndex) => {
     const industryId = `mock-industry-${industryIndex + 1}`;
     const industryProducts = definition.subcategories.reduce(
       (total, category) => total + category.leaves.length * PRODUCTS_PER_LEAF,
@@ -150,10 +155,75 @@ function categoryMatchesPath(category: ProductSelectionCategory, path: string[])
   return names.every((value, index) => !value || path[index] === value);
 }
 
+type ResolvedCategorySelection = {
+  path: string[];
+  industry?: string;
+  category?: string;
+  subcategory?: string;
+  leaf?: string;
+};
+
+/**
+ * 将前端传入的类目路径解析成真实树上的路径。
+ *
+ * 新版路径是“行业 -> 一级 -> 二级 -> 三级”，但历史调用还可能传入
+ * “行业 -> 一级 -> 三级”。不能简单按数组下标猜测第三段，否则选择二级
+ * 类目时会把叶子类目范围错误地算成空集。
+ */
+function resolveCategorySelection(input: { industry?: string; categoryPath?: string[] }): ResolvedCategorySelection {
+  const requested = (input.categoryPath ?? []).map((value) => value.trim()).filter((value) => value && !value.startsWith('全部'));
+  const values = input.industry && requested[0] !== input.industry
+    ? [input.industry, ...requested]
+    : requested;
+  if (!values.length) return { path: [] };
+
+  const industry = categoryTree.find((node) => node.name === values[0]);
+  if (!industry) return { path: values, industry: values[0] };
+  const resolved: ResolvedCategorySelection = { path: [industry.name], industry: industry.name };
+  if (values.length < 2) return resolved;
+
+  const category = (industry.children ?? []).find((node) => node.name === values[1]);
+  if (!category) return { ...resolved, path: values, category: values[1] };
+  resolved.category = category.name;
+  resolved.path.push(category.name);
+  if (values.length < 3) return resolved;
+
+  const third = values[2];
+  const subcategory = (category.children ?? []).find((node) => node.name === third);
+  if (subcategory) {
+    resolved.subcategory = subcategory.name;
+    resolved.path.push(subcategory.name);
+    if (values.length >= 4) {
+      const leaf = (subcategory.children ?? []).find((node) => node.name === values[3]);
+      if (leaf) {
+        resolved.leaf = leaf.name;
+        resolved.path.push(leaf.name);
+      } else {
+        resolved.path.push(values[3]);
+        resolved.leaf = values[3];
+      }
+    }
+    return resolved;
+  }
+
+  // 兼容历史三段路径：第三段直接传三级叶子名称。
+  const legacySubcategory = (category.children ?? []).find((node) => (node.children ?? []).some((leaf) => leaf.name === third));
+  if (legacySubcategory) {
+    resolved.subcategory = legacySubcategory.name;
+    resolved.leaf = third;
+    resolved.path.push(legacySubcategory.name, third);
+    return resolved;
+  }
+
+  resolved.path.push(third);
+  resolved.subcategory = third;
+  return resolved;
+}
+
 function makeProducts(categories: ProductSelectionCategory[]): ProductSelectionProduct[] {
   const products: ProductSelectionProduct[] = [];
   for (const [industryIndex, industry] of categories.entries()) {
-    const definition = CATEGORY_DEFINITIONS[industryIndex];
+    const definition = INDUSTRY_DEFINITIONS[industryIndex];
     const leaves = definition.subcategories.flatMap((category, categoryIndex) => category.leaves.map((leaf) => ({
       category: category.name,
       categoryIndex,
@@ -268,37 +338,48 @@ export class MockProductDataProvider implements ProductDataProvider {
   }
 
   getFilterOptions(input: { workspaceId: string; industry?: string; categoryPath?: string[] }): Promise<ProductSelectionFilterOptions> {
-    const rawPath = (input.categoryPath ?? []).filter((value) => value && !value.startsWith('全部'));
-    const selectedPath = input.industry && rawPath[0] !== input.industry
-      ? [input.industry, ...rawPath]
-      : rawPath;
-    const selectedIndustry = input.industry ?? selectedPath[0];
-    const selectedCategory = selectedPath[1];
-    // 兼容旧版三段路径：第三段直接传叶子名称，新版二级节点名称为“叶子类”。
-    const selectedSubcategory = selectedPath.length >= 4
-      ? selectedPath[2]
-      : selectedPath.length === 3
-        ? `${selectedPath[2]}类`
-        : undefined;
+    const selection = resolveCategorySelection(input);
+    const selectedPath = selection.path;
+    const selectedIndustry = selection.industry;
+    const selectedCategory = selection.category;
+    const selectedSubcategory = selection.subcategory;
     const scope = (prefix: string[] = []) => allProducts.filter((product) =>
       (!selectedIndustry || product.industry === selectedIndustry) && categoryMatches(product, prefix));
-    const nodeProducts = (node: ProductSelectionCategory, products: ProductSelectionProduct[]) =>
-      products.filter((product) => categoryMatches(product, nodePathNames(node)));
+    const countProductsByPath = (products: ProductSelectionProduct[]) => {
+      const counts = new Map<string, number>();
+      for (const product of products) {
+        for (let depth = 1; depth <= product.categoryPath.length; depth += 1) {
+          const key = product.categoryPath.slice(0, depth).join('\u0000');
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+      }
+      return counts;
+    };
     const allNodes = flattenCategories(categoryTree);
-    const candidateNodes = (level: ProductSelectionCategory['level'], products: ProductSelectionProduct[]) =>
-      uniqueCategories(allNodes.filter((node) => node.level === level && nodeProducts(node, products).length > 0));
-    const toOptions = (nodes: ProductSelectionCategory[], products: ProductSelectionProduct[]) =>
-      nodes.map((node) => option(node.name, nodeProducts(node, products).length, { parentId: node.parentId, level: node.level }));
+    const candidateNodes = (level: ProductSelectionCategory['level'], products: ProductSelectionProduct[]) => {
+      const counts = countProductsByPath(products);
+      return uniqueCategories(allNodes.filter((node) => node.level === level && (counts.get(nodePathNames(node).join('\u0000')) ?? 0) > 0));
+    };
+    const toOptions = (nodes: ProductSelectionCategory[], products: ProductSelectionProduct[]) => {
+      const counts = countProductsByPath(products);
+      return nodes.map((node) => option(node.name, counts.get(nodePathNames(node).join('\u0000')) ?? 0, { id: node.id, parentId: node.parentId, level: node.level }));
+    };
 
     const industryScope = scope();
     const categoryScope = scope(selectedIndustry ? [selectedIndustry] : []);
-    const subcategoryScope = scope(selectedCategory ? [selectedIndustry ?? '', selectedCategory] : []);
+    const subcategoryScope = scope(selectedCategory
+      ? [selectedIndustry ?? '', selectedCategory]
+      : selectedIndustry
+        ? [selectedIndustry]
+        : []);
     const leafScope = scope(selectedSubcategory
       ? [selectedIndustry ?? '', selectedCategory ?? '', selectedSubcategory]
-      : []);
-    const filtered = scope(selectedPath.length >= 4 ? selectedPath : selectedPath.length === 3
-      ? [selectedPath[0], selectedPath[1], selectedSubcategory ?? '']
-      : selectedPath);
+      : selectedCategory
+        ? [selectedIndustry ?? '', selectedCategory]
+        : selectedIndustry
+          ? [selectedIndustry]
+          : []);
+    const filtered = scope(selectedPath);
 
     return Promise.resolve({
       industries: toOptions(candidateNodes('industry', industryScope), industryScope),
@@ -377,7 +458,3 @@ export class MockProductDataProvider implements ProductDataProvider {
     return { provider: 'mock', configured: true, status: 'ready', itemCount: allProducts.length, categoryCount: categoryTree.length, lastSyncedAt: this.lastSyncedAt, message: '稳定 Mock 数据源已就绪' };
   }
 }
-
-
-
-

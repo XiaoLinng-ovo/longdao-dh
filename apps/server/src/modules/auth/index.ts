@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { createSession, getSessionUser, revokeSession, issueCsrfToken, CSRF_COOKIE } from '../../infrastructure/session.js';
+import { createSession, getSessionUser, revokeSession, issueCsrfToken, SESSION_COOKIE, CSRF_COOKIE } from '../../infrastructure/session.js';
 import { query } from '../../infrastructure/postgres.js';
 import { uuidSchema } from '../../infrastructure/http.js';
 import { fail, ok } from '../../types.js';
@@ -25,12 +25,23 @@ function csrfCookie(token: string) {
   return `${CSRF_COOKIE}=${encodeURIComponent(token)}; SameSite=Lax; Path=/; Max-Age=604800${secure}`;
 }
 
+function expiredSessionCookie() {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
+}
+
+function expiredCsrfCookie() {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `${CSRF_COOKIE}=; SameSite=Lax; Path=/; Max-Age=0${secure}`;
+}
+
 export async function registerAuthRoutes(app: FastifyInstance) {
   app.post<{ Body: LoginBody }>('/api/auth/login', { schema: { body: { type: 'object', required: ['email', 'password'], additionalProperties: false, properties: { email: { type: 'string', minLength: 1, maxLength: 254 }, password: { type: 'string', minLength: 1, maxLength: 1024 }, workspaceId: uuidSchema } } } }, async (request, reply) => {
     if (!request.body?.email || !request.body.password) return fail(request, reply, 400, 'INVALID_LOGIN', 'email and password are required');
-    const result = await query<{ id: string; email: string; displayName: string; passwordHash: string | null; workspaceId: string | null }>(
+    const result = await query<{ id: string; email: string; displayName: string; passwordHash: string | null; workspaceId: string | null; role: string | null }>(
       `SELECT u.id, u.email, u.display_name AS "displayName", u.password_hash AS "passwordHash",
-              (SELECT workspace_id FROM memberships m WHERE m.user_id = u.id ORDER BY m.created_at LIMIT 1) AS "workspaceId"
+              (SELECT m.workspace_id FROM memberships m WHERE m.user_id = u.id ORDER BY m.created_at LIMIT 1) AS "workspaceId",
+              (SELECT m.role FROM memberships m WHERE m.user_id = u.id ORDER BY m.created_at LIMIT 1) AS "role"
          FROM users u WHERE lower(u.email) = lower($1) LIMIT 1`, [request.body.email.trim()]);
     const user = result?.rows[0];
     if (!user || !validPassword(request.body.password, user.passwordHash)) return fail(request, reply, 401, 'INVALID_CREDENTIALS', 'Invalid email or password');
@@ -43,7 +54,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     const csrfToken = issueCsrfToken();
     reply.header('set-cookie', [sessionCookie(session.token), csrfCookie(csrfToken)]);
     reply.header('x-csrf-token', csrfToken);
-    return ok(request, { user: { id: user.id, email: user.email, displayName: user.displayName }, workspaceId: request.body.workspaceId ?? user.workspaceId, expiresAt: session.expiresAt.toISOString() });
+    return ok(request, { user: { id: user.id, email: user.email, displayName: user.displayName, role: user.role }, workspaceId: request.body.workspaceId ?? user.workspaceId, expiresAt: session.expiresAt.toISOString() });
   });
 
   app.get('/api/auth/csrf', async (request, reply) => {
@@ -61,7 +72,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
   app.post('/api/auth/logout', async (request, reply) => {
     await revokeSession(request);
-    reply.header('set-cookie', 'ld_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+    reply.header('set-cookie', [expiredSessionCookie(), expiredCsrfCookie()]);
     return ok(request, { loggedOut: true });
   });
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Product, ProductFilters, ProductSelectionCategories, ProductSelectionFilterOptions, ProductSelectionPage as ProductSelectionPageResult, ProductSelectionSnapshot } from '../../features/workspace/types';
 import { apiClient } from '../../services/api-client';
 import { ProductConfirmBar } from './ProductConfirmBar';
@@ -38,6 +38,37 @@ const emptyPage = (items: Product[], page: number): ProductSelectionPageResult =
   };
 };
 
+/**
+ * filter-options 是按当前筛选范围返回的增量数据，部分真实数据源只会返回
+ * 有结果的层级，不能把空数组直接覆盖完整 categories 类目树。
+ * 这里按层级合并：有数据时使用最新范围结果，没有数据时保留上一次可用结果。
+ */
+function mergeCategoryOptions(
+  previous: ProductSelectionCategories | undefined,
+  next: ProductSelectionFilterOptions,
+): ProductSelectionCategories {
+  if (!previous) {
+    return {
+      industries: next.industries,
+      categories: next.categories,
+      subcategories: next.subcategories,
+      leafCategories: next.leafCategories,
+      source: next.source,
+      syncedAt: next.syncedAt,
+    };
+  }
+
+  return {
+    ...previous,
+    industries: next.industries.length ? next.industries : previous.industries,
+    categories: next.categories.length ? next.categories : previous.categories,
+    subcategories: next.subcategories.length ? next.subcategories : previous.subcategories,
+    leafCategories: next.leafCategories.length ? next.leafCategories : previous.leafCategories,
+    source: next.source || previous.source,
+    syncedAt: next.syncedAt ?? previous.syncedAt,
+  };
+}
+
 export function ProductSelectionPage({ selectedProductIds, listProducts = apiClient.productSelection.list, onSelectedProductIdsChange, onApplySnapshot, onConfirm }: ProductSelectionPageProps) {
   const [started, setStarted] = useState(true);
   const [industry, setIndustry] = useState('全部行业');
@@ -49,7 +80,9 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
   const [leaderboard, setLeaderboard] = useState('rank');
   const [priceRange, setPriceRange] = useState('全部GMV');
   const [categories, setCategories] = useState<ProductSelectionCategories>();
-  const filterOptionsRequested = useRef(false);
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categoriesError, setCategoriesError] = useState('');
+  const [categoriesReloadKey, setCategoriesReloadKey] = useState(0);
   const [products, setProducts] = useState<Product[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -67,23 +100,45 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
 
   useEffect(() => {
     let active = true;
+    setCategoriesLoading(true);
+    setCategoriesError('');
     apiClient.productSelection.categories()
-      .then((result) => { if (active && !filterOptionsRequested.current) setCategories(result); })
-      .catch(() => { /* 类目接口不可用时保留空选项，避免展示与接口无关的本地类目 */ });
+      .then((result) => {
+        if (!active) return;
+        setCategories(result);
+      })
+      .catch(() => {
+        if (!active) return;
+        setCategoriesError('类目加载失败，请检查服务后重试。');
+      })
+      .finally(() => { if (active) setCategoriesLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [categoriesReloadKey]);
 
   useEffect(() => {
     const filterOptionsApi = apiClient.productSelection as typeof apiClient.productSelection & ProductSelectionFilterOptionsApi;
     if (typeof filterOptionsApi.filterOptions !== 'function') return;
 
+    // 初始状态使用完整类目树。若在“全部行业/全部类目”状态也请求
+    // filter-options，某些旧数据源会返回空数组，导致完整类目被竞态结果覆盖。
+    // 只有用户实际选中行业或下级类目后，才请求有范围的筛选选项。
+    const hasCategorySelection = [industry, category, subcategory, leafCategory]
+      .some((value) => value && !value.startsWith('全部'));
+    if (!hasCategorySelection) return;
+
     let active = true;
-    filterOptionsRequested.current = true;
     filterOptionsApi.filterOptions({
       industry,
       categoryPath: [industry, category, subcategory, leafCategory],
     })
-      .then((result) => { if (active) setCategories(result); })
+      .then((result) => {
+        if (!active) return;
+        // 真实数据源可能只返回部分层级；按层级合并，禁止空数组覆盖完整类目树。
+        const hasAnyCategory = result.industries.length + result.categories.length + result.subcategories.length + result.leafCategories.length > 0;
+        if (hasAnyCategory) {
+          setCategories((previous) => mergeCategoryOptions(previous, result));
+        }
+      })
       .catch(() => {
         // filter-options 不可用时继续使用 categories 兼容结果，不伪造本地类目。
       });
@@ -164,19 +219,21 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
 
   return <>
     <div className="page-header"><div><span className="eyebrow">01 · 数据选品</span><h2>从高潜商品开始</h2><p>多级类目、统计周期和榜单类型组合筛选，快速锁定值得投入的商品</p></div><div className="inline-actions"><span className="status green">数据已更新</span><button className="btn outline" onClick={clearSelection}>清空选择</button></div></div>
-    <ProductStartCard category={industry} onCategoryChange={selectIndustry} onStart={() => { setStarted(true); logOperation('product.start'); }} />
+    <ProductFiltersPanel
+      industry={industry} category={category} subcategory={subcategory} leafCategory={leafCategory} categories={categories}
+      categoriesLoading={categoriesLoading} categoriesError={categoriesError}
+      onRetryCategories={() => setCategoriesReloadKey((current) => current + 1)}
+      period={period} leaderboard={leaderboard} priceRange={priceRange} keyword={keyword}
+      onIndustryChange={selectIndustry} onCategoryChange={selectCategory}
+      onSubcategoryChange={(value) => { setSubcategory(value); setLeafCategory('全部三级类目'); logOperation('product.filter.subcategory', value); }}
+      onLeafCategoryChange={(value) => { setLeafCategory(value); logOperation('product.filter.leaf', value); }}
+      onPeriodChange={(value) => { setPeriod(value); logOperation('product.filter.period', value); }}
+      onLeaderboardChange={(value) => { setLeaderboard(value); logOperation('product.filter.leaderboard', value); }}
+      onPriceRangeChange={(value) => { setPriceRange(value); logOperation('product.filter.gmv', value); }}
+      onKeywordChange={setKeyword} onClearCategory={() => { resetCategory(); logOperation('product.filter.category.clear'); }}
+    />
+    <ProductStartCard category={industry} onStart={() => { setStarted(true); logOperation('product.start'); }} />
     {started && <>
-      <ProductFiltersPanel
-        industry={industry} category={category} subcategory={subcategory} leafCategory={leafCategory} categories={categories}
-        period={period} leaderboard={leaderboard} priceRange={priceRange} keyword={keyword}
-        onIndustryChange={selectIndustry} onCategoryChange={selectCategory}
-        onSubcategoryChange={(value) => { setSubcategory(value); setLeafCategory('全部三级类目'); logOperation('product.filter.subcategory', value); }}
-        onLeafCategoryChange={(value) => { setLeafCategory(value); logOperation('product.filter.leaf', value); }}
-        onPeriodChange={(value) => { setPeriod(value); logOperation('product.filter.period', value); }}
-        onLeaderboardChange={(value) => { setLeaderboard(value); logOperation('product.filter.leaderboard', value); }}
-        onPriceRangeChange={(value) => { setPriceRange(value); logOperation('product.filter.gmv', value); }}
-        onKeywordChange={setKeyword} onClearCategory={() => { resetCategory(); logOperation('product.filter.category.clear'); }}
-      />
       <ProductGrid products={products} selectedProductIds={selectedProductIds} period={period} leaderboard={leaderboard} loading={loading} error={error} fallback={fallback} fallbackReason={fallbackReason} total={total} page={page} totalPages={totalPages} onPageChange={setPage} onToggleProduct={toggleProduct} />
       <section className="snapshot-panel"><div className="inline-actions"><strong>选品快照</strong><button type="button" className="btn outline" onClick={loadSnapshots} disabled={snapshotsLoading}>{snapshots.length ? '刷新优选快照' : '加载优选快照'}</button></div>{snapshotsError && <div className="empty error" role="alert">{snapshotsError}</div>}{snapshots.length > 0 && <div className="tag-list">{snapshots.map((snapshot) => <button key={snapshot.id} type="button" className="tag" onClick={() => onSelectedProductIdsChange(snapshot.productIds)}>{snapshot.name ?? snapshot.createdAt} · {snapshot.productIds.length} 个商品</button>)}{onApplySnapshot && snapshots.map((snapshot) => <button key={`apply-${snapshot.id}`} type="button" className="tag primary" onClick={() => onApplySnapshot(snapshot.productIds)} data-testid={`product.snapshot.apply.${snapshot.id}`}>进入素材推荐 · {snapshot.productIds.length} 个商品</button>)}</div>}</section>
       <ProductConfirmBar selectedCount={selectedProductIds.length} saving={savingSnapshot} snapshotSaved={snapshotSaved} onSelectAll={() => onSelectedProductIdsChange([...new Set([...selectedProductIds, ...products.map((product) => product.id)])])} onSaveSnapshot={saveSnapshot} onConfirm={onConfirm} />

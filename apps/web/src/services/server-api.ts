@@ -2109,8 +2109,18 @@ function toAppRole(input: unknown): AppRole | null {
 
 export function createServerAuth({ baseUrl, fetchImpl = fetch }: ServerApiOptions): ServerAuth {
   const root = baseUrl.replace(/\/$/, '');
+  let csrfToken: string | null = null;
   const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
-    const response = await fetchImpl(`${root}${path}`, { credentials: 'include', ...init });
+    const requestInit: RequestInit = { credentials: 'include', ...init };
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (csrfToken && !['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+      const headers = new Headers(init?.headers);
+      if (!headers.has('x-csrf-token')) headers.set('x-csrf-token', csrfToken);
+      requestInit.headers = headers;
+    }
+    const response = await fetchImpl(`${root}${path}`, requestInit);
+    const responseCsrfToken = response.headers?.get?.('x-csrf-token');
+    if (responseCsrfToken) csrfToken = responseCsrfToken;
     let body: ApiEnvelope<T>;
     try {
       body = await response.json() as ApiEnvelope<T>;
@@ -2134,8 +2144,8 @@ export function createServerAuth({ baseUrl, fetchImpl = fetch }: ServerApiOption
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
       });
-      const me = await request<AuthUserPayload>('/api/auth/me');
-      return map({ ...me, workspaceId: data.workspaceId ?? me.workspaceId ?? null });
+      // 登录接口已经返回当前用户，直接使用响应中的 user，避免浏览器 cookie 尚未及时写入时被 /me 的 401 阻断登录流程。
+      return map({ ...data.user, workspaceId: data.workspaceId ?? data.user.workspaceId ?? null });
     },
     async logout() {
       await request<{ loggedOut: boolean }>('/api/auth/logout', {
@@ -2143,6 +2153,7 @@ export function createServerAuth({ baseUrl, fetchImpl = fetch }: ServerApiOption
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
       });
+      csrfToken = null;
     },
     async me() {
       try {

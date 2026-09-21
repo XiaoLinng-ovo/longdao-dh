@@ -4,6 +4,7 @@ import type { PersistedWorkflow } from '../../app/types';
 import { navigationItems } from './navigation';
 import { useGlobalStore } from '../../app/providers/global-store';
 import { useAuthSession } from '../../features/auth/auth-session';
+import { queryClient } from '../../app/providers/query-provider';
 
 const roleLabels: Record<Role, string> = {
   brand_operator: '品牌运营 · 陈国军',
@@ -12,16 +13,18 @@ const roleLabels: Record<Role, string> = {
   platform_admin: '平台管理员 · 陈国军',
 };
 
-export function AppShell({ children, role, state, notify }: {
+export function AppShell({ children, role, state, notify, resetPlatformState }: {
   children: React.ReactNode;
   role: Role;
   state: PersistedWorkflow;
   notify: (message: string) => void;
+  resetPlatformState?: () => void;
 }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { mode, session, logout } = useAuthSession();
   const isSyncingWorkspaceData = useGlobalStore((store) => store.workspaceDataRefreshing);
+  const setCurrentWorkspace = useGlobalStore((store) => store.setCurrentWorkspace);
   const workspaceName = useGlobalStore((store) => store.currentWorkspace?.name ?? '龙道数据集团');
   const current = navigationItems.find((item) => item.path === location.pathname);
   const workflowItems = navigationItems.filter((item) => item.step);
@@ -35,6 +38,10 @@ export function AppShell({ children, role, state, notify }: {
     try {
       await logout();
     } finally {
+      // 退出后清理账号级业务状态，避免下一个账号继承上一个账号的数据。
+      resetPlatformState?.();
+      queryClient.clear();
+      setCurrentWorkspace(null);
       navigate('/', { replace: true });
     }
   };

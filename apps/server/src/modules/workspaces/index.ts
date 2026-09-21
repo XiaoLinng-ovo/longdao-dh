@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { getSessionUser, updateSessionWorkspace } from '../../infrastructure/session.js';
+import { getSessionUser } from '../../infrastructure/session.js';
 import { query } from '../../infrastructure/postgres.js';
 import { HttpError, workspaceUser } from '../../infrastructure/http.js';
 import { fail, ok } from '../../types.js';
@@ -12,6 +12,8 @@ export async function registerWorkspaceRoutes(app: FastifyInstance) {
     return ok(request, result?.rows ?? []);
   });
 
+  // 当前产品是单一登录上下文：账号权限来自登录会话，不允许在平台内切换工作空间。
+  // 保留旧路由以便旧客户端得到明确错误，但绝不再修改 session.workspace_id。
   app.post<{ Params: { id: string } }>('/api/v1/workspaces/:id/select', {
     schema: {
       params: {
@@ -22,10 +24,7 @@ export async function registerWorkspaceRoutes(app: FastifyInstance) {
       },
     },
   }, async (request) => {
-    const user = await workspaceUser(request);
-    const membership = await query(`SELECT workspace_id, role FROM memberships WHERE user_id=$1 AND workspace_id=$2`, [user.id, request.params.id]);
-    if (!membership?.rows[0]) throw new HttpError(404, 'WORKSPACE_NOT_FOUND');
-    await updateSessionWorkspace(request, request.params.id);
-    return ok(request, { workspaceId: membership.rows[0].workspace_id, role: membership.rows[0].role });
+    await workspaceUser(request);
+    throw new HttpError(410, 'WORKSPACE_SWITCHING_DISABLED', '工作空间不能在平台内切换，请退出当前账号后重新登录。');
   });
 }

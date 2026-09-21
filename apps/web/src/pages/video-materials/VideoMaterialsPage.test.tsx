@@ -32,6 +32,30 @@ describe('VideoMaterialsPage', () => {
     unmount();
   });
 
+  it('用卡片点击切换素材筛选，而不是依赖原生下拉', async () => {
+    const listVideos = vi.fn().mockResolvedValue([
+      { id: 'v1', productId: 'p1', title: '卡片筛选素材', creatorName: '测试达人', platform: '抖音', views: 100000, conversionRate: 6.2, durationSeconds: 25 },
+    ]);
+
+    render(<VideoMaterialsPage selectedProductIds={['p1']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('video.card.v1')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('video.platform.card.小红书'));
+    fireEvent.click(screen.getByTestId('video.sort.card.conversion'));
+    fireEvent.click(screen.getByTestId('video.period.card.近15天'));
+    fireEvent.click(screen.getByTestId('video.creator.card.头部达人'));
+    fireEvent.click(screen.getByTestId('video.duration.card.15-30秒'));
+
+    expect(screen.getByTestId('video.platform.card.小红书')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('video.sort.card.conversion')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('video.period.card.近15天')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('video.creator.card.头部达人')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('video.duration.card.15-30秒')).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => expect(listVideos).toHaveBeenLastCalledWith(expect.objectContaining({
+      platform: '小红书', sort: 'conversion', period: '近15天', creatorLevel: '头部达人', duration: '15-30秒',
+    })));
+    expect(screen.getAllByRole('combobox').every((element) => element.classList.contains('video-filter-compat'))).toBe(true);
+  });
   it('keeps displayed materials constrained to the selected products', async () => {
     const listVideos = vi.fn().mockResolvedValue([
       { id: 'v1', productId: 'p1', title: '选中商品素材', creatorName: '达人一', platform: '抖音', views: 100000, conversionRate: 5.5, durationSeconds: 30 },

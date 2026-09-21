@@ -19,6 +19,48 @@ function formatDate(value: string | null | undefined): string {
   return new Date(value).toLocaleString('zh-CN');
 }
 
+
+type AccessChoice = { value: string; label: string; description: string };
+
+function AccessChoiceCards({
+  label, value, options, onChange, testIdPrefix,
+}: {
+  label: string;
+  value: string;
+  options: AccessChoice[];
+  onChange(value: string): void;
+  testIdPrefix: string;
+}) {
+  return (
+    <section className="selection-card-field access-choice-field" aria-labelledby={`${testIdPrefix}-heading`}>
+      <div className="selection-card-heading"><span id={`${testIdPrefix}-heading`}>{label}</span><small>点击卡片选择</small></div>
+      <div className="selection-card-grid access-choice-grid" role="group" aria-label={label}>
+        {options.filter((option) => option.value).map((option) => {
+          const selected = option.value === value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className={`selection-card${selected ? ' selected' : ''}`}
+              aria-label={option.label}
+              aria-pressed={selected}
+              data-testid={`${testIdPrefix}.card.${option.value}`}
+              onClick={() => onChange(option.value)}
+            >
+              <span className="selection-card-icon" aria-hidden="true">{selected ? '✓' : '○'}</span>
+              <span className="selection-card-content"><strong>{option.label}</strong><small>{option.description}</small></span>
+            </button>
+          );
+        })}
+        {!options.some((option) => option.value) && <div className="selection-card-empty" role="status">暂无可选{label}</div>}
+      </div>
+      <select className="selection-card-compat" aria-label={label} data-testid={testIdPrefix} value={value} onChange={(event) => onChange(event.target.value)}>
+        {options.map((option) => <option key={option.value || 'empty'} value={option.value}>{option.label}</option>)}
+      </select>
+    </section>
+  );
+}
+
 export function BrandAccessGrantsPage() {
   const { client } = usePlatformDataContext();
   const queryClient = useQueryClient();
@@ -87,20 +129,26 @@ export function BrandAccessGrantsPage() {
       />
 
       <form className="toolbar" onSubmit={handleSubmit}>
-        <label>
-          被授权工作空间
-          <select aria-label="被授权工作空间" value={draft.granteeWorkspaceId} onChange={(event) => setDraft((current) => ({ ...current, granteeWorkspaceId: event.target.value }))}>
-            <option value="">请选择工作空间</option>
-            {granteeWorkspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
-          </select>
-        </label>
-        <label>
-          品牌
-          <select aria-label="品牌" value={draft.brandId} onChange={(event) => setDraft((current) => ({ ...current, brandId: event.target.value }))}>
-            <option value="">请选择品牌</option>
-            {brands.map((brand) => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
-          </select>
-        </label>
+        <AccessChoiceCards
+          label="被授权工作空间"
+          value={draft.granteeWorkspaceId}
+          options={[
+            { value: '', label: '请选择工作空间', description: '选择接收品牌数据的工作空间' },
+            ...granteeWorkspaces.map((workspace) => ({ value: workspace.id, label: workspace.name, description: '授予品牌数据访问权限' })),
+          ]}
+          onChange={(value) => setDraft((current) => ({ ...current, granteeWorkspaceId: value }))}
+          testIdPrefix="brand.access.grantee"
+        />
+        <AccessChoiceCards
+          label="品牌"
+          value={draft.brandId}
+          options={[
+            { value: '', label: '请选择品牌', description: '选择需要授权的品牌' },
+            ...brands.map((brand) => ({ value: brand.id, label: brand.name, description: '授权该品牌的数据访问范围' })),
+          ]}
+          onChange={(value) => setDraft((current) => ({ ...current, brandId: value }))}
+          testIdPrefix="brand.access.brand"
+        />
         <label>
           开始时间
           <input type="datetime-local" value={draft.startsAt} onChange={(event) => setDraft((current) => ({ ...current, startsAt: event.target.value }))} />

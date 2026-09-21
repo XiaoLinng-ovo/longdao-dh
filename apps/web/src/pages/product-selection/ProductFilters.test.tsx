@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import type { ProductSelectionCategories } from '../../features/workspace/types';
 import { ProductFilters } from './ProductFilters';
 
@@ -28,7 +29,14 @@ const categories: ProductSelectionCategories = {
   source: 'server',
 };
 
-const valuesOf = (label: string) => Array.from(within(screen.getByLabelText(label)).getAllByRole('option')).map((option) => option.textContent);
+/** 卡片筛选没有原生 select，按层级标题定位对应卡片组并读取卡片名称。 */
+const valuesOf = (label: string) => {
+  // 类目组和淘宝分类组都包含“行业”文案，限定四级标题避免定位到快捷入口标题。
+  const heading = screen.getByRole('heading', { name: new RegExp(`${label}$`), level: 4 });
+  const group = heading.closest('section');
+  if (!group) throw new Error(`找不到筛选卡片组：${label}`);
+  return within(group).getAllByRole('button').map((button) => within(button).getByRole('strong').textContent);
+};
 
 const baseProps = {
   industry: '全部行业',
@@ -77,7 +85,7 @@ describe('ProductFilters', () => {
   it('选择一级类目且保持全部二级类目时，三级类目只来自当前一级类目', () => {
     const { rerender } = render(<ProductFilters {...baseProps} industry="办公" category="办公设备" />);
 
-    fireEvent.change(screen.getByLabelText('二级类目'), { target: { value: '投影机' } });
+    fireEvent.click(screen.getByTestId('product.category.card.subcategory.投影机'));
     expect(baseProps.onSubcategoryChange).toHaveBeenCalledWith('投影机');
 
     rerender(<ProductFilters {...baseProps} industry="办公" category="办公设备" subcategory="投影机" />);
@@ -95,13 +103,13 @@ describe('ProductFilters', () => {
     );
 
     expect(valuesOf('三级类目')).toEqual(['全部三级类目', '家用投影仪']);
-    fireEvent.change(screen.getByLabelText('三级类目'), { target: { value: '家用投影仪' } });
+    fireEvent.click(screen.getByTestId('product.category.card.leaf.家用投影仪'));
     expect(onLeafCategoryChange).toHaveBeenCalledWith('家用投影仪');
 
     rerender(
       <ProductFilters {...baseProps} onLeafCategoryChange={onLeafCategoryChange} industry="办公" category="办公设备" subcategory="投影机" leafCategory="家用投影仪" />,
     );
-    expect(screen.getByLabelText('三级类目')).toHaveValue('家用投影仪');
+    expect(screen.getByTestId('product.category.card.leaf.家用投影仪')).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('通过类目卡片点击可以逐级选择行业、一级、二级和三级类目', () => {
@@ -240,10 +248,123 @@ describe('ProductFilters', () => {
     expect(onIndustryChange).toHaveBeenCalledWith('全部行业');
   });
 
-  it('GMV 区间筛选只通过受控回调提交真实选项', () => {
-    render(<ProductFilters {...baseProps} />);
+
+  it('通过受控状态验证行业到三级类目的完整点击联动，并在清空后恢复全部范围', () => {
+    const onIndustryChange = vi.fn();
+    const onCategoryChange = vi.fn();
+    const onSubcategoryChange = vi.fn();
+    const onLeafCategoryChange = vi.fn();
+    const onClearCategory = vi.fn();
+
+    function Harness() {
+      const [selection, setSelection] = useState({
+        industry: '全部行业',
+        category: '全部一级类目',
+        subcategory: '全部二级类目',
+        leafCategory: '全部三级类目',
+      });
+      const updateIndustry = (value: string) => {
+        onIndustryChange(value);
+        setSelection({ industry: value, category: '全部一级类目', subcategory: '全部二级类目', leafCategory: '全部三级类目' });
+      };
+      const updateCategory = (value: string) => {
+        onCategoryChange(value);
+        setSelection((current) => ({ ...current, category: value, subcategory: '全部二级类目', leafCategory: '全部三级类目' }));
+      };
+      const updateSubcategory = (value: string) => {
+        onSubcategoryChange(value);
+        setSelection((current) => ({ ...current, subcategory: value, leafCategory: '全部三级类目' }));
+      };
+      const updateLeaf = (value: string) => {
+        onLeafCategoryChange(value);
+        setSelection((current) => ({ ...current, leafCategory: value }));
+      };
+      const clear = () => {
+        onClearCategory();
+        setSelection({ industry: '全部行业', category: '全部一级类目', subcategory: '全部二级类目', leafCategory: '全部三级类目' });
+      };
+      return <ProductFilters
+        {...baseProps}
+        {...selection}
+        onIndustryChange={updateIndustry}
+        onCategoryChange={updateCategory}
+        onSubcategoryChange={updateSubcategory}
+        onLeafCategoryChange={updateLeaf}
+        onClearCategory={clear}
+      />;
+    }
+
+    render(<Harness />);
+
+    fireEvent.click(screen.getByTestId('product.category.card.industry.办公'));
+    expect(onIndustryChange).toHaveBeenCalledWith('办公');
+    expect(screen.getByTestId('product.category.card.category.办公设备')).toBeInTheDocument();
+    expect(screen.queryByTestId('product.category.card.category.护肤')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('product.category.card.category.办公设备'));
+    expect(onCategoryChange).toHaveBeenCalledWith('办公设备');
+    expect(screen.getByTestId('product.category.card.subcategory.投影机')).toBeInTheDocument();
+    expect(screen.queryByTestId('product.category.card.subcategory.办公用纸')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('product.category.card.subcategory.投影机'));
+    expect(onSubcategoryChange).toHaveBeenCalledWith('投影机');
+    expect(screen.getByTestId('product.category.card.leaf.家用投影仪')).toBeInTheDocument();
+    expect(screen.queryByTestId('product.category.card.leaf.激光打印机')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('product.category.card.leaf.家用投影仪'));
+    expect(onLeafCategoryChange).toHaveBeenCalledWith('家用投影仪');
+    expect(screen.getByTestId('product.category.card.leaf.家用投影仪')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByTestId('product.category.clear'));
+    expect(onClearCategory).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('product.category.card.industry.全部行业')).toHaveAttribute('aria-pressed', 'true');
+    // 清除后恢复全部类目范围，四级卡片保持可见，避免用户误以为类目数据丢失。
+    expect(screen.getByTestId('product.category.card.category.办公设备')).toBeInTheDocument();
+    expect(screen.getByTestId('product.category.card.subcategory.投影机')).toBeInTheDocument();
+    expect(screen.getByTestId('product.category.card.leaf.家用投影仪')).toBeInTheDocument();
+    // 新版卡片始终展示可用范围，不再用“请先选择”占位内容替代下级类目。
+    expect(screen.queryByText('请先选择行业')).not.toBeInTheDocument();
+    expect(screen.queryByText('请先选择一级类目')).not.toBeInTheDocument();
+    expect(screen.queryByText('请先选择二级类目')).not.toBeInTheDocument();
+    expect(screen.getByText('当前路径：全部类目')).toBeInTheDocument();
+  });
+  it('统计周期和榜单类型使用卡片点击并标记当前选项', () => {
+    const onPeriodChange = vi.fn();
+    const onLeaderboardChange = vi.fn();
+    render(<ProductFilters {...baseProps} onPeriodChange={onPeriodChange} onLeaderboardChange={onLeaderboardChange} />);
+
+    expect(screen.getByTestId('product.filter.period.近7天')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('product.filter.leaderboard.rank')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByTestId('product.filter.period.近30天'));
+    fireEvent.click(screen.getByTestId('product.filter.leaderboard.gmv'));
+
+    expect(onPeriodChange).toHaveBeenCalledWith('近30天');
+    expect(onLeaderboardChange).toHaveBeenCalledWith('gmv');
+  });
+
+  it('GMV 区间使用卡片点击并标记当前选项', () => {
+    const onPriceRangeChange = vi.fn();
+    render(<ProductFilters {...baseProps} onPriceRangeChange={onPriceRangeChange} />);
 
     expect(valuesOf('GMV区间')).toEqual(['全部GMV', '0-50K', '50-200K', '200-500K', '500K以上']);
-    fireEvent.change(screen.getByLabelText('GMV区间'), { target: { value: '200-500K' } });
-    expect(baseProps.onPriceRangeChange).toHaveBeenCalledWith('200-500K');
+    expect(screen.getByTestId('product.filter.price.全部GMV')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByTestId('product.filter.price.200-500K'));
+    expect(onPriceRangeChange).toHaveBeenCalledWith('200-500K');
+
+    fireEvent.click(screen.getByTestId('product.filter.price.500K以上'));
+    expect(onPriceRangeChange).toHaveBeenCalledWith('500K以上');
   });
+
+
+it('展示淘宝分类组卡片，并可点击分类组中的行业快速定位', () => {
+  const onIndustryChange = vi.fn();
+  render(<ProductFilters {...baseProps} onIndustryChange={onIndustryChange} />);
+
+  expect(screen.getByTestId('product.category-group.card.3')).toHaveTextContent('家具 / 家装 / 家居 / 厨具');
+  expect(screen.getByTestId('product.category-group.industry.家具')).toHaveAttribute('aria-pressed', 'false');
+
+  fireEvent.click(screen.getByTestId('product.category-group.industry.家具'));
+  expect(onIndustryChange).toHaveBeenCalledWith('家具');
+});

@@ -80,6 +80,28 @@ function GenerationVersionList({ taskId }: { taskId: string }) {
   );
 }
 
+type FilterCardOption = { value: string; label: string; description: string };
+
+function FilterCardGroup({ label, hint, value, options, testId, onChange }: { label: string; hint: string; value: string; options: FilterCardOption[]; testId: string; onChange: (value: string) => void }) {
+  return (
+    <div className="selection-card-field" data-testid={`${testId}.group`}>
+      <div className="selection-card-heading"><span>{label}</span><small>{hint}</small></div>
+      <div className="selection-card-grid" role="group" aria-label={label}>
+        {options.map((option) => {
+          const selected = option.value === value;
+          return <button key={option.value || 'all'} type="button" className={`selection-card${selected ? ' selected' : ''}`} aria-pressed={selected} data-testid={`${testId}.card.${option.value || 'all'}`} onClick={() => onChange(option.value)}>
+            <span className="selection-card-icon" aria-hidden="true">{selected ? '✓' : '○'}</span>
+            <span className="selection-card-content"><strong>{option.label}</strong><small>{option.description}</small></span>
+          </button>;
+        })}
+      </div>
+      <select className="selection-card-compat" aria-label={`${label}兼容选择器`} value={value} onChange={(event) => onChange(event.target.value)} data-testid={testId}>
+        {options.map((option) => <option key={option.value || 'all'} value={option.value}>{option.label}</option>)}
+      </select>
+    </div>
+  );
+}
+
 const TASK_TYPE_OPTIONS = [
   { value: '', label: '全部类型' },
   { value: 'frame-analysis', label: '镜头拆解' },
@@ -150,20 +172,24 @@ export function GenerationTasksPage() {
       </div>
 
       <div className="filter-card">
-        <div className="filter-row">
-          <label>
-            任务类型
-            <select value={typeFilter} onChange={(event) => { setTypeFilter(event.target.value); resetToFirstPage(); }} data-testid="generation.filter.type">
-              {TASK_TYPE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </label>
-          <label>
-            任务状态
-            <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); resetToFirstPage(); }} data-testid="generation.filter.status">
-              {TASK_STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </label>
-          <span className="muted">共 {tasks.length} 条本页记录</span>
+        <div className="filter-row generation-filter-row">
+          <FilterCardGroup
+            label="任务类型"
+            hint="按生成链路筛选"
+            value={typeFilter}
+            options={TASK_TYPE_OPTIONS.map((option) => ({ ...option, description: option.value ? '查看该类型的异步任务' : '查看全部生成任务' }))}
+            testId="generation.filter.type"
+            onChange={(value) => { setTypeFilter(value); resetToFirstPage(); }}
+          />
+          <FilterCardGroup
+            label="任务状态"
+            hint="按执行状态筛选"
+            value={statusFilter}
+            options={TASK_STATUS_OPTIONS.map((option) => ({ ...option, description: option.value ? '查看该状态的任务' : '查看全部状态' }))}
+            testId="generation.filter.status"
+            onChange={(value) => { setStatusFilter(value); resetToFirstPage(); }}
+          />
+          <span className="muted generation-filter-count">共 {tasks.length} 条本页记录</span>
         </div>
       </div>
 
