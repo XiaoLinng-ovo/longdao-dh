@@ -84,21 +84,13 @@ type FilterCardOption = { value: string; label: string; description: string };
 
 function FilterCardGroup({ label, hint, value, options, testId, onChange }: { label: string; hint: string; value: string; options: FilterCardOption[]; testId: string; onChange: (value: string) => void }) {
   return (
-    <div className="selection-card-field" data-testid={`${testId}.group`}>
-      <div className="selection-card-heading"><span>{label}</span><small>{hint}</small></div>
-      <div className="selection-card-grid" role="group" aria-label={label}>
-        {options.map((option) => {
-          const selected = option.value === value;
-          return <button key={option.value || 'all'} type="button" className={`selection-card${selected ? ' selected' : ''}`} aria-pressed={selected} data-testid={`${testId}.card.${option.value || 'all'}`} onClick={() => onChange(option.value)}>
-            <span className="selection-card-icon" aria-hidden="true">{selected ? '✓' : '○'}</span>
-            <span className="selection-card-content"><strong>{option.label}</strong><small>{option.description}</small></span>
-          </button>;
-        })}
-      </div>
-      <select className="selection-card-compat" aria-label={`${label}兼容选择器`} value={value} onChange={(event) => onChange(event.target.value)} data-testid={testId}>
+    <label className="selection-module" data-testid={`${testId}.group`}>
+      <span className="selection-module-heading"><span>{label}</span><small>{hint}</small></span>
+      <select className="ui-select selection-module-select" aria-label={label} value={value} onChange={(event) => onChange(event.target.value)} data-testid={testId}>
         {options.map((option) => <option key={option.value || 'all'} value={option.value}>{option.label}</option>)}
       </select>
-    </div>
+      <small className="selection-module-note">{options.find((option) => option.value === value)?.description ?? hint}</small>
+    </label>
   );
 }
 
@@ -165,7 +157,7 @@ export function GenerationTasksPage() {
     <div className="page-card">
       <div className="page-header">
         <div>
-          <span className="eyebrow">07 · 生成任务</span>
+          <span className="eyebrow">生成任务</span>
           <h2>追踪并恢复 AI 生成任务</h2>
           <p>查看异步生成进度，快速撤销排队任务或重新投递失败任务，并核对每个版本的模型、Prompt、上游输入与成本。</p>
         </div>
@@ -266,16 +258,20 @@ export function GenerationTasksPage() {
       )}
 
       {tasks.some((task) => task.errorMessage) && (
-        <div className="notice-panel error" role="alert">
-          <strong>错误任务</strong>
-          {tasks.filter((task) => task.errorMessage).map((task) => (
-            <div key={task.id}>
-              <span>{task.id}</span>
-              <span>{task.errorCode || 'TASK_FAILED'}</span>
-              <span>{task.errorMessage}</span>
-            </div>
-          ))}
-        </div>
+        <section className="notice-panel error" role="alert">
+          <div className="notice-panel-heading"><strong>错误任务</strong><small>失败原因按任务逐条展示</small></div>
+          <div className="generation-error-list">
+            {tasks.filter((task) => task.errorMessage).map((task) => (
+              <article className="generation-error-item" key={task.id}>
+                <div className="generation-error-meta">
+                  <span className="generation-error-id">{task.id}</span>
+                  <span className="generation-error-code">{task.errorCode || 'TASK_FAILED'}</span>
+                </div>
+                <p>{task.errorMessage}</p>
+              </article>
+            ))}
+          </div>
+        </section>
       )}
 
       {(cancelMutation.isError || retryMutation.isError) && <div className="toast error" role="status">操作失败，请稍后重试</div>}

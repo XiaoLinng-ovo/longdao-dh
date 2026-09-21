@@ -204,7 +204,7 @@ export function SchemaFormTableDemo() {
                 </fieldset>
                 <label>
                   当前商品
-                  <select {...register('activeProductId')}>
+                  <select className="ui-select" {...register('activeProductId')}>
                     <option value="">请选择当前商品</option>
                     {productOptions.map((id) => <option key={id} value={id}>商品 {id}</option>)}
                   </select>

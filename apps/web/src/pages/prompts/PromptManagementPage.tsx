@@ -11,6 +11,10 @@ const kindLabels: Record<PromptKind, string> = {
   'review': '人工审核',
 };
 
+function formatDate(value: string): string {
+  return new Date(value).toLocaleString('zh-CN', { hour12: false });
+}
+
 
 type PromptChoice = { value: string; label: string; description: string };
 
@@ -25,36 +29,14 @@ function PromptChoiceCards({
   ariaLabel: string;
 }) {
   return (
-    <section className="selection-card-field prompt-choice-field" aria-labelledby={`${testIdPrefix}-heading`}>
-      <div className="selection-card-heading"><span id={`${testIdPrefix}-heading`}>{label}</span><small>点击卡片选择</small></div>
-      <div className="selection-card-grid prompt-choice-grid" role="group" aria-label={ariaLabel}>
-        {options.map((option) => {
-          const selected = option.value === value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              className={`selection-card${selected ? ' selected' : ''}`}
-              aria-label={option.label}
-              aria-pressed={selected}
-              data-testid={`${testIdPrefix}.card.${option.value}`}
-              onClick={() => onChange(option.value)}
-            >
-              <span className="selection-card-icon" aria-hidden="true">{selected ? '✓' : '○'}</span>
-              <span className="selection-card-content"><strong>{option.label}</strong><small>{option.description}</small></span>
-            </button>
-          );
-        })}
-      </div>
-      <select className="selection-card-compat" aria-label={`${label}兼容选择器`} data-testid={testIdPrefix} value={value} onChange={(event) => onChange(event.target.value)}>
+    <label className="selection-module prompt-choice-field" aria-label={ariaLabel} data-testid={`${testIdPrefix}.group`}>
+      <span className="selection-module-heading"><span>{label}</span><small>下拉选择</small></span>
+      <select className="ui-select selection-module-select" aria-label={label} data-testid={testIdPrefix} value={value} onChange={(event) => onChange(event.target.value)}>
         {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
-    </section>
+      <small className="selection-module-note">{options.find((option) => option.value === value)?.description ?? '请选择模板类型'}</small>
+    </label>
   );
-}
-
-function formatDate(value: string): string {
-  return new Date(value).toLocaleString('zh-CN', { hour12: false });
 }
 
 export function PromptManagementPage() {
@@ -139,7 +121,7 @@ export function PromptManagementPage() {
 
   return <>
     <PageHeader
-      eyebrow="06 · 提示词管理"
+      eyebrow="提示词管理"
       title="统一维护生成链路中的提示词版本"
       description="按镜头拆解、分镜脚本、成品视频、批量裂变、人工审核沉淀可审计的 Prompt 模板"
       actions={<button className="btn" onClick={create}>＋ 新建模板</button>}

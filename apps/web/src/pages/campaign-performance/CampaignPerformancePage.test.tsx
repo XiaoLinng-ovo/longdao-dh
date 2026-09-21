@@ -135,7 +135,7 @@ describe('CampaignPerformancePage', () => {
     await screen.findAllByText('爆品增长计划');
     await waitFor(() => expect(screen.getAllByText('order-1').length).toBeGreaterThan(0));
 
-    fireEvent.click(screen.getByRole('button', { name: '归因明细' }));
+    fireEvent.change(screen.getByTestId('campaign.performance.mode'), { target: { value: 'attributions' } });
     await waitFor(() => expect(screen.getAllByText('attr-1').length).toBeGreaterThan(0));
     expect(screen.getByText('click')).toBeInTheDocument();
   });
@@ -151,7 +151,7 @@ describe('CampaignPerformancePage', () => {
   it('shows campaign metric rows after switching to sync metrics', async () => {
     renderPage(createClient());
     await screen.findAllByText('爆品增长计划');
-    fireEvent.click(screen.getByRole('button', { name: '同步指标' }));
+    fireEvent.change(screen.getByTestId('campaign.performance.mode'), { target: { value: 'metrics' } });
     await waitFor(() => expect(screen.getByText('120,000')).toBeInTheDocument());
     expect(screen.getByText('¥21,000.00')).toBeInTheDocument();
   });

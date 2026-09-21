@@ -465,7 +465,7 @@ export function AdflowPage({ state, patch, notify }: Props) {
   const serverCandidateEmpty = apiMode === 'server' && candidateLoaded && !candidateLoading && selectableVideos.length === 0;
 
   return <>
-    <div className="page-header"><div><span className="eyebrow">04 · 投流计划</span><h2>智能投放计划</h2><p>基于爆款商品和裂变素材，一键生成可落地的投流计划</p></div><span className="status green">账户余额充足</span></div>
+    <div className="page-header"><div><span className="eyebrow">投流计划</span><h2>智能投放计划</h2><p>基于爆款商品和裂变素材，一键生成可落地的投流计划</p></div><span className="status green">账户余额充足</span></div>
     {serverCandidateEmpty ? <div className="status amber" role="status">暂无审核通过的视频素材，请先到审核中心通过裂变素材，再返回创建投流计划。</div> : null}
     {apiMode === 'server' && candidateLoading ? <div className="status blue" role="status">正在加载可投放商品与审核通过素材...</div> : null}
     <div className="form-grid three-col">

@@ -78,7 +78,7 @@ export function AdAccountsPage() {
   return (
     <div className="page-card">
       <PageHeader
-        eyebrow="16 · 广告账户"
+        eyebrow="广告账户"
         title="广告账户管理"
         description="维护各投放平台的外部广告账户，投流计划将引用这些账户进行预算与消耗核销。"
       />

@@ -122,24 +122,32 @@ export function AiModelConfigSection() {
 
   async function handleTestModels() {
     const baseUrl = normalizeBaseUrl(form.baseUrl);
+    const apiKey = form.apiKey.trim();
     if (!baseUrl) {
       notify('请先填写 Base URL。', true);
+      return;
+    }
+    // 编辑已有配置时，后端只返回脱敏后的 API Key，不能把原密钥回传到浏览器。
+    // 因此测试拉取必须重新输入密钥，避免把“空密钥”误报成网络故障。
+    if (!apiKey) {
+      notify(form.id ? '当前配置的 API Key 已脱敏，请重新输入 API Key 后再测试。' : '请先填写 API Key。', true);
       return;
     }
     setTesting(true);
     setMessage('');
     try {
-      const result = await client.aiModels.testModels({ baseUrl, apiKey: form.apiKey });
+      const result = await client.aiModels.testModels({ baseUrl, apiKey });
       const list = result.models ?? [];
       setModels(list);
       if (list.length === 0) {
-        notify('拉取成功，但没有返回模型列表。', true);
+        notify('接口已连通，但没有返回可用模型。');
       } else if (!form.model) {
         setForm((current) => ({ ...current, model: list[0].id }));
       }
       notify(`成功拉取 ${list.length} 个模型。`);
-    } catch {
-      notify('拉取模型失败，请检查 Base URL、API Key 或网络。', true);
+    } catch (error) {
+      const detail = error instanceof Error && error.message ? `：${error.message}` : '';
+      notify(`拉取模型失败${detail}`, true);
     } finally {
       setTesting(false);
     }

@@ -100,7 +100,7 @@ async function loadLatestStructuredOutput(taskId: string): Promise<Record<string
   }
 }function PageHeader({ actions }: { actions?: ReactNode }) {
   return <div className="page-header">
-    <div><span className="eyebrow">03 · 裂变短视频</span><h2>让一条内容变成一组增长素材</h2><p>单帧分析、AI 分镜与视频裂变协同生成商品专属内容</p></div>
+    <div><span className="eyebrow">裂变短视频</span><h2>让一条内容变成一组增长素材</h2><p>单帧分析、AI 分镜与视频裂变协同生成商品专属内容</p></div>
     <div className="page-actions">{actions}</div>
   </div>;
 }

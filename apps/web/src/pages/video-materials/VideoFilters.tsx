@@ -4,55 +4,38 @@ import { CREATOR_LEVELS, VIDEO_DURATIONS, VIDEO_PERIODS, VIDEO_PLATFORMS, VIDEO_
 interface Props {
   platform: string; sort: VideoFiltersType['sort']; period: string; creatorLevel: string; duration: string; keyword: string; favoriteOnly: boolean; safeOnly: boolean; highScoreOnly: boolean;
   onPlatformChange(value: string): void; onSortChange(value: VideoFiltersType['sort']): void; onPeriodChange(value: string): void;
-  onCreatorLevelChange(value: string): void; onDurationChange(value: string): void; onKeywordChange(value: string): void; onFavoriteOnlyChange(): void; onSafeOnlyChange(): void; onHighScoreOnlyChange(): void;
+  onCreatorLevelChange(value: string): void; onDurationChange(value: string): void; onKeywordChange(value: string): void; onFavoriteOnlyChange(value: boolean): void; onSafeOnlyChange(value: boolean): void; onHighScoreOnlyChange(value: boolean): void;
 }
 
-type FilterChoiceGroupProps = {
+type FilterSelectProps = {
   label: string;
   hint: string;
   values: readonly string[];
   value: string;
-  testIdPrefix: string;
+  testId: string;
   onChange(value: string): void;
   optionLabel?(value: string): string;
 };
 
-function FilterChoiceGroup({ label, hint, values, value, testIdPrefix, onChange, optionLabel = (item) => item }: FilterChoiceGroupProps) {
+function FilterSelect({ label, hint, values, value, testId, onChange, optionLabel = (item) => item }: FilterSelectProps) {
   return (
-    <div className="video-filter-choice-group" data-testid={`${testIdPrefix}.group`}>
-      <div className="video-filter-choice-heading">
-        <span>{label}</span>
+    <label className="video-filter-select-group">
+      <span className="video-filter-select-heading">
+        <strong>{label}</strong>
         <small>{hint}</small>
-      </div>
-      <div className="video-filter-choice-grid" role="group" aria-label={label}>
-        {values.map((item) => {
-          const selected = item === value;
-          return (
-            <button
-              key={item}
-              type="button"
-              className={`video-filter-choice-card${selected ? ' selected' : ''}`}
-              aria-pressed={selected}
-              data-testid={`${testIdPrefix}.card.${item}`}
-              onClick={() => onChange(item)}
-            >
-              <span aria-hidden="true">{selected ? '✓' : '○'}</span>
-              <strong>{optionLabel(item)}</strong>
-            </button>
-          );
-        })}
-      </div>
-      {/* 隐藏兼容选择器保留原有自动化入口，不作为用户界面展示。 */}
-      <select
-        className="video-filter-compat"
-        aria-label={`${label}兼容选择器`}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        data-testid={testIdPrefix === 'video.platform' ? 'video.filter' : `${testIdPrefix}.compat`}
-      >
-        {values.map((item) => <option key={item} value={item}>{optionLabel(item)}</option>)}
-      </select>
-    </div>
+      </span>
+      <span className="video-filter-select-wrap">
+        <select
+          className="ui-select video-filter-select"
+          aria-label={label}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          data-testid={testId}
+        >
+          {values.map((item) => <option key={item} value={item}>{optionLabel(item)}</option>)}
+        </select>
+      </span>
+    </label>
   );
 }
 
@@ -60,17 +43,39 @@ const SORT_VALUES = VIDEO_SORT_OPTIONS.map(([value]) => value) as readonly Video
 const SORT_LABELS = new Map(VIDEO_SORT_OPTIONS);
 
 export function VideoFilters({ platform, sort, period, creatorLevel, duration, keyword, favoriteOnly, safeOnly, highScoreOnly, onPlatformChange, onSortChange, onPeriodChange, onCreatorLevelChange, onDurationChange, onKeywordChange, onFavoriteOnlyChange, onSafeOnlyChange, onHighScoreOnlyChange }: Props) {
-  return <section className="card filter-card"><div className="card-body"><div className="video-filter-layout">
-    <FilterChoiceGroup label="平台" hint="选择素材来源" values={VIDEO_PLATFORMS} value={platform} testIdPrefix="video.platform" onChange={onPlatformChange} />
-    <FilterChoiceGroup label="排序" hint="选择优先级" values={SORT_VALUES} value={sort} testIdPrefix="video.sort" onChange={(value) => onSortChange(value as VideoFiltersType['sort'])} optionLabel={(value) => SORT_LABELS.get(value as VideoFiltersType['sort']) ?? value} />
-    <FilterChoiceGroup label="时间" hint="选择素材周期" values={VIDEO_PERIODS} value={period} testIdPrefix="video.period" onChange={onPeriodChange} />
-    <FilterChoiceGroup label="达人层级" hint="选择创作者范围" values={CREATOR_LEVELS} value={creatorLevel} testIdPrefix="video.creator" onChange={onCreatorLevelChange} />
-    <FilterChoiceGroup label="视频时长" hint="选择内容长度" values={VIDEO_DURATIONS} value={duration} testIdPrefix="video.duration" onChange={onDurationChange} />
-    <label className="search-field">搜索视频<input value={keyword} onChange={(event) => onKeywordChange(event.target.value)} placeholder="搜索标题或达人" /></label>
-    <div className="video-filter-toggles">
-      <button type="button" className={`btn ghost ${favoriteOnly ? 'selected' : ''}`} onClick={onFavoriteOnlyChange}>仅看收藏</button>
-      <button type="button" className={`btn ghost ${safeOnly ? 'selected' : ''}`} onClick={onSafeOnlyChange}>仅看安全素材</button>
-      <button type="button" className={`btn ghost ${highScoreOnly ? 'selected' : ''}`} onClick={onHighScoreOnlyChange}>仅看高分素材</button>
-    </div>
-  </div></div></section>;
+  return (
+    <section className="card filter-card video-filter-card">
+      <div className="card-body">
+        <div className="video-filter-module">
+          <div className="video-filter-module-heading">
+            <div>
+              <span className="eyebrow">素材筛选</span>
+              <h3>按条件查找合适的视频素材</h3>
+            </div>
+            <span className="video-filter-module-hint">点击下拉框选择，可随时调整条件</span>
+          </div>
+
+          <div className="video-filter-selects" aria-label="视频素材筛选条件">
+            <FilterSelect label="平台" hint="素材来源" values={VIDEO_PLATFORMS} value={platform} testId="video.filter" onChange={onPlatformChange} />
+            <FilterSelect label="排序" hint="结果优先级" values={SORT_VALUES} value={sort} testId="video.sort.select" onChange={(value) => onSortChange(value as VideoFiltersType['sort'])} optionLabel={(value) => SORT_LABELS.get(value as VideoFiltersType['sort']) ?? value} />
+            <FilterSelect label="时间" hint="素材周期" values={VIDEO_PERIODS} value={period} testId="video.period.select" onChange={onPeriodChange} />
+            <FilterSelect label="达人层级" hint="创作者范围" values={CREATOR_LEVELS} value={creatorLevel} testId="video.creator.select" onChange={onCreatorLevelChange} />
+            <FilterSelect label="视频时长" hint="内容长度" values={VIDEO_DURATIONS} value={duration} testId="video.duration.select" onChange={onDurationChange} />
+          </div>
+
+          <div className="video-filter-tools">
+            <label className="search-field video-filter-search">
+              <span>搜索视频</span>
+              <input value={keyword} onChange={(event) => onKeywordChange(event.target.value)} placeholder="搜索标题或达人" />
+            </label>
+            <div className="video-filter-quick-selects" aria-label="视频素材快捷筛选">
+              <FilterSelect label="收藏状态" hint="偏好素材" values={['false', 'true']} value={favoriteOnly ? 'true' : 'false'} testId="video.favorite.select" onChange={(value) => onFavoriteOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看收藏' : '不筛选'} />
+              <FilterSelect label="版权状态" hint="安全素材" values={['false', 'true']} value={safeOnly ? 'true' : 'false'} testId="video.safe.select" onChange={(value) => onSafeOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看安全素材' : '不筛选'} />
+              <FilterSelect label="内容评分" hint="高分素材" values={['false', 'true']} value={highScoreOnly ? 'true' : 'false'} testId="video.score.select" onChange={(value) => onHighScoreOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看高分素材' : '不筛选'} />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
 }

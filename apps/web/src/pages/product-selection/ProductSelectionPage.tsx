@@ -217,8 +217,8 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
     logOperation('product.filter.category', value);
   };
 
-  return <>
-    <div className="page-header"><div><span className="eyebrow">01 · 数据选品</span><h2>从高潜商品开始</h2><p>多级类目、统计周期和榜单类型组合筛选，快速锁定值得投入的商品</p></div><div className="inline-actions"><span className="status green">数据已更新</span><button className="btn outline" onClick={clearSelection}>清空选择</button></div></div>
+  return <div className="product-selection-page">
+    <div className="page-header"><div><span className="eyebrow">数据选品</span><h2>从高潜商品开始</h2><p>多级类目、统计周期和榜单类型组合筛选，快速锁定值得投入的商品</p></div><div className="inline-actions"><span className="status green">数据已更新</span><button className="btn outline" onClick={clearSelection}>清空选择</button></div></div>
     <ProductFiltersPanel
       industry={industry} category={category} subcategory={subcategory} leafCategory={leafCategory} categories={categories}
       categoriesLoading={categoriesLoading} categoriesError={categoriesError}
@@ -238,7 +238,7 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
       <section className="snapshot-panel"><div className="inline-actions"><strong>选品快照</strong><button type="button" className="btn outline" onClick={loadSnapshots} disabled={snapshotsLoading}>{snapshots.length ? '刷新优选快照' : '加载优选快照'}</button></div>{snapshotsError && <div className="empty error" role="alert">{snapshotsError}</div>}{snapshots.length > 0 && <div className="tag-list">{snapshots.map((snapshot) => <button key={snapshot.id} type="button" className="tag" onClick={() => onSelectedProductIdsChange(snapshot.productIds)}>{snapshot.name ?? snapshot.createdAt} · {snapshot.productIds.length} 个商品</button>)}{onApplySnapshot && snapshots.map((snapshot) => <button key={`apply-${snapshot.id}`} type="button" className="tag primary" onClick={() => onApplySnapshot(snapshot.productIds)} data-testid={`product.snapshot.apply.${snapshot.id}`}>进入素材推荐 · {snapshot.productIds.length} 个商品</button>)}</div>}</section>
       <ProductConfirmBar selectedCount={selectedProductIds.length} saving={savingSnapshot} snapshotSaved={snapshotSaved} onSelectAll={() => onSelectedProductIdsChange([...new Set([...selectedProductIds, ...products.map((product) => product.id)])])} onSaveSnapshot={saveSnapshot} onConfirm={onConfirm} />
     </>}
-  </>;
+  </div>;
 }
 
 

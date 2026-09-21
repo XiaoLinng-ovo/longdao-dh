@@ -32,29 +32,37 @@ describe('VideoMaterialsPage', () => {
     unmount();
   });
 
-  it('用卡片点击切换素材筛选，而不是依赖原生下拉', async () => {
+  it('通过统一模块内的下拉框切换素材筛选条件', async () => {
     const listVideos = vi.fn().mockResolvedValue([
-      { id: 'v1', productId: 'p1', title: '卡片筛选素材', creatorName: '测试达人', platform: '抖音', views: 100000, conversionRate: 6.2, durationSeconds: 25 },
+      { id: 'v1', productId: 'p1', title: '下拉筛选素材', creatorName: '测试达人', platform: '抖音', views: 100000, conversionRate: 6.2, durationSeconds: 25 },
     ]);
 
     render(<VideoMaterialsPage selectedProductIds={['p1']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId('video.card.v1')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByTestId('video.platform.card.小红书'));
-    fireEvent.click(screen.getByTestId('video.sort.card.conversion'));
-    fireEvent.click(screen.getByTestId('video.period.card.近15天'));
-    fireEvent.click(screen.getByTestId('video.creator.card.头部达人'));
-    fireEvent.click(screen.getByTestId('video.duration.card.15-30秒'));
+    fireEvent.change(screen.getByTestId('video.filter'), { target: { value: '小红书' } });
+    fireEvent.change(screen.getByTestId('video.sort.select'), { target: { value: 'conversion' } });
+    fireEvent.change(screen.getByTestId('video.period.select'), { target: { value: '近15天' } });
+    fireEvent.change(screen.getByTestId('video.creator.select'), { target: { value: '头部达人' } });
+    fireEvent.change(screen.getByTestId('video.duration.select'), { target: { value: '15-30秒' } });
 
-    expect(screen.getByTestId('video.platform.card.小红书')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('video.sort.card.conversion')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('video.period.card.近15天')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('video.creator.card.头部达人')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('video.duration.card.15-30秒')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('video.filter')).toHaveValue('小红书');
+    expect(screen.getByTestId('video.sort.select')).toHaveValue('conversion');
+    expect(screen.getByTestId('video.period.select')).toHaveValue('近15天');
+    expect(screen.getByTestId('video.creator.select')).toHaveValue('头部达人');
+    expect(screen.getByTestId('video.duration.select')).toHaveValue('15-30秒');
     await waitFor(() => expect(listVideos).toHaveBeenLastCalledWith(expect.objectContaining({
       platform: '小红书', sort: 'conversion', period: '近15天', creatorLevel: '头部达人', duration: '15-30秒',
     })));
-    expect(screen.getAllByRole('combobox').every((element) => element.classList.contains('video-filter-compat'))).toBe(true);
+    expect(screen.getAllByRole('combobox')).toHaveLength(8);
+    expect(screen.getAllByRole('combobox').every((element) => !element.classList.contains('video-filter-compat'))).toBe(true);
+    fireEvent.change(screen.getByTestId('video.favorite.select'), { target: { value: 'true' } });
+    fireEvent.change(screen.getByTestId('video.safe.select'), { target: { value: 'true' } });
+    fireEvent.change(screen.getByTestId('video.score.select'), { target: { value: 'true' } });
+    expect(screen.getByTestId('video.favorite.select')).toHaveValue('true');
+    expect(screen.getByTestId('video.safe.select')).toHaveValue('true');
+    expect(screen.getByTestId('video.score.select')).toHaveValue('true');
+    await waitFor(() => expect(listVideos).toHaveBeenLastCalledWith(expect.objectContaining({ favoriteOnly: true, safeOnly: true, highScoreOnly: true })));
   });
   it('keeps displayed materials constrained to the selected products', async () => {
     const listVideos = vi.fn().mockResolvedValue([
@@ -75,6 +83,16 @@ describe('VideoMaterialsPage', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('无法加载'));
   });
 
+  it('shows available materials when no product has been selected yet', async () => {
+    const listVideos = vi.fn().mockResolvedValue([
+      { id: 'v1', productId: 'p1', title: '待选商品素材', creatorName: '测试达人', platform: '抖音', views: 100000, conversionRate: 5.5, durationSeconds: 30 },
+    ]);
+
+    render(<VideoMaterialsPage selectedProductIds={[]} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByTestId('video.card.v1')).toBeInTheDocument());
+    expect(screen.queryByText('暂无匹配的视频素材')).not.toBeInTheDocument();
+  });
   it('shows the product mapping error instead of silently treating it as an empty result', async () => {
     const listVideos = vi.fn().mockRejectedValue(new ServerApiError('当前选品商品尚未关联平台商品，无法查询短视频素材。', 'PRODUCT_SELECTION_MAPPING_REQUIRED', 409));
     render(<VideoMaterialsPage selectedProductIds={['mock-product-1-1']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);

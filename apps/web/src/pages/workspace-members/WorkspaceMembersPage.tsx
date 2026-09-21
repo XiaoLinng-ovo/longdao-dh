@@ -5,7 +5,7 @@ export function WorkspaceMembersPage() {
   return (
     <div className="page-card">
       <PageHeader
-        eyebrow="14 · 用户管理"
+        eyebrow="用户管理"
         title="平台管理员与大模型配置"
         description="当前阶段只保留超级管理员入口，用于配置平台运行所需的大模型服务。后续如需要，再按设计文档引入多管理员/工作空间成员体系。"
       />

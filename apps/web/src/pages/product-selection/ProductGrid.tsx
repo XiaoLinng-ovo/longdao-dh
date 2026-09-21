@@ -32,7 +32,7 @@ export function ProductGrid({
   onPageChange,
   onToggleProduct,
 }: ProductGridProps) {
-  return <>
+  return <section className="product-selection-results">
     <div className="section-heading">
       <div>
         <h3>商品列表（共 {total} 条）</h3>
@@ -67,7 +67,7 @@ export function ProductGrid({
         <button type="button" className="btn outline" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}>下一页</button>
       </div>
     </div>}
-  </>;
+  </section>;
 }
 
 

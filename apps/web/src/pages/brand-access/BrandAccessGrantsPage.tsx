@@ -31,33 +31,15 @@ function AccessChoiceCards({
   onChange(value: string): void;
   testIdPrefix: string;
 }) {
+  const availableOptions = options.filter((option) => option.value);
   return (
-    <section className="selection-card-field access-choice-field" aria-labelledby={`${testIdPrefix}-heading`}>
-      <div className="selection-card-heading"><span id={`${testIdPrefix}-heading`}>{label}</span><small>点击卡片选择</small></div>
-      <div className="selection-card-grid access-choice-grid" role="group" aria-label={label}>
-        {options.filter((option) => option.value).map((option) => {
-          const selected = option.value === value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              className={`selection-card${selected ? ' selected' : ''}`}
-              aria-label={option.label}
-              aria-pressed={selected}
-              data-testid={`${testIdPrefix}.card.${option.value}`}
-              onClick={() => onChange(option.value)}
-            >
-              <span className="selection-card-icon" aria-hidden="true">{selected ? '✓' : '○'}</span>
-              <span className="selection-card-content"><strong>{option.label}</strong><small>{option.description}</small></span>
-            </button>
-          );
-        })}
-        {!options.some((option) => option.value) && <div className="selection-card-empty" role="status">暂无可选{label}</div>}
-      </div>
-      <select className="selection-card-compat" aria-label={label} data-testid={testIdPrefix} value={value} onChange={(event) => onChange(event.target.value)}>
-        {options.map((option) => <option key={option.value || 'empty'} value={option.value}>{option.label}</option>)}
+    <label className="selection-module access-choice-field" data-testid={`${testIdPrefix}.group`}>
+      <span className="selection-module-heading"><span>{label}</span><small>选择{label}</small></span>
+      <select className="ui-select selection-module-select" aria-label={label} data-testid={testIdPrefix} value={value} onChange={(event) => onChange(event.target.value)} disabled={!availableOptions.length}>
+        {availableOptions.length ? availableOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>) : <option value="">暂无可选{label}</option>}
       </select>
-    </section>
+      {availableOptions.length ? <small className="selection-module-note">{availableOptions.find((option) => option.value === value)?.description ?? '已选择'}</small> : null}
+    </label>
   );
 }
 
@@ -123,7 +105,7 @@ export function BrandAccessGrantsPage() {
   return (
     <div className="page-card">
       <PageHeader
-        eyebrow="13 · 品牌授权"
+        eyebrow="品牌授权"
         title="品牌数据授权"
         description="将当前工作空间拥有的品牌数据授权给其他工作空间，支持按时间和动作范围控制。"
       />

@@ -86,35 +86,12 @@ function AnalyticsChoiceCards({
   onChange(value: string): void;
 }) {
   return (
-    <div className="analytics-choice-field" data-testid={`${selectTestId}.group`}>
-      <div className="analytics-choice-heading"><span>{label}</span><small>{hint}</small></div>
-      <div className="analytics-choice-grid" role="group" aria-label={label}>
-        {options.map((option) => {
-          const selected = option.value === value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              className={`analytics-choice-card${selected ? ' selected' : ''}`}
-              aria-pressed={selected}
-              data-testid={`${selectTestId}.card.${option.value}`}
-              onClick={() => onChange(option.value)}
-            >
-              <span aria-hidden="true">{selected ? '✓' : '○'}</span><strong>{option.label}</strong>
-            </button>
-          );
-        })}
-      </div>
-      <select
-        className="selection-card-compat"
-        aria-label={`${label}兼容选择器`}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        data-testid={selectTestId}
-      >
+    <label className="selection-module analytics-choice-field" data-testid={`${selectTestId}.group`}>
+      <span className="selection-module-heading"><span>{label}</span><small>{hint}</small></span>
+      <select className="ui-select selection-module-select" aria-label={label} value={value} onChange={(event) => onChange(event.target.value)} data-testid={selectTestId}>
         {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
-    </div>
+    </label>
   );
 }
 
@@ -279,7 +256,7 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
 
   return <>
     <PageHeader
-      eyebrow="05 · 营销分析"
+      eyebrow="营销分析"
       title="用数据复盘每一次增长"
       description="从内容链路到投放转化，定位下一步最值得投入的动作"
       actions={<button className="btn outline" onClick={() => void handleExport()} disabled={exporting} data-testid="analytics.export">{exporting ? '导出中...' : '⇩ 导出报告'}</button>}

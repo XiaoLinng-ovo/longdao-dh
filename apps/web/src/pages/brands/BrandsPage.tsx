@@ -63,7 +63,7 @@ export function BrandsPage() {
   return (
     <div className="page-card">
       <PageHeader
-        eyebrow="15 · 品牌目录"
+        eyebrow="品牌目录"
         title="品牌资产"
         description="维护当前工作空间拥有的品牌目录，作为选品、授权和投流的品牌基础数据。"
       />

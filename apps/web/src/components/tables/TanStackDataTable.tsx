@@ -96,6 +96,7 @@ export function TanStackDataTable<TData>({ columns, data, pageSize = 10 }: TanSt
         <label>
           每页
           <select
+            className="ui-select table-page-size-select"
             value={currentPageSize}
             onChange={(event) => {
               table.setPageSize(Number(event.target.value));

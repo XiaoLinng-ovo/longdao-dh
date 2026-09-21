@@ -73,7 +73,7 @@ export function RoleManagementPage() {
     <div className="page-card">
       <div className="page-header">
         <div>
-          <span className="eyebrow">08 · 权限管理</span>
+          <span className="eyebrow">权限管理</span>
           <h2>角色与授权</h2>
           <p>查看平台角色并为工作区成员创建角色绑定，权限变更会写入审计日志。</p>
         </div>
@@ -90,7 +90,7 @@ export function RoleManagementPage() {
         </label>
         <label>
           作用域
-          <select aria-label="角色作用域" value={roleDraft.scope} onChange={(event) => setRoleDraft((current) => ({ ...current, scope: event.target.value as RbacRole['scope'] }))}>
+          <select className="ui-select" aria-label="角色作用域" value={roleDraft.scope} onChange={(event) => setRoleDraft((current) => ({ ...current, scope: event.target.value as RbacRole['scope'] }))}>
             <option value="workspace">工作区</option>
             <option value="brand">品牌</option>
             <option value="resource">资源</option>

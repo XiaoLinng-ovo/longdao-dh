@@ -128,7 +128,7 @@ export function ReviewCenterPage() {
     <div className="page-card">
       <div className="page-header">
         <div>
-          <span className="eyebrow">10 · 审核与成本中心</span>
+          <span className="eyebrow">审核与成本中心</span>
           <h2>待审核队列与 AI 成本分析</h2>
           <p>统一掌握视频、投流和生成任务的待审核数量，并查看 AI 成本、成功率和失败任务。</p>
         </div>

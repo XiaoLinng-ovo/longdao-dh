@@ -122,7 +122,7 @@ export function WorkflowCenterPage() {
     <div className="page-card">
       <div className="page-header">
         <div>
-          <span className="eyebrow">09 · 工作流中心</span>
+          <span className="eyebrow">工作流中心</span>
           <h2>编排任务状态与步骤进度</h2>
           <p>查看创建者建联、内容生成、审批和投流编排的最新执行状态，并推进或失败当前步骤。</p>
         </div>
@@ -138,21 +138,13 @@ export function WorkflowCenterPage() {
           </div>
           <div className="card-body">
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-              <div className="selection-card-field workflow-type-selector" data-testid="workflow.create.type.group">
-                <div className="selection-card-heading"><span>工作流类型</span><small>选择后自动生成步骤</small></div>
-                <div className="selection-card-grid workflow-type-grid" role="group" aria-label="工作流类型">
-                  {workflowTypeOptions.map((option) => {
-                    const selected = createType === option.value;
-                    return <button key={option.value} type="button" className={`selection-card${selected ? ' selected' : ''}`} aria-pressed={selected} data-testid={`workflow.create.type.${option.value}`} onClick={() => setCreateType(option.value)}>
-                      <span className="selection-card-icon" aria-hidden="true">{selected ? '✓' : '○'}</span>
-                      <span className="selection-card-content"><strong>{option.title}</strong><small>{option.description}</small></span>
-                    </button>;
-                  })}
-                </div>
-                <select className="selection-card-compat" aria-label="工作流类型兼容选择器" value={createType} onChange={(event) => setCreateType(event.target.value)}>
+              <label className="selection-module workflow-type-selector" data-testid="workflow.create.type.group">
+                <span className="selection-module-heading"><span>工作流类型</span><small>选择后自动生成步骤</small></span>
+                <select className="ui-select selection-module-select" aria-label="工作流类型" value={createType} onChange={(event) => setCreateType(event.target.value)} data-testid="workflow.create.type">
                   {workflowTypeOptions.map((option) => <option key={option.value} value={option.value}>{option.title}</option>)}
                 </select>
-              </div>
+                <small className="selection-module-note">{workflowTypeOptions.find((option) => option.value === createType)?.description}</small>
+              </label>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
                 商品 ID（可选）
                 <input value={createProductId} onChange={(event) => setCreateProductId(event.target.value)} placeholder="productId" style={{ border: '1px solid var(--gray-2)', borderRadius: 8, padding: '7px 10px', minWidth: 180 }} />

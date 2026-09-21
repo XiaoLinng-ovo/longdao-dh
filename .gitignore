@@ -83,3 +83,7 @@ $null
 *.tmp
 *.temp
 *.bak
+
+# Local screenshots and scratch artifacts
+.tmp*
+

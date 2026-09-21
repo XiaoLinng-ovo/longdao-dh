@@ -51,7 +51,7 @@ export function WorkspaceSwitcherPage() {
   return (
     <div className="page-card">
       <PageHeader
-        eyebrow="12 · 工作空间"
+        eyebrow="工作空间"
         title="工作空间切换"
         description="在不同团队空间之间切换，切换后将以对应角色重新加载数据范围。"
       />

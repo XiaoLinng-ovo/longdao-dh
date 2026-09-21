@@ -92,7 +92,7 @@ export function ResourceCenterPage() {
   return (
     <div className="page-card">
       <PageHeader
-        eyebrow="11 · 资源中心"
+        eyebrow="资源中心"
         title="运营资源统一查看"
         description="集中查看类目、渠道、达人、订单和预算资源，保持业务数据口径一致。"
       />
