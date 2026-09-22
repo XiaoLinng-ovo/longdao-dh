@@ -1,6 +1,7 @@
 import type { Job } from 'bullmq';
 import { isDatabaseConfigured, withTransaction } from '../infrastructure/postgres.js';
-import { getPlatformAdapter } from '../infrastructure/platform-adapters/index.js';
+import { getPlatformAdapterForWorkspace } from '../infrastructure/platform-adapters/index.js';
+import { resolveDouyinMarketingRuntimeConfig } from '../modules/settings/api-credentials.js';
 
 export type MaterialProcessingPayload = {
   workspaceId?: unknown;
@@ -27,8 +28,20 @@ export async function processMaterialProcessingJob(job: Job<MaterialProcessingPa
   await job.updateProgress(10);
 
   try {
-    const adapter = getPlatformAdapter(platformCode);
-    const materials = await adapter.syncMaterials();
+    const adapter = await getPlatformAdapterForWorkspace(workspaceId, platformCode);
+    const credentialConfig = platformCode === 'douyin'
+      ? await resolveDouyinMarketingRuntimeConfig(workspaceId)
+      : null;
+    const materials = await adapter.syncMaterials(credentialConfig?.enabled ? {
+      credentials: {
+        baseUrl: credentialConfig.baseUrl,
+        appId: credentialConfig.appId,
+        secret: credentialConfig.secret,
+        accessToken: credentialConfig.accessToken,
+        advertiserId: credentialConfig.advertiserId,
+        redirectUri: credentialConfig.redirectUri,
+      },
+    } : undefined);
     let imported = 0;
     let skipped = 0;
 

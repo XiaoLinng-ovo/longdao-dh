@@ -88,6 +88,14 @@ export interface CreateCampaignInput {
 }
 
 export interface PlatformAdapterContext {
+  credentials?: {
+    baseUrl: string;
+    appId: string;
+    secret: string;
+    accessToken: string;
+    advertiserId: string;
+    redirectUri?: string;
+  };
   /** External ad account id (for example the Douyin advertiser id). */
   advertiserId?: string;
   /** Internal campaign id, useful for traceability and idempotency keys. */
@@ -104,9 +112,9 @@ export interface PlatformAdapterContext {
 }
 
 export interface PlatformAdapter {
-  authorize(): Promise<AuthorizeResult>;
-  syncProducts(): Promise<SyncProductsResult>;
-  syncMaterials(): Promise<SyncMaterialsResult>;
+  authorize(context?: PlatformAdapterContext): Promise<AuthorizeResult>;
+  syncProducts(context?: PlatformAdapterContext): Promise<SyncProductsResult>;
+  syncMaterials(context?: PlatformAdapterContext): Promise<SyncMaterialsResult>;
   createCampaign(input?: CreateCampaignInput, context?: PlatformAdapterContext): Promise<CampaignActionResult>;
   pauseCampaign(externalCampaignId?: string, context?: PlatformAdapterContext): Promise<CampaignActionResult>;
   resumeCampaign(externalCampaignId?: string, context?: PlatformAdapterContext): Promise<CampaignActionResult>;
@@ -114,7 +122,7 @@ export interface PlatformAdapter {
   getCampaignStatus(externalCampaignId?: string, context?: PlatformAdapterContext): Promise<CampaignStatusResult>;
   syncMetrics(context?: PlatformAdapterContext): Promise<PlatformMetricsResult>;
   syncOrders(context?: PlatformAdapterContext): Promise<SyncOrdersResult>;
-  refreshAuthorization(): Promise<'refreshed'>;
+  refreshAuthorization(context?: PlatformAdapterContext): Promise<'refreshed'>;
 }
 
 export interface PlatformAdapterRegistry {

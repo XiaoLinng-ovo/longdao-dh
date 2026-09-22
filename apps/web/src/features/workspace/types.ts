@@ -1026,3 +1026,103 @@ export interface BrandAccessGrantCreateInput {
   resource?: string;
   resourceId?: string;
 }
+
+export type BackendSettingsSection = 'general' | 'data-sources' | 'business-rules' | 'security';
+
+export interface BackendGeneralSettings {
+  platformName: string;
+  timezone: string;
+  currency: 'CNY' | 'USD';
+  refreshIntervalMinutes: number;
+}
+
+export interface BackendDataSourceSettings {
+  productSelectionSource: 'mock' | 'juliang_baiying';
+  thirdPartyEnabled: boolean;
+}
+
+export interface BackendBusinessRuleSettings {
+  stopLossSpend: number;
+  stopLossRoi: number;
+  autoScaleMultiplier: number;
+  maxBudgetIncreasePercent: number;
+  maxFissionCount: number;
+  attributionClickWindowDays: number;
+  attributionViewWindowDays: number;
+}
+
+export interface BackendSecuritySettings {
+  auditRetentionDays: number;
+  passwordMinLength: number;
+}
+
+export interface BackendSecretStatus {
+  configured: boolean;
+  maskedValue: string;
+  updatedAt: string | null;
+}
+
+export interface BackendApiCredentialProvider {
+  enabled: boolean;
+  publicConfig: Record<string, unknown>;
+  secrets: Record<string, BackendSecretStatus>;
+}
+
+export interface BackendApiCredentialsSnapshot {
+  providers: {
+    juliang_baiying: BackendApiCredentialProvider;
+    douyin_marketing: BackendApiCredentialProvider;
+  };
+}
+
+export interface BackendSettingsSections {
+  general: BackendGeneralSettings;
+  'data-sources': BackendDataSourceSettings;
+  'api-credentials': {
+    providers: Record<string, {
+      enabled: boolean;
+      publicConfig: Record<string, unknown>;
+    }>;
+  };
+  'business-rules': BackendBusinessRuleSettings;
+  security: BackendSecuritySettings;
+}
+
+export interface BackendSettingsSystemStatus {
+  database: { configured: boolean; status: 'connected' | 'not_configured' | 'unavailable' };
+  redis: { configured: boolean; status: string };
+  workers: { enabled: boolean; status: string };
+  storage: { configured: boolean; provider: string; bucket: string; endpointConfigured: boolean };
+  queues: Array<{ name: string; configured: boolean }>;
+}
+
+export interface BackendSettingsSnapshot {
+  workspaceId: string;
+  generatedAt: string;
+  sections: BackendSettingsSections;
+  dataSourceStatus: {
+    juliangBaiying: {
+      enabled: boolean;
+      baseUrl: string;
+      baseUrlConfigured: boolean;
+      accessToken: { configured: boolean; masked: string };
+    };
+    thirdPartyEnabled: boolean;
+  };
+  system: BackendSettingsSystemStatus;
+}
+
+export interface BackendPublicSettings {
+  general: BackendGeneralSettings;
+  dataSources: BackendDataSourceSettings;
+  generatedAt: string;
+}
+
+export type BackendSettingsUpdateInput<K extends BackendSettingsSection = BackendSettingsSection> =
+  K extends keyof BackendSettingsSections ? BackendSettingsSections[K] : never;
+
+export interface BackendSettingsTestResult {
+  target: 'database' | 'redis' | 'storage';
+  ok: boolean;
+  message: string;
+}

@@ -9,6 +9,7 @@ import { processOutboxDispatchJob } from './outbox-dispatch.js';
 import { sweepOutboxEvents } from '../infrastructure/jobs/outbox.js';
 import { retryTimedOutGenerationTasks } from '../modules/generation-timeout.js';
 import { refreshExpiringPlatformCredentials } from '../modules/platform-credential-refresh.js';
+import { cleanupExpiredAuditLogs } from '../modules/settings/security.js';
 import { isDatabaseConfigured } from '../infrastructure/postgres.js';
 
 const workers: Worker[] = [];
@@ -63,6 +64,22 @@ function scheduleCredentialRefresh() {
   credentialRefreshTimer.unref?.();
 }
 
+let auditRetentionTimer: NodeJS.Timeout | undefined;
+
+function scheduleAuditRetentionCleanup() {
+  const sweep = () => {
+    void cleanupExpiredAuditLogs()
+      .then((result) => {
+        if (result.deleted > 0) console.info(`[audit-retention] deleted ${result.deleted} expired audit logs`);
+      })
+      .catch((error) => console.error('[audit-retention] sweep failed', error));
+  };
+  const boot = setTimeout(sweep, 120_000);
+  boot.unref?.();
+  auditRetentionTimer = setInterval(sweep, 24 * 60 * 60_000);
+  auditRetentionTimer.unref?.();
+}
+
 function scheduleOutboxSweep() {
   const sweep = () => {
     sweepOutboxEvents().then((result) => {
@@ -79,6 +96,7 @@ function scheduleOutboxSweep() {
 export function registerWorkers() {
   scheduleGenerationTimeoutSweep();
   scheduleCredentialRefresh();
+  scheduleAuditRetentionCleanup();
 
   if (!isRedisConfigured()) {
     console.info('[workers] Redis is not configured; skipping BullMQ worker registration.');
@@ -147,6 +165,10 @@ export function stopWorkers() {
   if (credentialRefreshTimer) {
     clearInterval(credentialRefreshTimer);
     credentialRefreshTimer = undefined;
+  }
+  if (auditRetentionTimer) {
+    clearInterval(auditRetentionTimer);
+    auditRetentionTimer = undefined;
   }
 }
 

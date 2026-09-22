@@ -4,6 +4,7 @@ import { ok, fail } from '../types.js';
 import { getSessionUser } from '../infrastructure/session.js';
 import { metricDefinitions, metricFreshness } from './metric-definitions.js';
 import { buildCampaignPerformance, summarizeCampaignPerformance, type CampaignPerformanceRow, refundRate } from './commerce-metrics.js';
+import { getWorkspaceSetting } from './settings/service.js';
 
 type AnalyticsQuery = { period?: '7d' | '30d'; productId?: string };
 
@@ -47,6 +48,7 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
     const { period, productId } = (request.query ?? {}) as AnalyticsQuery;
     const days = daysFor(period);
     const pid = safeUuid(productId);
+    const general = await getWorkspaceSetting(user.workspaceId, 'general');
 
     const campaign = await query<{ spend: string; gmv: string; count: string; updatedAt: string | null }>(
       `SELECT coalesce(sum(spend),0)::text AS spend, coalesce(sum(gmv),0)::text AS gmv, count(*)::text AS count,
@@ -68,7 +70,7 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
       periodStart: days === 30 ? '30d' : '7d',
       periodEnd: 'now',
       currency: 'CNY',
-      timezone: 'Asia/Shanghai',
+      timezone: general.timezone,
       freshness,
       attributionWindow: '点击 7 天、曝光 1 天',
       metrics: {
@@ -126,6 +128,7 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
     const { period, productId } = (request.query ?? {}) as AnalyticsQuery;
     const days = daysFor(period);
     const pid = safeUuid(productId);
+    const general = await getWorkspaceSetting(user.workspaceId, 'general');
 
     const [campaignResult, productResult, materialResult, channelResult, trendResult, orderResult, budgetResult, efficiencyResult, trafficResult, viewsResult, metaResult] = await Promise.all([
       query<{ spend: string; gmv: string; count: string; targetRoi: string; converted: string }>(
@@ -404,11 +407,12 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
       refundAmount: row.refund_amount,
       updatedAt: row.updated_at,
     }));
+    const general = await getWorkspaceSetting(user.workspaceId, 'general');
 
     return ok(request, {
       workspaceId: user.workspaceId,
       currency: 'CNY',
-      timezone: 'Asia/Shanghai',
+      timezone: general.timezone,
       generatedAt: new Date().toISOString(),
       summary: summarizeCampaignPerformance(items),
       items,

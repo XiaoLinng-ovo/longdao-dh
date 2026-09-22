@@ -2,7 +2,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { mockPlatformAdapters } from '../apps/server/src/infrastructure/platform-adapters/mock-adapters.ts';
-import { getPlatformAdapter } from '../apps/server/src/infrastructure/platform-adapters/index.ts';
+import { getPlatformAdapter, getPlatformAdapterForWorkspace } from '../apps/server/src/infrastructure/platform-adapters/index.ts';
 import { DouyinMarketingAdapter } from '../apps/server/src/infrastructure/platform-adapters/douyin-marketing-adapter.ts';
 import { HttpError } from '../apps/server/src/infrastructure/http.ts';
 
@@ -14,7 +14,7 @@ const DOUYIN_ENV_KEYS = [
   'PLATFORM_DOUYIN_MARKETING_ADVERTISER_ID',
 ] as const;
 
-const TRACKED_ENV_KEYS = ['PLATFORM_ADAPTER_MODE', ...DOUYIN_ENV_KEYS] as const;
+const TRACKED_ENV_KEYS = ['NODE_ENV', 'PLATFORM_ADAPTER_MODE', ...DOUYIN_ENV_KEYS] as const;
 const originalEnv = Object.fromEntries(TRACKED_ENV_KEYS.map((key) => [key, process.env[key]])) as Record<string, string | undefined>;
 
 function restoreOriginalEnv() {
@@ -314,6 +314,13 @@ test('default real mode returns the real adapter and fails closed when unconfigu
     }),
     assertUnconfigured,
   );
+});
+
+test('workspace adapter lookup falls back to mock in development without credentials', async () => {
+  process.env.PLATFORM_ADAPTER_MODE = 'real';
+  process.env.NODE_ENV = 'development';
+  const adapter = await getPlatformAdapterForWorkspace('00000000-0000-0000-0000-000000000001', 'douyin');
+  assert.equal(adapter, mockPlatformAdapters.douyin);
 });
 
 test('getPlatformAdapter("unknown") throws HttpError with 400 and UNSUPPORTED_PLATFORM', () => {

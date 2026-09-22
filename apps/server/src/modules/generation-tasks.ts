@@ -10,6 +10,7 @@ import { clampProgress, normalizeTimeout, normalizeMaxRetries } from './generati
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
 import { publishOutboxEvent } from '../infrastructure/jobs/outbox.js';
+import { getGenerationDefaults } from './settings/service.js';
 
 const fields = `id, workspace_id AS "workspaceId", task_type AS type, status, progress,
   idempotency_key AS "idempotencyKey", product_id AS "productId", video_id AS "videoId",
@@ -48,9 +49,21 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
   } } }, async (request, reply) => {
     const user = await workspaceUser(request, writerRoles);
     const body = request.body;
+    if (body.type === 'batch-fission') {
+      const defaults = await getGenerationDefaults(user.workspaceId);
+      const requested = Number(body.parameters?.count ?? 1);
+      if (Number.isFinite(requested) && requested > defaults.maxFissionCount) {
+        throw new HttpError(
+          400,
+          'FISSION_COUNT_EXCEEDS_LIMIT',
+          `当前设置最多允许 ${defaults.maxFissionCount} 条裂变素材`,
+        );
+      }
+    }
     const parameters = JSON.stringify(body.parameters ?? {});
     const timeoutSeconds = normalizeTimeout(body.timeoutSeconds);
     const maxRetries = normalizeMaxRetries(body.maxRetries);
+    let effectiveProductId = body.productId ?? null;
     let outcome = await withTransaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [user.workspaceId + ':' + body.idempotencyKey]);
       const existing = await client.query(`SELECT ${fields}, (task_type=$3 AND input_asset_id IS NOT DISTINCT FROM $4::uuid
@@ -68,11 +81,15 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
         const video = await client.query(`SELECT v.product_id FROM video_materials v JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id
           WHERE v.workspace_id=$1 AND v.id=$2 AND v.review_status='approved' AND a.status='ready' AND a.deleted_at IS NULL FOR SHARE OF v,a`, [user.workspaceId, body.videoId]);
         if (!video.rowCount) throw new HttpError(404, 'VIDEO_NOT_AVAILABLE');
-        if (body.productId && video.rows[0].product_id !== body.productId) throw new HttpError(409, 'VIDEO_PRODUCT_MISMATCH');
+        if (body.productId && video.rows[0].product_id !== body.productId) {
+          // Recommended fallback materials may come from another catalog item.
+          // Resolve to the source material's product so the generation chain stays consistent.
+          effectiveProductId = video.rows[0].product_id ?? null;
+        }
       }
       const result = await client.query(`INSERT INTO generation_tasks(workspace_id,input_asset_id,task_type,product_id,video_id,idempotency_key,parameters,provider,model,prompt_version,timeout_seconds,max_retries,created_by)
         VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13) RETURNING ${fields}`,
-        [user.workspaceId, body.inputAssetId ?? null, body.type, body.productId ?? null, body.videoId ?? null, body.idempotencyKey, parameters, body.provider ?? null, body.model ?? null, body.promptVersion ?? null, timeoutSeconds, maxRetries, user.id]);
+        [user.workspaceId, body.inputAssetId ?? null, body.type, effectiveProductId, body.videoId ?? null, body.idempotencyKey, parameters, body.provider ?? null, body.model ?? null, body.promptVersion ?? null, timeoutSeconds, maxRetries, user.id]);
       const task = result.rows[0];
       await client.query("INSERT INTO generation_task_events(task_id,actor_user_id,action,to_status) VALUES($1,$2,'created','queued')", [task.id, user.id]);
       await audit(client, user.workspaceId, user.id, 'task.create', 'generation_task', task.id, request.requestId);

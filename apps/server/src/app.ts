@@ -26,6 +26,7 @@ import { registerOrganizationRoutes } from './modules/organizations/index.js';
 import { registerWorkspaceMemberRoutes } from './modules/workspace-members.js';
 import { registerOpenApiRoutes } from './modules/openapi.js';
 import { registerProductSelectionRoutes } from './modules/product-selection/index.js';
+import { registerSettingsRoutes } from './modules/settings/index.js';
 import { HttpError, workspaceUser } from './infrastructure/http.js';
 import { hasSessionCookie, readCsrfCookie, CSRF_HEADER } from './infrastructure/session.js';
 import { idempotencyOnSend, idempotencyPreHandler } from './infrastructure/idempotency.js';
@@ -136,6 +137,7 @@ export function buildApp(): FastifyInstance {
   void registerReviewRoutes(app);
   void registerWorkflowRoutes(app);
   void registerOpenApiRoutes(app);
+  void registerSettingsRoutes(app);
 
   return app;
 }

@@ -1,0 +1,179 @@
+import type {
+  BackendSettingsSection,
+  BackendSettingsSnapshot,
+  BackendSettingsSections,
+  BackendSettingsTestResult,
+  BackendApiCredentialsSnapshot,
+  BackendPublicSettings,
+} from '../features/workspace/types';
+import { apiBaseUrl, apiMode } from './api-config';
+import { createHttpClient, type HttpClient } from './data/http-client';
+
+export interface SettingsClient {
+  get(): Promise<BackendSettingsSnapshot>;
+  getPublic(): Promise<BackendPublicSettings>;
+  update<K extends BackendSettingsSection>(section: K, values: BackendSettingsSections[K]): Promise<{
+    section: K;
+    values: BackendSettingsSections[K];
+    updatedAt: string;
+  }>;
+  test(target: 'database' | 'redis' | 'storage'): Promise<BackendSettingsTestResult>;
+  getApiCredentials(): Promise<BackendApiCredentialsSnapshot>;
+  updateApiCredential(provider: 'juliang_baiying' | 'douyin_marketing', input: {
+    enabled?: boolean;
+    publicConfig?: Record<string, unknown>;
+    secrets?: Record<string, string>;
+  }): Promise<{ provider: string; values: BackendSettingsSections['api-credentials'] }>;
+  changePassword(input: { currentPassword: string; newPassword: string }): Promise<{ changed: boolean; passwordMinLength: number }>;
+}
+
+const now = () => new Date().toISOString();
+
+const mockSnapshot = (): BackendSettingsSnapshot => ({
+  workspaceId: 'mock-workspace',
+  generatedAt: now(),
+  sections: {
+    general: {
+      platformName: '龙道智能带货',
+      timezone: 'Asia/Shanghai',
+      currency: 'CNY',
+      refreshIntervalMinutes: 30,
+    },
+    'data-sources': {
+      productSelectionSource: 'mock',
+      thirdPartyEnabled: false,
+    },
+    'api-credentials': {
+      providers: {
+        juliang_baiying: {
+          enabled: false,
+          publicConfig: { baseUrl: '' },
+        },
+        douyin_marketing: {
+          enabled: false,
+          publicConfig: { baseUrl: '', advertiserId: '', redirectUri: '' },
+        },
+      },
+    },
+    'business-rules': {
+      stopLossSpend: 300,
+      stopLossRoi: 1,
+      autoScaleMultiplier: 1.2,
+      maxBudgetIncreasePercent: 30,
+      maxFissionCount: 5,
+      attributionClickWindowDays: 7,
+      attributionViewWindowDays: 1,
+    },
+    security: {
+      auditRetentionDays: 180,
+      passwordMinLength: 8,
+    },
+  },
+  dataSourceStatus: {
+    juliangBaiying: {
+      enabled: false,
+      baseUrl: '',
+      baseUrlConfigured: false,
+      accessToken: { configured: false, masked: '' },
+    },
+    thirdPartyEnabled: false,
+  },
+  system: {
+    database: { configured: false, status: 'not_configured' },
+    redis: { configured: false, status: 'disabled' },
+    workers: { enabled: false, status: 'disabled' },
+    storage: { configured: false, provider: 'minio', bucket: 'longdao-assets', endpointConfigured: false },
+    queues: [],
+  },
+});
+
+export interface CreateSettingsClientOptions {
+  mode?: 'mock' | 'server';
+  baseUrl?: string;
+  httpClient?: HttpClient;
+}
+
+export function createSettingsClient(options: CreateSettingsClientOptions = {}): SettingsClient {
+  const mode = options.mode ?? apiMode;
+  const root = (options.baseUrl ?? apiBaseUrl).replace(/\/+$/, '');
+  const http = options.httpClient ?? createHttpClient({ baseUrl: root });
+  let memory = mockSnapshot();
+
+  if (mode === 'mock') {
+    return {
+      get: async () => structuredClone({ ...memory, generatedAt: now() }),
+      getPublic: async () => ({
+        general: structuredClone(memory.sections.general),
+        dataSources: structuredClone(memory.sections['data-sources']),
+        generatedAt: now(),
+      }),
+      update: async (section, values) => {
+        memory = {
+          ...memory,
+          generatedAt: now(),
+          sections: { ...memory.sections, [section]: structuredClone(values) } as BackendSettingsSections,
+        };
+        return { section, values: structuredClone(values), updatedAt: now() };
+      },
+      test: async (target) => ({
+        target,
+        ok: true,
+        message: `${target} mock connection is available`,
+      }),
+      getApiCredentials: async () => ({
+        providers: {
+          juliang_baiying: {
+            ...memory.sections['api-credentials'].providers.juliang_baiying,
+            secrets: { accessToken: { configured: false, maskedValue: '', updatedAt: null } },
+          },
+          douyin_marketing: {
+            ...memory.sections['api-credentials'].providers.douyin_marketing,
+            secrets: {},
+          },
+        },
+      }),
+      updateApiCredential: async (provider, input) => {
+        const providers = {
+          ...memory.sections['api-credentials'].providers,
+          [provider]: {
+            enabled: input.enabled ?? memory.sections['api-credentials'].providers[provider]?.enabled ?? false,
+            publicConfig: {
+              ...(memory.sections['api-credentials'].providers[provider]?.publicConfig ?? {}),
+              ...(input.publicConfig ?? {}),
+            },
+          },
+        };
+        memory = { ...memory, sections: { ...memory.sections, 'api-credentials': { providers } } };
+        return { provider, values: { providers } };
+      },
+      changePassword: async () => ({ changed: true, passwordMinLength: memory.sections.security.passwordMinLength }),
+    };
+  }
+
+  return {
+    get: () => http.request<BackendSettingsSnapshot>('/api/v1/settings'),
+    getPublic: () => http.request<BackendPublicSettings>('/api/v1/settings/public'),
+    update: (section, values) => http.request(`/api/v1/settings/${section}`, {
+      method: 'PATCH',
+      body: { values },
+    }),
+    test: (target) => http.request<BackendSettingsTestResult>('/api/v1/settings/test', {
+      method: 'POST',
+      body: { target },
+      idempotencyKey: `settings-test:${target}:${Date.now()}`,
+    }),
+    getApiCredentials: () => http.request<BackendApiCredentialsSnapshot>('/api/v1/settings/api-credentials'),
+    updateApiCredential: (provider, input) => http.request(`/api/v1/settings/api-credentials/${provider}`, {
+      method: 'PUT',
+      body: input,
+      idempotencyKey: `settings-api-credential:${provider}:${Date.now()}`,
+    }),
+    changePassword: (input) => http.request('/api/auth/password', {
+      method: 'PUT',
+      body: input,
+      idempotencyKey: `auth-password-change:${Date.now()}`,
+    }),
+  };
+}
+
+export const settingsClient = createSettingsClient();

@@ -44,6 +44,7 @@ const videoMaterials = [
 const campaignActiveId = '90000000-0000-0000-0000-000000000001';
 const campaignDraft1Id = '90000000-0000-0000-0000-000000000002';
 const campaignDraft2Id = '90000000-0000-0000-0000-000000000003';
+const adAccountId = 'c0000000-0000-0000-0000-000000000001';
 const generationTaskId = 'a0000000-0000-0000-0000-000000000001';
 const generationTaskIdempotencyKey = 'local-seed-generation-task-001';
 
@@ -171,6 +172,27 @@ async function seed() {
       `INSERT INTO workspace_brands (workspace_id, brand_id)
        VALUES ('${workspace1Id}', '${brandId}')
        ON CONFLICT DO NOTHING`,
+    );
+
+    const sourcePlatform = await client.query<{ id: string }>(
+      `INSERT INTO source_platforms (code, name, status, capabilities)
+       VALUES ('douyin', '抖音', 'active', '{"syncProducts":true,"syncMaterials":true,"campaigns":true,"metrics":true,"oauth":true}'::jsonb)
+       ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, status=EXCLUDED.status, capabilities=EXCLUDED.capabilities
+       RETURNING id`,
+    );
+    await client.query(
+      `INSERT INTO ad_accounts (id, workspace_id, platform, external_account_id, display_name, status, metadata)
+       VALUES ($1, '${workspace1Id}', 'douyin', 'mock-advertiser-1', '本地演示抖音账户', 'active', '{"source":"local-seed"}'::jsonb)
+       ON CONFLICT (workspace_id, platform, external_account_id)
+       DO UPDATE SET display_name=EXCLUDED.display_name, status='active', metadata=EXCLUDED.metadata, updated_at=now()`,
+      [adAccountId],
+    );
+    await client.query(
+      `INSERT INTO platform_connections (workspace_id, source_platform_id, platform_code, display_name, status, auth_state, metadata)
+       VALUES ('${workspace1Id}', $1, 'douyin', '本地演示抖音连接', 'active', 'authorized', '{"source":"local-seed"}'::jsonb)
+       ON CONFLICT (workspace_id, platform_code, display_name)
+       DO UPDATE SET status='active', auth_state='authorized', metadata=EXCLUDED.metadata, updated_at=now()`,
+      [sourcePlatform.rows[0].id],
     );
 
     for (const product of products) {

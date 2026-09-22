@@ -133,6 +133,14 @@ const apiContracts = [
     errorCodes: ['QUEUE_UNAVAILABLE', 'DATABASE_NOT_CONFIGURED', 'DATABASE_UNAVAILABLE'],
   },
   {
+    group: 'settings',
+    prefix: '/api/v1/settings',
+    version: 'v1',
+    authMode: 'session-workspace-admin',
+    mainResources: ['general', 'data-sources', 'api-credentials', 'business-rules', 'security', 'tests'],
+    errorCodes: ['INVALID_SETTINGS_SECTION', 'SETTINGS_TEST_FAILED', 'DATABASE_NOT_CONFIGURED'],
+  },
+  {
     group: 'health',
     prefix: '/api/health',
     version: 'v0',

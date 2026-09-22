@@ -14,6 +14,7 @@ import { OperationsPage } from '../pages/operations/OperationsPage';
 import { FinancePage } from '../pages/finance/FinancePage';
 import { PlatformConnectionsPage } from '../pages/platform-connections/PlatformConnectionsPage';
 import { AdAccountsPage } from '../pages/ad-accounts/AdAccountsPage';
+import { AuditLogsPage } from '../pages/audit/AuditLogsPage';
 import { PromptManagementPage } from '../pages/prompts/PromptManagementPage';
 import { GenerationTasksPage } from '../pages/generation-tasks/GenerationTasksPage';
 import { CampaignPerformancePage } from '../pages/campaign-performance/CampaignPerformancePage';
@@ -83,7 +84,8 @@ export function PlatformRouter() {
       <Route path="/workflow-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><WorkflowCenterPage /></PermissionGate>} />
       <Route path="/review-center" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><ReviewCenterPage /></PermissionGate>} />
       <Route path="/resource-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><ResourceCenterPage /></PermissionGate>} />
-      <Route path="/settings" element={<SettingsPage role={role} notify={notify} Card={Card} Status={Status} />} />
+      <Route path="/settings/:section?" element={<SettingsPage role={role} notify={notify} Card={Card} Status={Status} />} />
+      <Route path="/audit" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><AuditLogsPage /></PermissionGate>} />
       <Route path="/model-config" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><ModelConfigPage /></PermissionGate>} />
       <Route path="/brand-access" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><BrandAccessGrantsPage /></PermissionGate>} />
       <Route path="/brands" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><BrandsPage /></PermissionGate>} />
