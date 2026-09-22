@@ -9,6 +9,8 @@ type AnalyticsGetter = (query: AnalyticsQuery) => Promise<AnalyticsReport>;
 type AnalyticsPageProps = {
   state: { selectedProductIds: string[] };
   notify: (message: string) => void;
+  startAction?: (title: string, detail?: string) => void;
+  finishAction?: () => void;
   Card: React.ComponentType<any>;
   Status: React.ComponentType<any>;
   TrendChart: React.ComponentType<any>;
@@ -120,7 +122,7 @@ function MetricMetaPanel({ metrics, period, generatedAt, Status }: { metrics: Me
   );
 }
 
-export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel, getAnalytics = apiClient.analytics.get, getAiCost = apiClient.analytics.aiCost, getViews = apiClient.analytics.views.list, saveView = apiClient.analytics.views.save, deleteView = apiClient.analytics.views.remove, exportAnalytics = apiClient.analytics.export, getViewResult = apiClient.analytics.views.result }: AnalyticsPageProps) {
+export function AnalyticsPage({ state, notify, startAction, finishAction, Card, Status, TrendChart, Funnel, getAnalytics = apiClient.analytics.get, getAiCost = apiClient.analytics.aiCost, getViews = apiClient.analytics.views.list, saveView = apiClient.analytics.views.save, deleteView = apiClient.analytics.views.remove, exportAnalytics = apiClient.analytics.export, getViewResult = apiClient.analytics.views.result }: AnalyticsPageProps) {
   const [period, setPeriod] = useState('近7天');
   const [product, setProduct] = useState('全部已选商品');
   const [applied, setApplied] = useState<string[]>([]);
@@ -191,6 +193,7 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
   const handleSaveView = async () => {
     if (!viewName.trim() || savingView) return;
     setSavingView(true);
+    startAction?.('正在保存分析视图', '正在记录当前分析维度与筛选条件…');
     try {
       const view = await saveView({ name: viewName.trim(), viewType: 'metric', config: { period, product } });
       setViews((current) => [view, ...current.filter((item) => item.id !== view.id)]);
@@ -200,16 +203,20 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
       notify('分析视图保存失败');
     } finally {
       setSavingView(false);
+      finishAction?.();
     }
   };
 
   const handleDeleteView = async (id: string) => {
+    startAction?.('正在删除分析视图', '正在移除保存的分析配置…');
     try {
       await deleteView(id);
       setViews((current) => current.filter((item) => item.id !== id));
       notify('分析视图已删除');
     } catch {
       notify('分析视图删除失败');
+    } finally {
+      finishAction?.();
     }
   };
 
@@ -217,6 +224,7 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
     if (loadingViewResult) return;
     setLoadingViewResult(true);
     setViewResultId(id);
+    startAction?.('正在加载分析结果', '正在聚合视图数据并整理指标…');
     try {
       const next = await getViewResult(id);
       setViewResult(next);
@@ -226,12 +234,14 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
       notify('保存视图结果加载失败');
     } finally {
       setLoadingViewResult(false);
+      finishAction?.();
     }
   };
 
   const handleExport = async () => {
     if (exporting) return;
     setExporting(true);
+    startAction?.('正在导出分析报告', '正在整理当前周期数据并生成 CSV 文件…');
     try {
       const csv = await exportAnalytics(query.period);
       if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined') {
@@ -251,6 +261,7 @@ export function AnalyticsPage({ state, notify, Card, Status, TrendChart, Funnel,
       notify('报告导出失败');
     } finally {
       setExporting(false);
+      finishAction?.();
     }
   };
 

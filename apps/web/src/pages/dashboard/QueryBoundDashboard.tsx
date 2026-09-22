@@ -65,13 +65,13 @@ export function QueryBoundDashboard({ Stat }: { Stat: StatComponent }) {
       {loading && <div className="empty" role="status">Query 数据服务正在加载...</div>}
       {error && !loading && <div className="empty error" role="alert">Query 数据服务加载失败：{errorMessage}</div>}
       {!loading && !error && (
-        <div className="dashboard-grid">
-          <div className="card"><h3>目录商品</h3><p>{productsQuery.data?.length ?? 0} 条商品已通过 useProductsQuery 读取。</p></div>
-          <div className="card"><h3>投流计划</h3><p>{campaignsQuery.data?.length ?? 0} 条计划已通过 useCampaignsQuery 读取。</p></div>
-          <div className="card"><h3>视频素材</h3><p>{videoMaterialsQuery.data?.length ?? 0} 条素材已通过 useVideoMaterialsQuery 读取。</p></div>
+        <div className="dashboard-grid dashboard-summary-grid">
+          <div className="card dashboard-summary-card"><h3>目录商品</h3><p>{productsQuery.data?.length ?? 0} 条商品已通过 useProductsQuery 读取。</p></div>
+          <div className="card dashboard-summary-card"><h3>投流计划</h3><p>{campaignsQuery.data?.length ?? 0} 条计划已通过 useCampaignsQuery 读取。</p></div>
+          <div className="card dashboard-summary-card"><h3>视频素材</h3><p>{videoMaterialsQuery.data?.length ?? 0} 条素材已通过 useVideoMaterialsQuery 读取。</p></div>
         </div>
       )}
-      <div className="recommend-card card">
+      <div className="recommend-card card dashboard-recommend-card">
         <div>
           <span className="task-icon cyan">↗</span>
           <b>返回旧版看板</b>

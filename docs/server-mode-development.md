@@ -129,7 +129,7 @@ VITE_API_BASE_URL=http://127.0.0.1:4000
 
 ```text
 邮箱：admin@longdao.local
-密码：password
+密码：admin123
 ```
 
 在前端登录页使用该账号即可验证服务端会话、workspace 隔离和权限路由。

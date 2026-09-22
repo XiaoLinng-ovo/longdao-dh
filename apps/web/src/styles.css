@@ -1944,7 +1944,7 @@ body {
 }
 /* 全局排版留白：所有模块内容与外框保持稳定距离，避免标题、描述和操作贴边。 */
 .card:not(:has(> .card-header)):not(:has(> .card-body)),
-.recommend-card {
+.recommend-card.dashboard-recommend-card {
   padding: 20px 22px;
 }
 
@@ -1966,7 +1966,7 @@ body {
   line-height: 1.7;
 }
 
-.recommend-card {
+.recommend-card.dashboard-recommend-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1974,7 +1974,7 @@ body {
   flex-wrap: wrap;
 }
 
-.recommend-card > div {
+.recommend-card.recommend-card.dashboard-recommend-card > div {
   min-width: 0;
   display: grid;
   grid-template-columns: auto minmax(0, auto);
@@ -1982,21 +1982,21 @@ body {
   gap: 4px 10px;
 }
 
-.recommend-card > div > .task-icon {
+.recommend-card.dashboard-recommend-card > div > .task-icon {
   grid-row: 1 / span 2;
 }
 
-.recommend-card > div > b,
-.recommend-card > div > span:not(.task-icon) {
+.recommend-card.dashboard-recommend-card > div > b,
+.recommend-card.dashboard-recommend-card > div > span:not(.task-icon) {
   min-width: 0;
 }
 
-.recommend-card > div > span:not(.task-icon) {
+.recommend-card.dashboard-recommend-card > div > span:not(.task-icon) {
   color: #71838c;
   line-height: 1.6;
 }
 
-.recommend-card .btn {
+.recommend-card.dashboard-recommend-card .btn {
   flex: 0 0 auto;
 }
 
@@ -2062,11 +2062,11 @@ body {
     padding: 18px;
   }
 
-  .recommend-card {
+  .recommend-card.dashboard-recommend-card {
     align-items: flex-start;
   }
 
-  .recommend-card > div {
+  .recommend-card.recommend-card.dashboard-recommend-card > div {
     width: 100%;
   }
 }
@@ -2125,3 +2125,495 @@ body {
 .user-switcher:hover {
   background: rgba(241, 251, 249, .78);
 }
+
+/* 最终统一留白层：让所有模块内容远离边框，避免截图中出现贴边排版。 */
+.dashboard-summary-grid {
+  gap: 20px;
+  margin: 0 0 24px;
+}
+
+.dashboard-summary-card {
+  min-height: 168px;
+  padding: 24px 26px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+.dashboard-summary-card h3 {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.dashboard-summary-card p {
+  margin: 12px 0 0;
+  color: #71838c;
+  line-height: 1.7;
+}
+
+.dashboard-recommend-card {
+  margin-top: 4px;
+  padding: 20px 24px;
+}
+
+.recommend-card.dashboard-recommend-card > div {
+  gap: 6px 12px;
+}
+
+/* 统一外层模块的呼吸空间：只补充明确的独立模块，避免覆盖公共 Card 内部布局。 */
+.filter-card:not(:has(> .card-header)):not(:has(> .card-body)),
+.page-card:not(:has(> .card-header)):not(:has(> .card-body)),
+.view-result-panel:not(:has(> .card-header)):not(:has(> .card-body)),
+.selection-module:not(:has(> .card-header)):not(:has(> .card-body)),
+.video-filter-module:not(:has(> .card-header)):not(:has(> .card-body)),
+.category-cascade:not(:has(> .card-header)):not(:has(> .card-body)),
+.category-card-panel:not(:has(> .card-header)):not(:has(> .card-body)),
+.video-filter-selects:not(:has(> .card-header)):not(:has(> .card-body)),
+.metric-meta-panel:not(:has(> .card-header)):not(:has(> .card-body)),
+.campaign-card:not(:has(> .card-header)):not(:has(> .card-body)),
+.analysis-view-card:not(:has(> .card-header)):not(:has(> .card-body)),
+.login-card {
+  padding: 22px 24px;
+}
+
+.table-panel > .card-header,
+.table-panel > .card-body {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.table-panel > table,
+.table-wrap > table {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+@media (max-width: 760px) {
+  .dashboard-summary-card {
+    min-height: 144px;
+    padding: 20px;
+  }
+
+  .dashboard-recommend-card {
+    padding: 18px 20px;
+  }
+
+  .filter-card:not(:has(> .card-header)):not(:has(> .card-body)),
+  .page-card:not(:has(> .card-header)):not(:has(> .card-body)),
+  .view-result-panel:not(:has(> .card-header)):not(:has(> .card-body)),
+  .selection-module:not(:has(> .card-header)):not(:has(> .card-body)),
+  .video-filter-module:not(:has(> .card-header)):not(:has(> .card-body)),
+  .category-cascade:not(:has(> .card-header)):not(:has(> .card-body)),
+  .category-card-panel:not(:has(> .card-header)):not(:has(> .card-body)),
+  .video-filter-selects:not(:has(> .card-header)):not(:has(> .card-body)),
+  .metric-meta-panel:not(:has(> .card-header)):not(:has(> .card-body)),
+  .campaign-card:not(:has(> .card-header)):not(:has(> .card-body)),
+  .analysis-view-card:not(:has(> .card-header)):not(:has(> .card-body)),
+  .login-card {
+    padding: 18px;
+  }
+}
+
+/* 登录页：左侧产品介绍、右侧轻量登录卡，形成明确的内容层级。 */
+.login-page {
+  display: grid;
+  grid-template-columns: minmax(0, 620px) minmax(360px, 430px);
+  align-items: center;
+  justify-content: center;
+  gap: clamp(72px, 9vw, 140px);
+  padding: 56px clamp(28px, 6vw, 96px);
+  background:
+    radial-gradient(circle at 12% 16%, rgba(153, 229, 220, .34), transparent 30%),
+    radial-gradient(circle at 92% 82%, rgba(246, 193, 210, .30), transparent 32%),
+    linear-gradient(135deg, #f5fbfb 0%, #f8f8fc 48%, #fff7f8 100%);
+}
+
+.login-intro {
+  width: min(100%, 620px);
+  justify-self: end;
+  color: #253f49;
+}
+
+.login-intro-eyebrow {
+  display: inline-block;
+  margin-bottom: 18px;
+  color: #4f9d91;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 2.8px;
+}
+
+.login-intro h1 {
+  max-width: 620px;
+  margin: 0;
+  font-size: clamp(32px, 4vw, 54px);
+  line-height: 1.2;
+  letter-spacing: -.8px;
+}
+
+.login-intro p {
+  max-width: 590px;
+  margin: 28px 0 0;
+  color: #63767e;
+  font-size: clamp(15px, 1.35vw, 18px);
+  line-height: 2;
+}
+
+.login-card {
+  justify-self: start;
+  width: min(100%, 430px);
+  text-align: center;
+}
+
+.login-card .login-heading,
+.login-card .login-footer {
+  text-align: center;
+}
+
+.login-heading h2 {
+  margin: 0;
+  color: var(--dark);
+  font-size: 24px;
+  line-height: 1.35;
+}
+
+.login-form label {
+  gap: 9px;
+  font-size: 14px;
+}
+
+.login-form label > span:first-child {
+  text-align: left;
+  font-size: 14px;
+}
+
+.login-password-field {
+  position: relative;
+  display: block;
+}
+
+.login-password-field input {
+  padding-right: 46px;
+}
+
+/* Hide browser-provided password controls so the field has one consistent eye button. */
+.login-password-field input::-ms-reveal,
+.login-password-field input::-ms-clear,
+.login-password-field input::-webkit-credentials-auto-fill-button,
+.login-password-field input::-webkit-contacts-auto-fill-button,
+.login-password-field input::-webkit-textfield-decoration-container {
+  display: none !important;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  place-items: center;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #78909a;
+  font-size: 18px;
+}
+
+.password-toggle-icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.password-toggle:hover,
+.password-toggle:focus-visible {
+  background: #edf7f5;
+  color: #4f9d91;
+  outline: none;
+}
+
+@media (max-width: 900px) {
+  .login-page {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
+    gap: 36px;
+    padding: 36px;
+  }
+
+  .login-intro h1 {
+    font-size: clamp(28px, 4.2vw, 40px);
+  }
+
+  .login-intro p {
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 680px) {
+  .login-page {
+    grid-template-columns: 1fr;
+    gap: 28px;
+    padding: 28px 18px;
+  }
+
+  .login-intro,
+  .login-card {
+    justify-self: center;
+  }
+
+  .login-intro {
+    max-width: 560px;
+    text-align: center;
+  }
+
+  .login-intro p {
+    margin-top: 16px;
+    line-height: 1.8;
+  }
+}
+
+
+/* 智能投放计划：配置区独占首行，预算与规则在下一行并排，避免三列布局压缩表单内容。 */
+.adflow-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.adflow-top-grid,
+.adflow-bottom-grid {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  align-items: stretch;
+}
+
+.adflow-top-grid {
+  grid-template-columns: minmax(560px, 1.35fr) minmax(380px, 1fr);
+}
+
+.adflow-bottom-grid {
+  grid-template-columns: minmax(360px, 1fr) minmax(560px, 1.35fr);
+}
+
+.adflow-top-grid > .card,
+.adflow-bottom-grid > .card {
+  min-width: 0;
+  margin: 0;
+}
+
+.adflow-selection-track {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: 0;
+}
+
+.adflow-selection-track .selection-module,
+.adflow-selection-track .selection-module-select {
+  min-width: 0;
+}
+
+.adflow-rules-card .rule-grid {
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 900px) {
+  .adflow-top-grid,
+  .adflow-bottom-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .adflow-selection-track {
+    grid-template-columns: repeat(3, minmax(190px, 1fr));
+    min-width: 620px;
+  }
+}
+
+/* 顶部通知与用户信息卡片：点击按钮展开，保持轻量清新的层次感。 */
+.topbar-popover-wrap {
+  position: relative;
+}
+
+.topbar-popover {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: 0;
+  z-index: 30;
+  width: 300px;
+  padding: 16px;
+  border: 1px solid rgba(109, 151, 158, .16);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .98);
+  box-shadow: 0 16px 36px rgba(62, 99, 108, .16);
+}
+
+.popover-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #edf3f3;
+}
+
+.popover-heading strong {
+  color: #29434e;
+  font-size: 14px;
+}
+
+.popover-heading span,
+.profile-meta-row span {
+  color: #819399;
+  font-size: 11px;
+}
+
+.popover-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 12px 18px;
+  color: #637b82;
+  text-align: center;
+}
+
+.popover-empty-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border-radius: 14px;
+  background: #edf7f5;
+  color: #6caea4;
+  font-size: 20px;
+}
+
+.popover-empty small,
+.profile-popover-head small,
+.notification-item small {
+  color: #91a1a5;
+  font-size: 11px;
+}
+
+.notification-list {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.notification-item {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f4faf9;
+}
+
+.notification-item strong {
+  color: #3b5960;
+  font-size: 12px;
+}
+
+.profile-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #edf3f3;
+}
+
+.profile-avatar {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #78bdb3, #9acdc5);
+  color: #fff;
+  font-weight: 700;
+}
+
+.profile-popover-head strong {
+  display: block;
+  color: #29434e;
+  font-size: 14px;
+}
+
+.profile-meta-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0;
+}
+
+.profile-meta-row b {
+  color: #4f897f;
+  font-size: 12px;
+}
+
+.profile-logout {
+  width: 100%;
+  border: 0;
+  border-radius: 10px;
+  padding: 9px 12px;
+  background: #edf6f4;
+  color: #4f897f;
+  font-size: 12px;
+}
+
+.profile-logout:hover,
+.icon-btn:hover,
+.icon-btn.active,
+.role-pill:hover,
+.role-pill.active {
+  background: #e2f1ee;
+  color: #3e8379;
+}
+
+@media (max-width: 680px) {
+  .topbar-popover {
+    right: -8px;
+    width: min(300px, calc(100vw - 32px));
+  }
+}
+
+/* 统一确认类操作的进度反馈：清新浅色遮罩 + 左右摇晃手机模型 */
+.action-progress-overlay{position:fixed;inset:0;z-index:1200;display:grid;place-items:center;padding:24px;background:rgba(38,66,70,.18);backdrop-filter:blur(3px);animation:action-progress-fade-in .18s ease-out}
+.action-progress-card{width:min(370px,calc(100vw - 32px));padding:28px 28px 22px;border:1px solid rgba(104,177,166,.28);border-radius:24px;background:linear-gradient(145deg,#fff,#f1faf8);box-shadow:0 20px 60px rgba(55,111,105,.18)}
+.action-progress-card .card-body{padding:0}
+.action-progress-visual{position:relative;display:grid;place-items:center;height:106px;margin-bottom:12px}
+.action-progress-phone{position:relative;width:48px;height:82px;border:3px solid #4f9d91;border-radius:13px;background:linear-gradient(155deg,#effaf8,#dcefeb);box-shadow:0 10px 20px rgba(79,157,145,.22);animation:action-phone-sway 1.15s ease-in-out infinite;transform-origin:50% 80%}
+.action-progress-phone-speaker{position:absolute;top:6px;left:50%;width:16px;height:3px;border-radius:999px;background:#8dc4ba;transform:translateX(-50%)}
+.action-progress-phone-screen{position:absolute;inset:16px 5px 12px;overflow:hidden;border-radius:7px;background:linear-gradient(180deg,#d8f2ed,#f6fffd)}
+.action-progress-phone-screen:before,.action-progress-phone-screen:after{content:"";position:absolute;left:7px;right:7px;height:5px;border-radius:999px;background:#91cec2}
+.action-progress-phone-screen:before{top:14px;box-shadow:0 12px 0 #b7e2da,0 24px 0 #b7e2da}
+.action-progress-phone-screen:after{top:39px;right:17px;background:#f0bfa5}
+.action-progress-phone-screen i{position:absolute;inset:-18px 0 auto;height:30px;background:linear-gradient(180deg,transparent,rgba(255,255,255,.9),transparent);animation:action-phone-shine 1.6s linear infinite}
+.action-progress-phone-home{position:absolute;bottom:5px;left:50%;width:12px;height:3px;border-radius:999px;background:#8dc4ba;transform:translateX(-50%)}
+.action-progress-orbit{position:absolute;border:1px solid rgba(79,157,145,.28);border-radius:50%;transform:rotate(-18deg)}
+.action-progress-orbit-one{width:84px;height:28px;animation:action-orbit-one 1.9s ease-in-out infinite}
+.action-progress-orbit-two{width:108px;height:40px;border-color:rgba(242,181,151,.28);animation:action-orbit-two 2.2s ease-in-out infinite reverse}
+.action-progress-copy{display:flex;flex-direction:column;gap:7px;text-align:center}
+.action-progress-copy strong{color:#286f68;font-size:16px;font-weight:700}
+.action-progress-copy span{color:#75928f;font-size:12px;line-height:1.6}
+.action-progress-track{height:9px;margin-top:22px;overflow:hidden;border-radius:999px;background:#dfeeea}
+.action-progress-track span{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#8ccfc1,#5ea99d,#f0bd9f);transition:width .35s ease-out;position:relative}
+.action-progress-track span:after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 20%,rgba(255,255,255,.65) 50%,transparent 80%);animation:action-progress-shine 1.2s linear infinite}
+.action-progress-meta{display:flex;justify-content:space-between;margin-top:9px;color:#91aaa7;font-size:11px}
+.action-progress-meta b{color:#4f9d91;font-size:12px}
+@keyframes action-phone-sway{0%,100%{transform:rotate(-5deg) translateY(0)}50%{transform:rotate(5deg) translateY(-4px)}}
+@keyframes action-phone-shine{0%{transform:translateY(-25px)}100%{transform:translateY(100px)}}
+@keyframes action-progress-shine{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
+@keyframes action-orbit-one{0%,100%{transform:rotate(-18deg) scale(.94)}50%{transform:rotate(6deg) scale(1.04)}}
+@keyframes action-orbit-two{0%,100%{transform:rotate(28deg) scale(1)}50%{transform:rotate(40deg) scale(.94)}}
+@keyframes action-progress-fade-in{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.action-progress-phone,.action-progress-phone-screen i,.action-progress-track span:after,.action-progress-orbit-one,.action-progress-orbit-two{animation:none}}

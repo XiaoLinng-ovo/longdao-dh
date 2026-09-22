@@ -76,6 +76,20 @@ describe('VideoMaterialsPage', () => {
     expect(screen.queryByTestId('video.card.v2')).not.toBeInTheDocument();
     expect(listVideos).toHaveBeenLastCalledWith(expect.objectContaining({ productIds: ['p1'] }));
   });
+  it('falls back to the shared library when the selected product has no dedicated materials', async () => {
+    const listVideos = vi.fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 'library-v1', productId: 'seed-product', title: '素材库推荐视频', creatorName: '推荐达人', platform: '抖音', views: 180000, conversionRate: 6.1, durationSeconds: 32 },
+      ]);
+
+    render(<VideoMaterialsPage selectedProductIds={['materialized-product']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByTestId('video.card.library-v1')).toBeInTheDocument());
+    expect(screen.getByRole('status')).toHaveTextContent('当前商品暂无专属素材');
+    expect(listVideos).toHaveBeenNthCalledWith(1, expect.objectContaining({ productIds: ['materialized-product'] }));
+    expect(listVideos).toHaveBeenNthCalledWith(2, expect.not.objectContaining({ productIds: expect.anything() }));
+  });
   it('renders recoverable loading, error and empty states', async () => {
     const listVideos = vi.fn().mockRejectedValue(new Error('down'));
     render(<VideoMaterialsPage selectedProductIds={[]} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);

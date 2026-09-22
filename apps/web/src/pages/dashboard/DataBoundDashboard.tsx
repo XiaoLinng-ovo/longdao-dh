@@ -43,10 +43,18 @@ export function DataBoundDashboard({ Stat }: { Stat: StatComponent }) {
     <div className="stat-grid">{metrics.map(([label, value, trend, tone]) => <Stat key={label} label={label} value={value} trend={trend} tone={tone} />)}</div>
     {loading && <div className="empty" role="status">数据服务正在加载...</div>}
     {error && !loading && <div className="empty error" role="alert">数据服务加载失败：{error}</div>}
-    {!loading && !error && <div className="dashboard-grid">
-      <div className="card"><h3>目录商品</h3><p>{catalog.length} 条商品已通过资源映射读取。</p></div>
-      <div className="card"><h3>投流计划</h3><p>{campaigns.length} 条计划已通过资源映射读取。</p></div>
-    </div>}
-    <div className="recommend-card card"><div><span className="task-icon cyan">↗</span><b>返回旧版看板</b><span>旧 DashboardPage 仍保持未修改，可通过 /dashboard/legacy 访问。</span></div><button className="btn outline" onClick={() => navigate('/dashboard/legacy')}>打开原看板</button></div>
+    {!loading && !error && (
+      <div className="dashboard-grid dashboard-summary-grid">
+        <div className="card dashboard-summary-card">
+          <h3>目录商品</h3>
+          <p>{catalog.length} 条商品已通过资源映射读取。</p>
+        </div>
+        <div className="card dashboard-summary-card">
+          <h3>投流计划</h3>
+          <p>{campaigns.length} 条计划已通过资源映射读取。</p>
+        </div>
+      </div>
+    )}
+    <div className="recommend-card card dashboard-recommend-card"><div><span className="task-icon cyan">↗</span><b>返回旧版看板</b><span>旧 DashboardPage 仍保持未修改，可通过 /dashboard/legacy 访问。</span></div><button className="btn outline" onClick={() => navigate('/dashboard/legacy')}>打开原看板</button></div>
   </>;
 }

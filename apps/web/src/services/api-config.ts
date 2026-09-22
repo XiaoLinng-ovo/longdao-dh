@@ -2,6 +2,8 @@ export type ApiMode = 'mock' | 'server';
 
 export const DEFAULT_API_BASE_URL = 'http://127.0.0.1:4000';
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
 /**
  * 数据模式解析规则：只有显式设置 'mock' 才使用内置模拟数据，
  * 缺少配置、拼写错误或设置为 'server' 都落到真实服务端。
@@ -16,6 +18,39 @@ export function resolveApiBaseUrl(value: unknown): string {
 }
 
 /**
+ * Keep local development authentication cookies on the same site as the page.
+ *
+ * `localhost` and `127.0.0.1` are different cookie sites. When the page is
+ * opened with one name and the API is configured with the other, browsers do
+ * not send the SameSite=Lax session cookie on the API fetches. This makes a
+ * successful login look authenticated in React while every subsequent API
+ * request returns 401. Only rewrite between loopback hostnames; production
+ * and non-local API URLs are left untouched.
+ */
+export function resolveRuntimeApiBaseUrl(value: unknown, pageHref?: string): string {
+  const baseUrl = resolveApiBaseUrl(value);
+  if (!pageHref) return baseUrl;
+
+  try {
+    const apiUrl = new URL(baseUrl);
+    const pageUrl = new URL(pageHref);
+    if (
+      LOOPBACK_HOSTS.has(apiUrl.hostname) &&
+      LOOPBACK_HOSTS.has(pageUrl.hostname) &&
+      apiUrl.hostname !== pageUrl.hostname
+    ) {
+      apiUrl.hostname = pageUrl.hostname;
+      return apiUrl.toString().replace(/\/+$/, '');
+    }
+  } catch {
+    // `assertServerConfig` reports malformed values separately. Preserve the
+    // original string here so configuration errors remain visible to the UI.
+  }
+
+  return baseUrl;
+}
+
+/**
  * 前端数据模式与后端地址的唯一来源。
  *
  * 默认使用真实 Fastify 服务端；只有显式设置 VITE_API_MODE=mock
@@ -23,7 +58,10 @@ export function resolveApiBaseUrl(value: unknown): string {
  * 测试环境由 vite.config.ts 的 test.env 显式指定 mock。
  */
 export const apiMode: ApiMode = resolveApiMode(import.meta.env.VITE_API_MODE);
-export const apiBaseUrl = resolveApiBaseUrl(import.meta.env.VITE_API_BASE_URL);
+export const apiBaseUrl = resolveRuntimeApiBaseUrl(
+  import.meta.env.VITE_API_BASE_URL,
+  typeof window === 'undefined' ? undefined : window.location.href,
+);
 export const isMockMode = apiMode === 'mock';
 
 /** 返回用户可读的数据来源说明，用于界面提示当前是否在演示数据模式。 */

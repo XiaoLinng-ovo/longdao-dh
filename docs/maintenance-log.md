@@ -121,7 +121,7 @@
 - 本地 PostgreSQL `pg_hba.conf` 当前为 `scram-sha-256`。无密码 `trust` 可改为本地开发用，但会削弱安全性；当前建议保留有密码 `.env` 方案，不在仓库内提交真实凭据。
 - 已运行 `DATABASE_URL=... npm run migrate --workspace @longdao/server`，服务端首选搜索路径为 `commerce,public`。
 - `npm run build` 生成新编译产物后启动 `node apps/server/dist/index.js`；`GET /api/health` 返回 `database: connected`，`database=not_configured`/降级问题闭环。
-- 登录联调通过：`admin@longdao.local` / `password` 登录返回用户与 workspace，`/api/auth/me` 通过 cookie 识别 `platform_admin`，workspace 为默认运营空间。
+- 登录联调通过：`admin@longdao.local` / `admin123` 登录返回用户与 workspace，`/api/auth/me` 通过 cookie 识别 `platform_admin`，workspace 为默认运营空间。
 - 继续补 React 回归矩阵收口：
   - 商品页新增测试覆盖"取消勾选 + 全选当前榜单"。
   - 视频预览新增真实 `<video>` 媒体态与无 `sourceUrl` 时显式降级文案。

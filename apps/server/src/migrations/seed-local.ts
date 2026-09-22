@@ -10,7 +10,7 @@ const workspace2Id = '20000000-0000-0000-0000-000000000002';
 const adminUserId = '30000000-0000-0000-0000-000000000001';
 const brandId = '50000000-0000-0000-0000-000000000001';
 
-const passwordHash = `sha256$${createHash('sha256').update('password').digest('hex')}`;
+const passwordHash = `sha256$${createHash('sha256').update('admin123').digest('hex')}`;
 
 const products = [
   { id: '60000000-0000-0000-0000-000000000001', title: '龙道智能精选商品', categoryPath: ['美妆', '面部护理', '护肤套装'], metadata: { gmv: 4820000, growth: 23.5, conversionRate: 8.6, sales: 28640, price: 129, settlement: 980000, commissionRate: 0.18, score: 92.4, source: 'local-seed' } },

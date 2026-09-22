@@ -47,6 +47,8 @@ type Props = {
   state: PersistedWorkflow;
   patch: (next: Partial<PersistedWorkflow>) => void;
   notify: (message: string) => void;
+  startAction?: (title: string, detail?: string) => void;
+  finishAction?: () => void;
 };
 
 const offsetDays = 86400000;
@@ -69,7 +71,7 @@ function campaignVideoFor(id: string): CampaignVideo {
   return campaignVideos.find((item) => item.id === id) ?? { id, title: '已选素材', productId: 'p1' };
 }
 
-export function AdflowPage({ state, patch, notify }: Props) {
+export function AdflowPage({ state, patch, notify, startAction, finishAction }: Props) {
   const [budget, setBudget] = useState(12000);
   const [target, setTarget] = useState(2.5);
   const [startDate, setStartDate] = useState(new Date(Date.now() + offsetDays).toISOString().slice(0, 10));
@@ -262,6 +264,7 @@ export function AdflowPage({ state, patch, notify }: Props) {
     if (new Date(startDate) > new Date(endDate)) { notify('投放开始日期不能晚于结束日期'); return; }
     if (activeVideo.productId !== product) { notify('视频素材必须与投放商品一致'); return; }
     setSaving(true);
+    startAction?.(editingCampaignId ? '正在更新投流计划' : '正在保存投流计划', '正在校验投放配置并保存计划…');
     try {
       if (apiMode === 'server') {
         const input = {
@@ -310,8 +313,9 @@ export function AdflowPage({ state, patch, notify }: Props) {
       notify(error instanceof Error ? error.message : '保存失败，请稍后重试');
     } finally {
       setSaving(false);
+      finishAction?.();
     }
-  }, [activeProduct.name, activeVideo.title, accountId, budget, buildCampaign, editingCampaignId, notify, patch, product, startDate, endDate, state.campaigns, target, video, stopLoss, autoScale, thresholds]);
+  }, [activeProduct.name, activeVideo.title, accountId, budget, buildCampaign, editingCampaignId, finishAction, notify, patch, product, startAction, startDate, endDate, state.campaigns, target, video, stopLoss, autoScale, thresholds]);
 
   const editCampaign = useCallback((id: string) => {
     const campaign = state.campaigns.find((c) => c.id === id);
@@ -352,6 +356,7 @@ export function AdflowPage({ state, patch, notify }: Props) {
       notify('Mock 模式可直接投流，无需提交审核');
       return;
     }
+    startAction?.('正在提交投流计划审核', '正在提交计划并同步审核状态…');
     try {
       const submitted = await apiClient.campaigns.submit(id);
       const updated = state.campaigns.map((c) => c.id === id ? { ...c, status: campaignStatusFor({ status: submitted.status, budget: submitted.dailyBudget }) } : c);
@@ -360,8 +365,10 @@ export function AdflowPage({ state, patch, notify }: Props) {
       notify('计划已提交审核，请到审核中心通过后再投放');
     } catch (error) {
       notify(error instanceof Error ? error.message : '提交审核失败，请稍后重试');
+    } finally {
+      finishAction?.();
     }
-  }, [apiMode, notify, patch, refreshCampaigns, state.campaigns]);
+  }, [apiMode, finishAction, notify, patch, refreshCampaigns, startAction, state.campaigns]);
 
   const withdrawCampaign = useCallback(async (id: string) => {
     if (apiMode !== 'server') {
@@ -381,6 +388,7 @@ export function AdflowPage({ state, patch, notify }: Props) {
 
   const launchCampaign = useCallback(async (id: string) => {
     const campaign = state.campaigns.find((c) => c.id === id);
+    startAction?.('正在启动投流计划', '正在下发投放任务并同步计划状态…');
     try {
       if (apiMode === 'server') {
         const launched = await apiClient.campaigns.launch(id);
@@ -396,15 +404,18 @@ export function AdflowPage({ state, patch, notify }: Props) {
       }
     } catch (error) {
       notify(error instanceof Error ? error.message : '投放失败，请稍后重试');
+    } finally {
+      finishAction?.();
     }
-  }, [notify, patch, state.campaigns]);
+  }, [finishAction, notify, patch, startAction, state.campaigns]);
 
   const togglePause = useCallback(async (id: string) => {
     const campaign = state.campaigns.find((c) => c.id === id);
+    const isPausing = campaign && (campaign.status === '投放中' || campaign.status === '放量投放');
+    startAction?.(isPausing ? '正在暂停投流计划' : '正在恢复投流计划', '正在同步计划状态…');
     const nextStatus: AdflowCampaign['status'] = campaign && (campaign.status === '投放中' || campaign.status === '放量投放') ? '已暂停' : '投放中';
     try {
       if (apiMode === 'server') {
-        const isPausing = campaign && (campaign.status === '投放中' || campaign.status === '放量投放');
         const updatedCampaign = isPausing ? await apiClient.campaigns.pause(id) : await apiClient.campaigns.resume(id);
         const updated = state.campaigns.map((c) => c.id === id ? { ...c, status: nextStatus, spend: updatedCampaign.spend, views: updatedCampaign.views, conversion: updatedCampaign.conversion, roi: updatedCampaign.roi } : c);
         patch({ campaigns: updated });
@@ -417,12 +428,15 @@ export function AdflowPage({ state, patch, notify }: Props) {
       });
     } catch (error) {
       notify(error instanceof Error ? error.message : '状态切换失败，请稍后重试');
+    } finally {
+      finishAction?.();
     }
-  }, [notify, patch, state.campaigns]);
+  }, [finishAction, notify, patch, startAction, state.campaigns]);
 
   const syncCampaign = useCallback(async (id: string) => {
     if (syncingCampaignId) return;
     setSyncingCampaignId(id);
+    startAction?.('正在同步投流数据', '正在拉取最新消耗、曝光与转化数据…');
     try {
       await apiClient.campaigns.sync(id);
       if (apiMode === 'server') {
@@ -436,8 +450,9 @@ export function AdflowPage({ state, patch, notify }: Props) {
       notify(error instanceof Error ? error.message : '同步失败，请稍后重试');
     } finally {
       setSyncingCampaignId(null);
+      finishAction?.();
     }
-  }, [apiClient, apiMode, notify, patch, refreshCampaigns, state.campaigns, syncingCampaignId]);
+  }, [apiClient, apiMode, finishAction, notify, patch, refreshCampaigns, startAction, state.campaigns, syncingCampaignId]);
 
   const toggleRule = useCallback(async (id: string, key: 'stopLoss' | 'autoScale') => {
     const campaign = state.campaigns.find((c) => c.id === id);
@@ -468,33 +483,37 @@ export function AdflowPage({ state, patch, notify }: Props) {
     <div className="page-header"><div><span className="eyebrow">投流计划</span><h2>智能投放计划</h2><p>基于爆款商品和裂变素材，一键生成可落地的投流计划</p></div><span className="status green">账户余额充足</span></div>
     {serverCandidateEmpty ? <div className="status amber" role="status">暂无审核通过的视频素材，请先到审核中心通过裂变素材，再返回创建投流计划。</div> : null}
     {apiMode === 'server' && candidateLoading ? <div className="status blue" role="status">正在加载可投放商品与审核通过素材...</div> : null}
-    <div className="form-grid three-col">
-      <AdflowForm
-        budget={budget}
-        target={target}
-        startDate={startDate}
-        endDate={endDate}
-        products={selectableProducts}
-        videos={selectableVideos}
-        accounts={accounts}
-        accountId={accountId}
-        setAccountId={setAccountId}
-        product={product}
-        video={video}
-        setBudget={setBudget}
-        setTarget={setTarget}
-        setStartDate={setStartDate}
-        setEndDate={setEndDate}
-        setProduct={setProduct}
-        setVideo={setVideo}
-        editing={Boolean(editingCampaignId)}
-        onCancel={cancelEdit}
-        onSave={saveDraft}
-      />
-      <AdflowAudience insight={intelligence?.audience} loading={intelligenceLoading} />
-      <AdflowBudget budget={budget} allocation={intelligence?.allocation} suggestedTargetRoi={intelligence?.suggestedTargetRoi} loading={intelligenceLoading} onSave={() => { if (intelligence) { setBudget(intelligence.suggestedDailyBudget); notify('已应用 AI 预算分配方案'); } else { notify('预算分配已保存'); } }} />
+    <div className="adflow-layout">
+      <div className="adflow-top-grid">
+        <AdflowForm
+          budget={budget}
+          target={target}
+          startDate={startDate}
+          endDate={endDate}
+          products={selectableProducts}
+          videos={selectableVideos}
+          accounts={accounts}
+          accountId={accountId}
+          setAccountId={setAccountId}
+          product={product}
+          video={video}
+          setBudget={setBudget}
+          setTarget={setTarget}
+          setStartDate={setStartDate}
+          setEndDate={setEndDate}
+          setProduct={setProduct}
+          setVideo={setVideo}
+          editing={Boolean(editingCampaignId)}
+          onCancel={cancelEdit}
+          onSave={saveDraft}
+        />
+        <AdflowAudience insight={intelligence?.audience} loading={intelligenceLoading} />
+      </div>
+      <div className="adflow-bottom-grid">
+        <AdflowBudget budget={budget} allocation={intelligence?.allocation} suggestedTargetRoi={intelligence?.suggestedTargetRoi} loading={intelligenceLoading} onSave={() => { if (intelligence) { setBudget(intelligence.suggestedDailyBudget); notify('已应用 AI 预算分配方案'); } else { notify('预算分配已保存'); } }} />
+        <AdflowRules stopLoss={stopLoss} autoScale={autoScale} setStopLoss={setStopLoss} setAutoScale={setAutoScale} thresholds={thresholds} setThresholds={setThresholds} />
+      </div>
     </div>
-    <AdflowRules stopLoss={stopLoss} autoScale={autoScale} setStopLoss={setStopLoss} setAutoScale={setAutoScale} thresholds={thresholds} setThresholds={setThresholds} />
     <AdflowCampaignTable
       campaigns={state.campaigns}
       onLaunch={launchCampaign}

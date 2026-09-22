@@ -51,7 +51,7 @@ function numberValue(value: string, fallback: number): number {
 }
 
 export function AdflowRules({ stopLoss, autoScale, setStopLoss, setAutoScale, thresholds, setThresholds }: Props) {
-  return <Card title="投放规则" subtitle="触发条件自动执行，避免预算浪费" className="mt">
+  return <Card title="投放规则" subtitle="触发条件自动执行，避免预算浪费" className="adflow-rules-card">
     <div className="rule-grid">
       <div className={'rule-card' + (stopLoss ? ' on' : '')}>
         <button type="button" className="rule-toggle" onClick={() => setStopLoss(!stopLoss)} data-testid="campaign.rule.stoploss">

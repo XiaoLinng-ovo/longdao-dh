@@ -7,6 +7,7 @@ import { ProductGrid } from './ProductGrid';
 import { ProductStartCard } from './ProductStartCard';
 import { toFilters } from './product-selection-data';
 import { logOperation } from '../../services/operation-log';
+import { useOptionalPlatformState } from '../../app/usePlatformState';
 
 type ProductSelectionListResult = ProductSelectionPageResult | Product[];
 type ProductList = (filters: ProductFilters & { page?: number; pageSize?: number }) => Promise<ProductSelectionListResult>;
@@ -83,6 +84,7 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
   const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [categoriesError, setCategoriesError] = useState('');
   const [categoriesReloadKey, setCategoriesReloadKey] = useState(0);
+  const [productsReloadKey, setProductsReloadKey] = useState(0);
   const [products, setProducts] = useState<Product[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -97,6 +99,10 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
   const [snapshotsLoading, setSnapshotsLoading] = useState(false);
   const [snapshotsError, setSnapshotsError] = useState('');
   const filters = useMemo(() => toFilters(industry, category, keyword, period, subcategory, leafCategory, leaderboard, priceRange), [industry, category, keyword, period, subcategory, leafCategory, leaderboard, priceRange]);
+  const platformState = useOptionalPlatformState();
+  const startAction = platformState?.startAction ?? (() => undefined);
+  const updateAction = platformState?.updateAction ?? (() => undefined);
+  const finishAction = platformState?.finishAction ?? (() => undefined);
 
   useEffect(() => {
     let active = true;
@@ -171,7 +177,7 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [filters, listProducts, page, started]);
+  }, [filters, listProducts, page, started, productsReloadKey]);
 
   const toggleProduct = (id: string) => {
     onSelectedProductIdsChange(selectedProductIds.includes(id)
@@ -232,7 +238,7 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
       onPriceRangeChange={(value) => { setPriceRange(value); logOperation('product.filter.gmv', value); }}
       onKeywordChange={setKeyword} onClearCategory={() => { resetCategory(); logOperation('product.filter.category.clear'); }}
     />
-    <ProductStartCard category={industry} onStart={() => { setStarted(true); logOperation('product.start'); }} />
+    <ProductStartCard category={industry} onStart={async () => { startAction('正在开始选品', '正在加载商品池并同步当前筛选条件…'); updateAction(38, '正在读取商品数据…'); setStarted(true); setProductsReloadKey((value) => value + 1); logOperation('product.start'); await new Promise<void>((resolve) => window.setTimeout(resolve, 650)); updateAction(88, '正在整理商品列表…'); finishAction(); }} />
     {started && <>
       <ProductGrid products={products} selectedProductIds={selectedProductIds} period={period} leaderboard={leaderboard} loading={loading} error={error} fallback={fallback} fallbackReason={fallbackReason} total={total} page={page} totalPages={totalPages} onPageChange={setPage} onToggleProduct={toggleProduct} />
       <section className="snapshot-panel"><div className="inline-actions"><strong>选品快照</strong><button type="button" className="btn outline" onClick={loadSnapshots} disabled={snapshotsLoading}>{snapshots.length ? '刷新优选快照' : '加载优选快照'}</button></div>{snapshotsError && <div className="empty error" role="alert">{snapshotsError}</div>}{snapshots.length > 0 && <div className="tag-list">{snapshots.map((snapshot) => <button key={snapshot.id} type="button" className="tag" onClick={() => onSelectedProductIdsChange(snapshot.productIds)}>{snapshot.name ?? snapshot.createdAt} · {snapshot.productIds.length} 个商品</button>)}{onApplySnapshot && snapshots.map((snapshot) => <button key={`apply-${snapshot.id}`} type="button" className="tag primary" onClick={() => onApplySnapshot(snapshot.productIds)} data-testid={`product.snapshot.apply.${snapshot.id}`}>进入素材推荐 · {snapshot.productIds.length} 个商品</button>)}</div>}</section>
@@ -240,6 +246,7 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
     </>}
   </div>;
 }
+
 
 
 

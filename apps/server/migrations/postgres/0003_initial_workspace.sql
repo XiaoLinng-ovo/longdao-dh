@@ -9,7 +9,7 @@ VALUES ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-0000000
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO users (id, email, display_name, password_hash)
-VALUES ('30000000-0000-0000-0000-000000000001', 'admin@longdao.local', '平台管理员', 'sha256$5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8')
+VALUES ('30000000-0000-0000-0000-000000000001', 'admin@longdao.local', '平台管理员', 'sha256$240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9')
 ON CONFLICT (id) DO UPDATE SET password_hash = EXCLUDED.password_hash, display_name = EXCLUDED.display_name;
 
 INSERT INTO memberships (id, user_id, workspace_id, role)

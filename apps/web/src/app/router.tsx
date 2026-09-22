@@ -28,13 +28,14 @@ import { ModelConfigPage } from '../pages/model-config/ModelConfigPage';
 import { AdflowPage } from '../pages/adflow/AdflowPage';
 import { AnalyticsPage } from '../pages/analytics/AnalyticsPage';
 import { usePlatformState } from './usePlatformState';
+import { ActionProgressOverlay } from '../components/ActionProgressOverlay';
 import { ForbiddenPage, FissionRoute, NotFoundPage, PermissionDeniedPage, ProductRoute, VideoRoute } from './routes';
 
 export function PlatformRouter() {
   const { role, setRole } = useRole();
   const { mode, status, session } = useAuthSession();
   const location = useLocation();
-  const { state, patch, notify, toast, reset } = usePlatformState();
+  const { state, patch, notify, toast, reset, actionProgress, startAction, finishAction } = usePlatformState();
   const isServerMode = mode === 'server';
 
   useEffect(() => {
@@ -59,6 +60,7 @@ export function PlatformRouter() {
   const dashboardRoute = isServerMode ? dataBoundDashboard : legacyDashboard;
 
   return <AppShell role={role} state={state} notify={notify} resetPlatformState={reset}>
+    <ActionProgressOverlay open={Boolean(actionProgress)} title={actionProgress?.title ?? ''} detail={actionProgress?.detail} progress={actionProgress?.progress ?? 0} />
     {toast && <div className="toast" role="status">{toast}</div>}
     <Routes>
       <Route path="/" element={isServerMode ? dataBoundDashboard : <Navigate to="/dashboard" replace />} />
@@ -66,11 +68,11 @@ export function PlatformRouter() {
       <Route path="/dashboard/legacy" element={legacyDashboard} />
       <Route path="/dashboard/data" element={<DataBoundDashboard Stat={Stat} />} />
       <Route path="/dashboard/query" element={<QueryBoundDashboard Stat={Stat} />} />
-      <Route path="/product-selection" element={<ProductRoute state={state} patch={patch} notify={notify} />} />
-      <Route path="/video-materials" element={<VideoRoute state={state} patch={patch} notify={notify} />} />
-      <Route path="/content-fission" element={<FissionRoute state={state} patch={patch} notify={notify} />} />
-      <Route path="/adflow" element={<PermissionGate role={role} permission={PERMISSIONS.campaignsRead}><AdflowPage state={state} patch={patch} notify={notify} /></PermissionGate>} />
-      <Route path="/analytics" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><AnalyticsPage state={state} notify={notify} Card={Card} Status={Status} TrendChart={TrendChart} Funnel={Funnel} /></PermissionGate>} />
+      <Route path="/product-selection" element={<ProductRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/video-materials" element={<VideoRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/content-fission" element={<FissionRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/adflow" element={<PermissionGate role={role} permission={PERMISSIONS.campaignsRead}><AdflowPage state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} /></PermissionGate>} />
+      <Route path="/analytics" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><AnalyticsPage state={state} notify={notify} startAction={startAction} finishAction={finishAction} Card={Card} Status={Status} TrendChart={TrendChart} Funnel={Funnel} /></PermissionGate>} />
       <Route path="/operations" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><OperationsPage state={state} Card={Card} Stat={Stat} /></PermissionGate>} />
       <Route path="/finance" element={role === 'brand_operator' ? <ForbiddenPage /> : <PermissionGate role={role} permission={PERMISSIONS.financeRead}><FinancePage state={state} Card={Card} Stat={Stat} /></PermissionGate>} />
       <Route path="/settings/schema-demo" element={<SchemaFormTableDemo />} />

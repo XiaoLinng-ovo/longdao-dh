@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { logOperation } from '../../services/operation-log';
+import { useOptionalPlatformState } from '../../app/usePlatformState';
 import { apiClient, apiMode } from '../../services/api-client';
 import type { FissionAsset, FissionInput } from '../../features/workspace/types';
 import type { AnalysisDraft, PersistedFission } from '../../app/types';
@@ -23,6 +24,9 @@ type ContentFissionPageProps = {
   onCountChange: (count: number) => void;
   onApprovedChange: (approved: boolean) => void;
   onNotify: (message: string) => void;
+  startAction?: (title: string, detail?: string) => void;
+  finishAction?: () => void;
+  updateAction?: (progress: number, detail?: string) => void;
   onPushToAdflow: () => void;
   onChangeVideo?: () => void;
 };
@@ -105,7 +109,11 @@ async function loadLatestStructuredOutput(taskId: string): Promise<Record<string
   </div>;
 }
 
-export function ContentFissionPage({ count, approved, persistedFission, productId, videoId, generate = apiClient.content.generate, generatedMaterials = [], onGeneratedMaterialsChange, onOpenReview, onFissionChange, onCountChange, onApprovedChange, onNotify, onPushToAdflow, onChangeVideo }: ContentFissionPageProps) {
+export function ContentFissionPage({ count, approved, persistedFission, productId, videoId, generate = apiClient.content.generate, generatedMaterials = [], onGeneratedMaterialsChange, onOpenReview, onFissionChange, onCountChange, onApprovedChange, onNotify, startAction: startActionProp, finishAction: finishActionProp, updateAction: updateActionProp, onPushToAdflow, onChangeVideo }: ContentFissionPageProps) {
+  const platformState = useOptionalPlatformState();
+  const startAction = startActionProp ?? platformState?.startAction ?? (() => undefined);
+  const finishAction = finishActionProp ?? platformState?.finishAction ?? (() => undefined);
+  const updateAction = updateActionProp ?? platformState?.updateAction ?? (() => undefined);
   const [running, setRunning] = useState(false);
   const [generationError, setGenerationError] = useState('');
   const [storyboard, setStoryboard] = useState(persistedFission?.storyboard ?? false);
@@ -139,24 +147,33 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
 
   const runGenerationStep = async (kind: 'storyboard' | 'product-video') => {
     setStepError('');
+    const actionTitle = kind === 'storyboard' ? '正在生成 AI 分镜脚本' : '正在生成商品专属视频';
+    startAction(actionTitle, kind === 'storyboard' ? '正在拆解镜头节奏与文案结构…' : '正在根据分镜脚本合成演示视频…');
+    if (kind === 'storyboard') setStoryboardLoading(true); else setVideoLoading(true);
     if (apiMode !== 'server') {
+      // 演示模式下先把工作流推进到下一步，让连续点击和键盘操作不会被异步演示延迟阻断；
+      // 遮罩层会持续展示到模拟处理完成，期间按钮仍保持“生成中”状态。
+      if (kind === 'storyboard') setStoryboard(true); else setVideoReady(true);
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 700));
+      updateAction(88, '正在整理生成结果…');
       if (kind === 'storyboard') {
-        setStoryboard(true);
         persist({ storyboard: true, storyboardVersion: (persistedFission?.storyboardVersion ?? 0) + 1 });
         logOperation('content.storyboard.generate');
       } else {
-        setVideoReady(true);
         persist({ generatedVideoReady: true, generatedVideoVersion: (persistedFission?.generatedVideoVersion ?? 0) + 1 });
         logOperation('content.video.generate');
       }
+      if (kind === 'storyboard') setStoryboardLoading(false); else setVideoLoading(false);
+      finishAction();
       return;
     }
-    if (kind === 'storyboard') setStoryboardLoading(true); else setVideoLoading(true);
+    updateAction(24, '正在提交 AI 生成任务…');
     if (!productId || !videoId) {
       const message = '请先完成商品选品和视频素材选择，再执行 AI 生成';
       setStepError(message);
       onNotify(message);
       if (kind === 'storyboard') setStoryboardLoading(false); else setVideoLoading(false);
+      finishAction();
       return;
     }
     try {
@@ -167,7 +184,9 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
         parameters: { analysis, frameIndex: frame, source: 'content-fission', ...(kind === 'storyboard' && savedAnalysisTaskId ? { analysisTaskId: savedAnalysisTaskId } : {}) },
         async: true,
       });
+      updateAction(42, '任务已提交，正在处理素材…');
       const finished = await waitForGenerationTask(task.id, 30);
+      updateAction(78, '正在整理生成结果…');
       if (finished.status === 'failed') {
         const detail = finished.errorMessage ?? finished.errorCode;
         throw new Error(detail ? `生成失败：${detail}` : (kind === 'storyboard' ? 'AI 分镜脚本生成失败，请到生成任务中心查看' : '商品视频生成失败，请到生成任务中心查看'));
@@ -197,6 +216,7 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
       onNotify(message);
     } finally {
       if (kind === 'storyboard') setStoryboardLoading(false); else setVideoLoading(false);
+      finishAction();
     }
   };
 
@@ -213,6 +233,8 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
       return;
     }
     setAnalysisLoading(true);
+    startAction('正在开始裂变分析', '正在分析视频关键帧与商品表达方向…');
+    updateAction(24, '正在提交单帧分析任务…');
     try {
       const task = await apiClient.generationTasks.create({
         type: 'frame-analysis',
@@ -221,7 +243,9 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
         parameters: { analysis, frameIndex: frame, source: 'content-fission' },
         async: true,
       });
+      updateAction(46, '任务已提交，正在识别画面内容…');
       const finished = await waitForGenerationTask(task.id, 30);
+      updateAction(82, '正在整理分析结果…');
       if (finished.status === 'failed') {
         const detail = finished.errorMessage ?? finished.errorCode;
         throw new Error(detail ? `生成失败：${detail}` : 'AI 单帧分析失败，请到生成任务中心查看');
@@ -244,6 +268,7 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
       onNotify(message);
     } finally {
       setAnalysisLoading(false);
+      finishAction();
     }
   };
 
@@ -285,6 +310,8 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
       return;
     }
     setRunning(true);
+    startAction('正在批量裂变生成', `正在生成 ${count} 条差异化视频内容…`);
+    updateAction(18, '正在准备生成参数…');
     const input: FissionInput = {
       productId: productId ?? '',
       videoId: videoId ?? '',
@@ -296,6 +323,7 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
         generate(input),
         new Promise<void>((resolve) => window.setTimeout(resolve, 900)),
       ]);
+      updateAction(68, '正在整理裂变结果…');
       setRunning(false);
       let nextResults: string[];
       if (apiMode === 'server' && generated.length > 0) {
@@ -318,8 +346,10 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
       setResults(nextResults);
       persist({ results: nextResults });
       logOperation('content.fission.generate', `${nextResults.length} results`);
+      finishAction();
     } catch (cause) {
       setRunning(false);
+      finishAction();
       setGenerationError(cause instanceof Error ? cause.message : '裂变生成失败，请稍后重试');
       onNotify(cause instanceof Error ? cause.message : '裂变生成失败，请稍后重试');
     }
