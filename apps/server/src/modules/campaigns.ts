@@ -5,7 +5,8 @@ import { ok } from '../types.js';
 import { isRedisConfigured } from '../infrastructure/redis.js';
 import { getQueue } from '../infrastructure/jobs/queues.js';
 import { resolveCampaignPlatform } from './campaign-sync-service.js';
-import { getPlatformAdapter } from '../infrastructure/platform-adapters/index.js';
+import { getPlatformAdapterForWorkspace } from '../infrastructure/platform-adapters/index.js';
+import { resolveDouyinMarketingRuntimeConfig } from './settings/api-credentials.js';
 import type { CreateCampaignInput } from '../infrastructure/platform-adapters/types.js';
 import { processCampaignSyncJob } from '../workers/campaign-sync.js';
 import { campaignStatuses, campaignTransition, type CampaignStatus, type CampaignCommand } from './campaign-state.js';
@@ -84,15 +85,17 @@ export async function registerCampaignRoutes(app: FastifyInstance) {
         if (!video.rowCount) throw new HttpError(404, 'VIDEO_NOT_AVAILABLE');
       }
       if (body.startAt && body.endAt && body.endAt < body.startAt) throw new HttpError(400, 'INVALID_DATE_RANGE', 'endAt must not be before startAt');
+      let accountPlatform: string | null = null;
       if (body.adAccountId) {
-        const account = await client.query("SELECT 1 FROM ad_accounts WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, body.adAccountId]);
+        const account = await client.query<{ platform: string }>("SELECT platform FROM ad_accounts WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, body.adAccountId]);
         if (!account.rowCount) throw new HttpError(404, 'AD_ACCOUNT_NOT_AVAILABLE');
+        accountPlatform = account.rows[0].platform;
       }
       const created = await client.query(`INSERT INTO campaigns
         (workspace_id, product_id, video_id, name, budget, total_budget, target_roi, start_at, end_at, ad_account_id, created_by, platform_code, source_platform_id, metadata)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)
         RETURNING ${fields}`,
-        [user.workspaceId, body.productId, body.videoId ?? null, body.name.trim(), body.dailyBudget, body.totalBudget ?? null, body.targetRoi ?? null, body.startAt ?? null, body.endAt ?? null, body.adAccountId ?? null, user.id, body.platformCode?.trim() || null, body.sourcePlatformId ?? null, JSON.stringify({
+        [user.workspaceId, body.productId, body.videoId ?? null, body.name.trim(), body.dailyBudget, body.totalBudget ?? null, body.targetRoi ?? null, body.startAt ?? null, body.endAt ?? null, body.adAccountId ?? null, user.id, body.platformCode?.trim() || accountPlatform, body.sourcePlatformId ?? null, JSON.stringify({
           ...(body.rules ? { rules: body.rules } : {}),
           ...(body.audience ? { audience: body.audience } : {}),
         })]);
@@ -525,17 +528,30 @@ export async function executePlatformCampaignCommand(context: PlatformCampaignCo
 
   let adapter;
   try {
-    adapter = getPlatformAdapter(platformCode);
+    adapter = await getPlatformAdapterForWorkspace(context.workspaceId, platformCode);
   } catch (error) {
     await markPlatformCommandFailed(current.id, context.workspaceId, current.status, error);
     throw error;
   }
 
+  const credentialConfig = platformCode === 'douyin'
+    ? await resolveDouyinMarketingRuntimeConfig(context.workspaceId)
+    : null;
   const adapterContext = {
     advertiserId: advertiserId ?? undefined,
     campaignId: current.id,
     externalCampaignId: existingExternalId,
     requestId: context.requestId ?? undefined,
+    ...(credentialConfig?.enabled ? {
+      credentials: {
+        baseUrl: credentialConfig.baseUrl,
+        appId: credentialConfig.appId,
+        secret: credentialConfig.secret,
+        accessToken: credentialConfig.accessToken,
+        advertiserId: credentialConfig.advertiserId,
+        redirectUri: credentialConfig.redirectUri,
+      },
+    } : {}),
   };
 
   let external: { campaignId: string; externalId: string; status: string };
@@ -704,15 +720,28 @@ export async function executeCampaignBudgetAdjustmentCommand(context: CampaignBu
 
   const externalCampaign = externalCampaignId(current.metadata);
   if (!externalCampaign) throw new HttpError(409, 'PLATFORM_CAMPAIGN_NOT_LAUNCHED');
+  const credentialConfig = platformCode === 'douyin'
+    ? await resolveDouyinMarketingRuntimeConfig(context.workspaceId)
+    : null;
   const adapterContext = {
     advertiserId: current.advertiserId ?? undefined,
     campaignId: current.id,
     externalCampaignId: externalCampaign,
     requestId: context.requestId ?? undefined,
+    ...(credentialConfig?.enabled ? {
+      credentials: {
+        baseUrl: credentialConfig.baseUrl,
+        appId: credentialConfig.appId,
+        secret: credentialConfig.secret,
+        accessToken: credentialConfig.accessToken,
+        advertiserId: credentialConfig.advertiserId,
+        redirectUri: credentialConfig.redirectUri,
+      },
+    } : {}),
   };
   let externalStatus: string;
   try {
-    const adapter = getPlatformAdapter(platformCode);
+    const adapter = await getPlatformAdapterForWorkspace(context.workspaceId, platformCode);
     const result = await adapter.updateCampaignBudget(externalCampaign, context.nextBudget, adapterContext);
     externalStatus = result.status;
   } catch (error) {

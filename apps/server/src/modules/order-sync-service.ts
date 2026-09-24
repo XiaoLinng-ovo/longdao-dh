@@ -1,10 +1,11 @@
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError } from '../infrastructure/http.js';
-import { getPlatformAdapter } from '../infrastructure/platform-adapters/index.js';
+import { getPlatformAdapterForWorkspace } from '../infrastructure/platform-adapters/index.js';
 import { materializeOrdersAndAttribution, type OrderSyncResult } from './order-sync.js';
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
+import { resolveDouyinMarketingRuntimeConfig } from './settings/api-credentials.js';
 
 /**
  * 平台订单同步编排。
@@ -58,11 +59,24 @@ export async function syncOrdersForConnection(input: {
   const context = await loadOrderSyncContext(input.connectionId, input.workspaceId);
   if (!context.platformAuthorized) throw new HttpError(409, 'CONNECTION_NOT_AUTHORIZED');
 
-  const adapter = getPlatformAdapter(context.platformCode);
+  const adapter = await getPlatformAdapterForWorkspace(input.workspaceId, context.platformCode);
+  const credentialConfig = context.platformCode === 'douyin'
+    ? await resolveDouyinMarketingRuntimeConfig(input.workspaceId)
+    : null;
   const orders = await adapter.syncOrders({
     cursor: context.cursor ?? undefined,
     updatedSince: context.orderSyncedAt ?? undefined,
     requestId: input.requestId ?? undefined,
+    ...(credentialConfig?.enabled ? {
+      credentials: {
+        baseUrl: credentialConfig.baseUrl,
+        appId: credentialConfig.appId,
+        secret: credentialConfig.secret,
+        accessToken: credentialConfig.accessToken,
+        advertiserId: credentialConfig.advertiserId,
+        redirectUri: credentialConfig.redirectUri,
+      },
+    } : {}),
   });
 
   const { outcome, outboxEvent } = await withTransaction(async (client) => {

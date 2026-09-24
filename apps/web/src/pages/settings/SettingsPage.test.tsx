@@ -1,35 +1,54 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { SettingsPage } from './SettingsPage';
 import { AuthSessionProvider } from '../../features/auth/auth-session';
 
 const Card = ({ title, children }: any) => <section><h3>{title}</h3>{children}</section>;
 const Status = ({ children, tone }: any) => <span data-tone={tone}>{children}</span>;
 
-function renderSettings(notify = vi.fn()) {
+function renderSettings(path = '/settings', role = 'platform_admin', notify = vi.fn()) {
   return {
     notify,
-    ...render(<MemoryRouter><AuthSessionProvider><SettingsPage role="brand_operator" notify={notify} Card={Card} Status={Status} /></AuthSessionProvider></MemoryRouter>),
+    ...render(
+      <MemoryRouter initialEntries={[path]}>
+        <AuthSessionProvider>
+          <Routes>
+            <Route path="/settings/:section?" element={<SettingsPage role={role} notify={notify} Card={Card} Status={Status} />} />
+          </Routes>
+        </AuthSessionProvider>
+      </MemoryRouter>,
+    ),
   };
 }
 
 describe('SettingsPage', () => {
-  it('does not expose an in-platform role switch', () => {
-    renderSettings();
+  it('does not expose an in-platform role switch for non-admin accounts', () => {
+    renderSettings('/settings', 'brand_operator');
     expect(screen.queryByText('平台管理员')).not.toBeInTheDocument();
-    expect(screen.getByText(/权限由登录会话决定/)).toBeInTheDocument();
+    expect(screen.getByText(/后端设置仅平台管理员可修改/)).toBeInTheDocument();
   });
 
-  it('opens the account management action', () => {
-    const { notify } = renderSettings();
-    fireEvent.click(screen.getByRole('button', { name: '管理' }));
-    expect(notify).toHaveBeenCalledWith('账户设置已打开');
+  it('shows an explicit permission response when a non-admin opens a settings subpage', () => {
+    renderSettings('/settings/ai', 'brand_operator');
+    expect(screen.getByText('需要平台管理员权限')).toBeInTheDocument();
+    expect(screen.getByText(/无法打开 AI 模型/)).toBeInTheDocument();
   });
-  it('exposes model configuration only for the platform administrator', () => {
-    render(<MemoryRouter><AuthSessionProvider><SettingsPage role="platform_admin" notify={vi.fn()} Card={Card} Status={Status} /></AuthSessionProvider></MemoryRouter>);
-    expect(screen.getByRole('link', { name: '进入配置' })).toHaveAttribute('href', '/model-config');
-    expect(screen.getByText('AI 大模型配置')).toBeInTheDocument();
+
+  it('shows the backend settings navigation for platform administrators', async () => {
+    renderSettings();
+    expect(await screen.findByRole('heading', { name: '账号与平台设置' })).toBeInTheDocument();
+    expect(screen.getAllByText('设置总览').length).toBeGreaterThan(0);
+    expect(screen.getByText('数据源设置')).toBeInTheDocument();
+    expect(screen.getByText('接口凭证')).toBeInTheDocument();
+    expect(screen.getByText('业务规则')).toBeInTheDocument();
+  });
+
+  it('renders the general settings editor from a paginated route', async () => {
+    renderSettings('/settings/general');
+    expect(await screen.findByRole('heading', { name: '账号与平台设置' })).toBeInTheDocument();
+    expect((await screen.findAllByText('基础设置')).length).toBeGreaterThan(0);
+    expect(screen.getByLabelText('平台名称')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '保存设置' })).toBeInTheDocument();
   });
 });
-

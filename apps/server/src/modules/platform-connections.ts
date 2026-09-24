@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError, workspaceUser, writerRoles, idParams, pageProperties, pageResult, audit } from '../infrastructure/http.js';
-import { getPlatformAdapter } from '../infrastructure/platform-adapters/index.js';
+import { getPlatformAdapterForWorkspace } from '../infrastructure/platform-adapters/index.js';
 import { ok } from '../types.js';
 import { isRedisConfigured } from '../infrastructure/redis.js';
 import { getQueue } from '../infrastructure/jobs/queues.js';
@@ -10,6 +10,8 @@ import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
 import { publishOutboxEvent } from '../infrastructure/jobs/outbox.js';
 import { syncOrdersForConnection } from './order-sync-service.js';
+import { resolveDouyinMarketingRuntimeConfig } from './settings/api-credentials.js';
+import type { PlatformAdapterContext } from '../infrastructure/platform-adapters/types.js';
 
 const connectionFields = `pc.id, pc.workspace_id AS "workspaceId", pc.source_platform_id AS "sourcePlatformId",
   pc.platform_code AS "platformCode", pc.display_name AS "displayName", pc.status,
@@ -35,6 +37,22 @@ const createSchema = {
     metadata: { type: 'object' },
   },
 };
+
+async function adapterContextFor(workspaceId: string, platformCode: string): Promise<PlatformAdapterContext | undefined> {
+  if (platformCode !== 'douyin') return undefined;
+  const config = await resolveDouyinMarketingRuntimeConfig(workspaceId);
+  if (!config.enabled) return undefined;
+  return {
+    credentials: {
+      baseUrl: config.baseUrl,
+      appId: config.appId,
+      secret: config.secret,
+      accessToken: config.accessToken,
+      advertiserId: config.advertiserId,
+      redirectUri: config.redirectUri,
+    },
+  };
+}
 
 export async function registerPlatformConnectionRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { page: number; pageSize: number; status?: string; platformCode?: string } }>('/api/v1/platform-connections', {
@@ -90,8 +108,8 @@ export async function registerPlatformConnectionRoutes(app: FastifyInstance) {
   }, async (request) => {
     const user = await workspaceUser(request, writerRoles);
     return withConnectionLifecycleCommand(request.params.id, user.workspaceId, request.requestId, user.id, request, async (client, row) => {
-      const adapter = getPlatformAdapter(row.platformCode);
-      const result = await adapter.authorize();
+      const adapter = await getPlatformAdapterForWorkspace(user.workspaceId, row.platformCode);
+      const result = await adapter.authorize(await adapterContextFor(user.workspaceId, row.platformCode));
       const updated = await client.query(
         `UPDATE platform_connections
             SET status='active', auth_state='authorizing', updated_at=now(), last_error=NULL
@@ -109,8 +127,8 @@ export async function registerPlatformConnectionRoutes(app: FastifyInstance) {
   }, async (request) => {
     const user = await workspaceUser(request, writerRoles);
     return withConnectionLifecycleCommand(request.params.id, user.workspaceId, request.requestId, user.id, request, async (client, row) => {
-      const adapter = getPlatformAdapter(row.platformCode);
-      await adapter.refreshAuthorization();
+      const adapter = await getPlatformAdapterForWorkspace(user.workspaceId, row.platformCode);
+      await adapter.refreshAuthorization(await adapterContextFor(user.workspaceId, row.platformCode));
       const updated = await client.query(
         `UPDATE platform_connections
             SET auth_state='authorized', status='active', last_error=NULL, updated_at=now()
@@ -161,10 +179,11 @@ export async function registerPlatformConnectionRoutes(app: FastifyInstance) {
       return row as { platformCode: string; authState: string };
     });
 
-    const adapter = getPlatformAdapter(connection.platformCode);
-    const products = await adapter.syncProducts();
-    const materials = await adapter.syncMaterials();
-    const metrics = await adapter.syncMetrics();
+    const adapter = await getPlatformAdapterForWorkspace(user.workspaceId, connection.platformCode);
+    const adapterContext = await adapterContextFor(user.workspaceId, connection.platformCode);
+    const products = await adapter.syncProducts(adapterContext);
+    const materials = await adapter.syncMaterials(adapterContext);
+    const metrics = await adapter.syncMetrics(adapterContext);
 
     const { outcome, outboxEvent } = await withTransaction(async (client) => {
       // 平台同步必须落真实明细，只写 metadata 计数等于假装同步成功。

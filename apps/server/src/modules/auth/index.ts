@@ -1,11 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createSession, getSessionUser, revokeSession, issueCsrfToken, SESSION_COOKIE, CSRF_COOKIE } from '../../infrastructure/session.js';
-import { query } from '../../infrastructure/postgres.js';
+import { query, withTransaction } from '../../infrastructure/postgres.js';
 import { uuidSchema } from '../../infrastructure/http.js';
+import { audit } from '../../infrastructure/http.js';
 import { fail, ok } from '../../types.js';
+import { getWorkspaceSetting } from '../settings/service.js';
 
 type LoginBody = { email?: string; password?: string; workspaceId?: string };
+type ChangePasswordBody = { currentPassword?: string; newPassword?: string };
 
 function validPassword(password: string, stored: string | null) {
   if (!stored) return false;
@@ -74,5 +77,44 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     await revokeSession(request);
     reply.header('set-cookie', [expiredSessionCookie(), expiredCsrfCookie()]);
     return ok(request, { loggedOut: true });
+  });
+
+  app.put<{ Body: ChangePasswordBody }>('/api/auth/password', {
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['currentPassword', 'newPassword'],
+        properties: {
+          currentPassword: { type: 'string', minLength: 1, maxLength: 1024 },
+          newPassword: { type: 'string', minLength: 1, maxLength: 1024 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const sessionUser = await getSessionUser(request);
+    if (!sessionUser) return fail(request, reply, 401, 'UNAUTHENTICATED', 'Authentication required');
+    if (!sessionUser.workspaceId) return fail(request, reply, 403, 'WORKSPACE_ACCESS_DENIED');
+    const workspaceId = sessionUser.workspaceId;
+    const policy = await getWorkspaceSetting(workspaceId, 'security');
+    const newPassword = request.body.newPassword ?? '';
+    if (newPassword.length < policy.passwordMinLength) {
+      return fail(request, reply, 400, 'PASSWORD_TOO_SHORT', `密码至少需要 ${policy.passwordMinLength} 位`);
+    }
+
+    const current = await query<{ passwordHash: string | null }>(
+      'SELECT password_hash AS "passwordHash" FROM users WHERE id=$1',
+      [sessionUser.id],
+    );
+    if (!current?.rows[0] || !validPassword(request.body.currentPassword ?? '', current.rows[0].passwordHash)) {
+      return fail(request, reply, 400, 'INVALID_CURRENT_PASSWORD', '当前密码不正确');
+    }
+
+    const passwordHash = `sha256$${createHash('sha256').update(newPassword).digest('hex')}`;
+    await withTransaction(async (client) => {
+      await client.query('UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1', [sessionUser.id, passwordHash]);
+      await audit(client, workspaceId, sessionUser.id, 'auth.password.change', 'user', sessionUser.id, request.requestId);
+    });
+    return ok(request, { changed: true, passwordMinLength: policy.passwordMinLength });
   });
 }

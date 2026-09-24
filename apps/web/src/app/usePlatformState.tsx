@@ -32,6 +32,7 @@ export function PlatformStateProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     if (!actionProgress) return;
     const timer = window.setInterval(() => {
+      if (typeof window === 'undefined') return;
       setActionProgress((current) => current && current.progress < 92 ? { ...current, progress: Math.min(92, current.progress + 3) } : current);
     }, 650);
     return () => window.clearInterval(timer);
@@ -42,7 +43,7 @@ export function PlatformStateProvider({ children }: PropsWithChildren) {
   const updateAction = useCallback((progress: number, detail?: string) => setActionProgress((current) => current ? { ...current, progress: Math.max(0, Math.min(100, progress)), ...(detail === undefined ? {} : { detail }) } : current), []);
   const finishAction = useCallback(() => {
     setActionProgress((current) => current ? { ...current, progress: 100, detail: '已完成，正在打开结果…' } : current);
-    window.setTimeout(() => setActionProgress(null), 360);
+    if (typeof window !== 'undefined') window.setTimeout(() => setActionProgress(null), 360);
   }, []);
   const reset = useCallback(() => {
     setState(freshDefaultState());

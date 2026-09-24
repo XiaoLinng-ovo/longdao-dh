@@ -289,13 +289,23 @@ export class DouyinMarketingAdapter implements PlatformAdapter {
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
 
-  private config(): DouyinMarketingConfig {
+  private config(context?: PlatformAdapterContext): DouyinMarketingConfig {
+    const credentials = context?.credentials;
+    if (credentials?.baseUrl && credentials.appId && credentials.secret && credentials.accessToken && credentials.advertiserId) {
+      return {
+        baseUrl: credentials.baseUrl.trim().replace(/\/+$/, ''),
+        appId: credentials.appId,
+        secret: credentials.secret,
+        accessToken: credentials.accessToken,
+        advertiserId: credentials.advertiserId,
+      };
+    }
     return readDouyinMarketingConfig(this.env);
   }
 
   private advertiserId(context?: PlatformAdapterContext): string {
-    const advertiserId = context?.advertiserId?.trim();
-    return advertiserId || this.config().advertiserId;
+    const advertiserId = context?.credentials?.advertiserId?.trim() || context?.advertiserId?.trim();
+    return advertiserId || this.config(context).advertiserId;
   }
 
   private url(config: DouyinMarketingConfig, path: string): URL {
@@ -312,7 +322,7 @@ export class DouyinMarketingAdapter implements PlatformAdapter {
       query?: Record<string, string | undefined>;
     } = {},
   ): Promise<T> {
-    const config = this.config();
+    const config = this.config(init.context);
     const context = init.context;
     const url = this.url(config, path);
     url.searchParams.set('advertiser_id', this.advertiserId(context));
@@ -358,17 +368,17 @@ export class DouyinMarketingAdapter implements PlatformAdapter {
     return payload as T;
   }
 
-  async authorize(): Promise<AuthorizeResult> {
-    const config = this.config();
+  async authorize(context?: PlatformAdapterContext): Promise<AuthorizeResult> {
+    const config = this.config(context);
     const url = this.url(config, '/open/oauth2/authorize');
     url.searchParams.set('app_id', config.appId);
-    url.searchParams.set('redirect_uri', process.env.PLATFORM_DOUYIN_MARKETING_REDIRECT_URI?.trim() || '');
+    url.searchParams.set('redirect_uri', context?.credentials?.redirectUri?.trim() || process.env.PLATFORM_DOUYIN_MARKETING_REDIRECT_URI?.trim() || '');
     url.searchParams.set('state', process.env.PLATFORM_DOUYIN_MARKETING_AUTH_STATE?.trim() || 'douyin-marketing');
     return { authorizationUrl: url.toString() };
   }
 
-  async syncProducts(): Promise<SyncProductsResult> {
-    const payload = await this.request<unknown>('/open_api/v3.0/product/list/');
+  async syncProducts(context?: PlatformAdapterContext): Promise<SyncProductsResult> {
+    const payload = await this.request<unknown>('/open_api/v3.0/product/list/', { context });
     const data = unwrapApiData(payload);
     const products = Array.isArray(data.list)
       ? data.list
@@ -381,8 +391,8 @@ export class DouyinMarketingAdapter implements PlatformAdapter {
     };
   }
 
-  async syncMaterials(): Promise<SyncMaterialsResult> {
-    const payload = await this.request<unknown>('/open_api/v3.0/material/list/');
+  async syncMaterials(context?: PlatformAdapterContext): Promise<SyncMaterialsResult> {
+    const payload = await this.request<unknown>('/open_api/v3.0/material/list/', { context });
     const data = unwrapApiData(payload);
     const materials = Array.isArray(data.list)
       ? data.list
@@ -419,7 +429,7 @@ export class DouyinMarketingAdapter implements PlatformAdapter {
     externalCampaignId?: string,
     context?: PlatformAdapterContext,
   ): Promise<CampaignActionResult> {
-    this.config();
+    this.config(context);
     const campaignId = externalCampaignId?.trim() || context?.externalCampaignId?.trim();
     if (!campaignId) {
       throw new HttpError(409, 'PLATFORM_CAMPAIGN_NOT_LAUNCHED', `${action} requires an external campaign id`);
@@ -447,7 +457,7 @@ export class DouyinMarketingAdapter implements PlatformAdapter {
   }
 
   async updateCampaignBudget(externalCampaignId: string, dailyBudget: number, context?: PlatformAdapterContext): Promise<CampaignActionResult> {
-    this.config();
+    this.config(context);
     const campaignId = externalCampaignId?.trim() || context?.externalCampaignId?.trim();
     if (!campaignId) {
       throw new HttpError(409, 'PLATFORM_CAMPAIGN_NOT_LAUNCHED', 'updateCampaignBudget requires an external campaign id');
@@ -473,7 +483,7 @@ export class DouyinMarketingAdapter implements PlatformAdapter {
   }
 
   async getCampaignStatus(externalCampaignId?: string, context?: PlatformAdapterContext): Promise<CampaignStatusResult> {
-    this.config();
+    this.config(context);
     const campaignId = externalCampaignId?.trim() || context?.externalCampaignId?.trim();
     if (!campaignId) {
       throw new HttpError(409, 'PLATFORM_CAMPAIGN_NOT_LAUNCHED', 'getCampaignStatus requires an external campaign id');
@@ -488,7 +498,7 @@ export class DouyinMarketingAdapter implements PlatformAdapter {
   }
 
   async syncOrders(context?: PlatformAdapterContext): Promise<SyncOrdersResult> {
-    this.config();
+    this.config(context);
     const payload = await this.request<unknown>('/open_api/v3.0/order/get/', {
       method: 'GET',
       context,
@@ -633,7 +643,7 @@ export class DouyinMarketingAdapter implements PlatformAdapter {
   }
 
   async syncMetrics(context?: PlatformAdapterContext): Promise<PlatformMetricsResult> {
-    this.config();
+    this.config(context);
     const campaignId = context?.externalCampaignId?.trim();
     if (!campaignId) {
       throw new HttpError(409, 'PLATFORM_CAMPAIGN_NOT_LAUNCHED', 'syncMetrics requires an external campaign id');
@@ -672,8 +682,8 @@ export class DouyinMarketingAdapter implements PlatformAdapter {
     };
   }
 
-  async refreshAuthorization(): Promise<'refreshed'> {
-    this.config();
+  async refreshAuthorization(context?: PlatformAdapterContext): Promise<'refreshed'> {
+    this.config(context);
     return 'refreshed';
   }
 }

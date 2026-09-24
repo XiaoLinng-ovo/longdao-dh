@@ -6,6 +6,7 @@ import { navigationItems } from './navigation';
 import { useGlobalStore } from '../../app/providers/global-store';
 import { useAuthSession } from '../../features/auth/auth-session';
 import { queryClient } from '../../app/providers/query-provider';
+import { useRuntimeSettings } from '../../app/providers/runtime-settings';
 
 const roleLabels: Record<Role, string> = {
   brand_operator: '品牌运营 · 陈国军',
@@ -24,10 +25,13 @@ export function AppShell({ children, role, state, notify, resetPlatformState }: 
   const location = useLocation();
   const navigate = useNavigate();
   const { mode, session, logout } = useAuthSession();
+  const runtimeSettings = useRuntimeSettings();
   const isSyncingWorkspaceData = useGlobalStore((store) => store.workspaceDataRefreshing);
   const setCurrentWorkspace = useGlobalStore((store) => store.setCurrentWorkspace);
   const workspaceName = useGlobalStore((store) => store.currentWorkspace?.name ?? '龙道数据集团');
-  const current = navigationItems.find((item) => item.path === location.pathname);
+  const current = navigationItems.find((item) =>
+    location.pathname === item.path || location.pathname.startsWith(`${item.path}/`),
+  );
   const workflowItems = navigationItems.filter((item) => item.step);
   const overviewItems = navigationItems.filter((item) => !item.step && (!item.roles || item.roles.includes(role)));
   const accountName = session?.displayName ?? roleLabels[role].split(' · ')[1] ?? workspaceName;
@@ -75,7 +79,7 @@ export function AppShell({ children, role, state, notify, resetPlatformState }: 
   };
 
   const renderNavCard = (item: typeof navigationItems[number], index?: number) => {
-    const active = location.pathname === item.path;
+    const active = location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
     return <Link key={item.path} className={`nav-card ${active ? 'active' : ''}`} to={item.path} data-testid={`nav.card.${item.path.replace(/^\//, '').replace(/\//g, '-') || 'home'}`}>
       <span className="nav-card-icon">{item.icon}</span>
       <span className="nav-card-content"><strong>{item.label}</strong><small>{item.step ? '核心工作流' : '运营模块'}</small></span>
@@ -83,7 +87,7 @@ export function AppShell({ children, role, state, notify, resetPlatformState }: 
     </Link>;
   };
 
-  return <div className="app"><aside className="sidebar"><div className="brand"><div className="logo">龙</div><div><strong>龙道智能带货</strong><span>SMART COMMERCE</span></div></div><nav className="side-nav"><div className="nav-caption">核心工作流</div><div className="nav-card-list">{workflowItems.map((item, index) => renderNavCard(item, index))}</div><div className="nav-caption overview">运营模块</div><div className="nav-card-list">{overviewItems.map((item) => renderNavCard(item))}</div></nav><button className="user-switcher" onClick={handleLogout} aria-label="退出登录" title="退出登录"><span className="avatar">{accountName.slice(0, 1)}</span><span><strong>{accountName}</strong><small>{accountMeta}</small></span><span className="chevron">退出</span></button></aside><section className="main"><header className="topbar"><div><h1>{current?.label || '页面'}</h1><span>{location.pathname === '/dashboard' ? '业务经营总览 · 实时模拟数据' : '多级目录 · 数据驱动 · 智能协同'}{isSyncingWorkspaceData ? ' · 当前空间数据同步中' : ''}</span></div><div className="topbar-actions">
+  return <div className="app"><aside className="sidebar"><div className="brand"><div className="logo">龙</div><div><strong>{runtimeSettings.general.platformName}</strong><span>SMART COMMERCE</span></div></div><nav className="side-nav"><div className="nav-caption">核心工作流</div><div className="nav-card-list">{workflowItems.map((item, index) => renderNavCard(item, index))}</div><div className="nav-caption overview">运营模块</div><div className="nav-card-list">{overviewItems.map((item) => renderNavCard(item))}</div></nav><button className="user-switcher" onClick={handleLogout} aria-label="退出登录" title="退出登录"><span className="avatar">{accountName.slice(0, 1)}</span><span><strong>{accountName}</strong><small>{accountMeta}</small></span><span className="chevron">退出</span></button></aside><section className="main"><header className="topbar"><div><h1>{current?.label || '页面'}</h1><span>{location.pathname === '/dashboard' ? '业务经营总览 · 实时模拟数据' : '多级目录 · 数据驱动 · 智能协同'}{isSyncingWorkspaceData ? ' · 当前空间数据同步中' : ''}</span></div><div className="topbar-actions">
           <label className="search"><span>⌕</span><input placeholder="搜索产品、视频..." aria-label="搜索" /></label>
           <div className="topbar-popover-wrap" ref={notificationPopoverRef}>
             <button

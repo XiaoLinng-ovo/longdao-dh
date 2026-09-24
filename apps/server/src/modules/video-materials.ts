@@ -279,7 +279,10 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
           }
         }
         const updated = await client.query(`UPDATE video_materials SET review_status=$3, updated_at=now(),
-          metadata=jsonb_set(metadata, '{rejectReason}', to_jsonb($4::text), true)
+          metadata=CASE
+            WHEN $4::text IS NULL THEN metadata
+            ELSE jsonb_set(metadata, '{rejectReason}', to_jsonb($4::text), true)
+          END
           WHERE id=$1 AND workspace_id=$2 RETURNING ${fields}`,
           [current.id, user.workspaceId, command === 'approve' ? 'approved' : 'rejected', reason ?? null]);
         await audit(client, user.workspaceId, user.id, command === 'approve' ? 'video_material.approve' : 'video_material.reject', 'video_material', current.id, request.requestId);

@@ -10,6 +10,7 @@ import type {
   ProductSelectionSyncResult,
   ProductSelectionSyncStatus,
 } from '../types.js';
+import type { JuliangBaiyingRuntimeConfig } from '../../settings/api-credentials.js';
 
 const now = () => new Date().toISOString();
 type JsonObject = Record<string, unknown>;
@@ -148,6 +149,7 @@ export type JuliangBaiyingProviderDependencies = {
   random?: () => number;
   maxRetries?: number;
   retryBaseMs?: number;
+  configResolver?: (workspaceId: string) => Promise<JuliangBaiyingRuntimeConfig>;
 };
 
 function readInteger(value: string | undefined, fallback: number, minimum: number, maximum: number): number {
@@ -187,10 +189,12 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
     this.dependencies = dependencies;
   }
 
-  private get configured() {
-    return process.env.JULIANG_BAIYING_ENABLED?.trim().toLowerCase() === 'true'
-      && Boolean(process.env.JULIANG_BAIYING_BASE_URL?.trim())
-      && Boolean(process.env.JULIANG_BAIYING_ACCESS_TOKEN?.trim());
+  private async runtimeConfig(workspaceId: string): Promise<JuliangBaiyingRuntimeConfig> {
+    if (this.dependencies.configResolver) return this.dependencies.configResolver(workspaceId);
+    const enabled = process.env.JULIANG_BAIYING_ENABLED?.trim().toLowerCase() === 'true';
+    const baseUrl = process.env.JULIANG_BAIYING_BASE_URL?.trim() ?? '';
+    const accessToken = process.env.JULIANG_BAIYING_ACCESS_TOKEN?.trim() ?? '';
+    return { enabled, baseUrl, accessToken, source: enabled || baseUrl || accessToken ? 'environment' : 'none' };
   }
 
   private get maxRetries() {
@@ -211,8 +215,9 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
   }
 
   async getCategories(input: { workspaceId: string; parentId?: string; industry?: string }): Promise<ProductSelectionCategory[]> {
-    this.ensureConfigured();
-    const { data: raw, requestId } = await this.fetchJson(queryPath(this.endpoint('categories'), { industry: input.industry, parentId: input.parentId }));
+    const config = await this.runtimeConfig(input.workspaceId);
+    this.ensureConfigured(config);
+    const { data: raw, requestId } = await this.fetchJson(queryPath(this.endpoint('categories'), { industry: input.industry, parentId: input.parentId }), {}, config);
     const payload = payloadOf(raw);
     const directItems = arrayFrom(payload, ['items', 'categories', 'categoryTree', 'category_tree', 'list']);
     const mappedItems = directItems.map((item, index) => this.mapCategory(item, null, index));
@@ -223,8 +228,9 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
   }
 
   async getFilterOptions(input: { workspaceId: string; industry?: string; categoryPath?: string[] }): Promise<ProductSelectionFilterOptions> {
-    this.ensureConfigured();
-    const { data: raw, requestId } = await this.fetchJson(queryPath(this.endpoint('filterOptions'), { industry: input.industry, categoryPath: input.categoryPath?.length ? input.categoryPath.join(',') : undefined }));
+    const config = await this.runtimeConfig(input.workspaceId);
+    this.ensureConfigured(config);
+    const { data: raw, requestId } = await this.fetchJson(queryPath(this.endpoint('filterOptions'), { industry: input.industry, categoryPath: input.categoryPath?.length ? input.categoryPath.join(',') : undefined }), {}, config);
     const payload = payloadOf(raw);
     const object = asObject(payload);
     const optionPayload = asObject(payloadOf(object.filterOptions ?? object.filter_options ?? object.options ?? payload));
@@ -254,8 +260,9 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
   }
 
   async searchProducts(input: ProductSelectionFilters): Promise<ProductSelectionSearchResult> {
-    this.ensureConfigured();
-    const { data: raw, requestId } = await this.fetchJson(queryPath(this.endpoint('products'), { page: String(input.page), pageSize: String(input.pageSize), industry: input.industry, keyword: input.keyword, leaderboard: input.leaderboard, period: input.period, gmvRange: input.gmvRange, categoryPath: input.categoryPath?.length ? input.categoryPath.join(',') : undefined }));
+    const config = await this.runtimeConfig(input.workspaceId);
+    this.ensureConfigured(config);
+    const { data: raw, requestId } = await this.fetchJson(queryPath(this.endpoint('products'), { page: String(input.page), pageSize: String(input.pageSize), industry: input.industry, keyword: input.keyword, leaderboard: input.leaderboard, period: input.period, gmvRange: input.gmvRange, categoryPath: input.categoryPath?.length ? input.categoryPath.join(',') : undefined }), {}, config);
     const payload = payloadOf(raw);
     const object = asObject(payload);
     const items = arrayFrom(payload, ['items', 'products', 'productList', 'product_list', 'list']);
@@ -279,10 +286,11 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
     return result;
   }
 
-  async syncProducts(_input: { workspaceId: string }): Promise<ProductSelectionSyncResult> {
-    if (!this.configured) return { provider: this.name, status: 'not_configured', itemCount: 0, categoryCount: 0, syncedAt: null, message: this.notConfiguredMessage };
+  async syncProducts(input: { workspaceId: string }): Promise<ProductSelectionSyncResult> {
+    const config = await this.runtimeConfig(input.workspaceId);
+    if (!config.enabled || !config.baseUrl || !config.accessToken) return { provider: this.name, status: 'not_configured', itemCount: 0, categoryCount: 0, syncedAt: null, message: this.notConfiguredMessage };
     try {
-      const { data: raw, requestId } = await this.fetchJson(this.endpoint('sync'), { method: 'POST', body: JSON.stringify({}) });
+      const { data: raw, requestId } = await this.fetchJson(this.endpoint('sync'), { method: 'POST', body: JSON.stringify({}) }, config);
       const object = asObject(payloadOf(raw));
       const result: ProductSelectionSyncResult & { requestId?: string } = {
         provider: this.name,
@@ -309,11 +317,14 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
   }
 
   getSyncStatus(): ProductSelectionSyncStatus {
-    return { provider: this.name, configured: this.configured, status: this.configured ? 'pending' : 'not_configured', itemCount: 0, categoryCount: 0, lastSyncedAt: null, message: this.configured ? '巨量百应已配置，等待首次同步' : this.notConfiguredMessage };
+    const configured = process.env.JULIANG_BAIYING_ENABLED?.trim().toLowerCase() === 'true'
+      && Boolean(process.env.JULIANG_BAIYING_BASE_URL?.trim())
+      && Boolean(process.env.JULIANG_BAIYING_ACCESS_TOKEN?.trim());
+    return { provider: this.name, configured, status: configured ? 'pending' : 'not_configured', itemCount: 0, categoryCount: 0, lastSyncedAt: null, message: configured ? '巨量百应已配置，等待首次同步' : this.notConfiguredMessage };
   }
 
-  private ensureConfigured() {
-    if (!this.configured) throw new JuliangBaiyingProviderError('NOT_CONFIGURED', this.notConfiguredMessage, { status: 503 });
+  private ensureConfigured(config: JuliangBaiyingRuntimeConfig) {
+    if (!config.enabled || !config.baseUrl || !config.accessToken) throw new JuliangBaiyingProviderError('NOT_CONFIGURED', this.notConfiguredMessage, { status: 503 });
   }
 
   private buildCategoryTree(items: ProductSelectionCategory[]): ProductSelectionCategory[] {
@@ -420,13 +431,13 @@ export class JuliangBaiyingProductDataProvider implements ProductDataProvider {
     return base * (2 ** retryIndex) + jitter;
   }
 
-  private async fetchJson(path: string, init: RequestInit = {}): Promise<{ data: unknown; requestId?: string }> {
-    const base = process.env.JULIANG_BAIYING_BASE_URL?.trim().replace(/\/$/, '');
+  private async fetchJson(path: string, init: RequestInit = {}, config: JuliangBaiyingRuntimeConfig): Promise<{ data: unknown; requestId?: string }> {
+    const base = config.baseUrl.trim().replace(/\/$/, '');
     if (!base) throw new JuliangBaiyingProviderError('NOT_CONFIGURED', this.notConfiguredMessage, { status: 503 });
     const headers = new Headers(init.headers);
     headers.set('Accept', 'application/json');
     if (init.body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-    const token = process.env.JULIANG_BAIYING_ACCESS_TOKEN?.trim();
+    const token = config.accessToken.trim();
     if (token) headers.set('Authorization', `Bearer ${token}`);
 
     const maxRetries = this.maxRetries;

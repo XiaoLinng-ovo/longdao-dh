@@ -2,6 +2,7 @@ import { HttpError } from '../http.js';
 import { douyinMarketingAdapter } from './douyin-marketing-adapter.js';
 import { mockPlatformAdapters } from './mock-adapters.js';
 import type { PlatformAdapter, PlatformAdapterRegistry } from './types.js';
+import { resolveDouyinMarketingRuntimeConfig } from '../../modules/settings/api-credentials.js';
 
 function adapterMode(): 'real' | 'mock' {
   return process.env.PLATFORM_ADAPTER_MODE?.trim().toLowerCase() === 'mock' ? 'mock' : 'real';
@@ -29,4 +30,25 @@ export const platformAdapterRegistry = new PlatformAdapterRegistryImpl();
 
 export function getPlatformAdapter(platformCode: string): PlatformAdapter {
   return platformAdapterRegistry.getPlatformAdapter(platformCode);
+}
+
+/**
+ * Development/demo mode auto-falls back to mock when no workspace API
+ * credential is configured. Production remains fail-closed.
+ */
+export async function getPlatformAdapterForWorkspace(
+  workspaceId: string,
+  platformCode: string,
+): Promise<PlatformAdapter> {
+  const code = platformCode?.trim().toLowerCase();
+  if (adapterMode() === 'mock') return getPlatformAdapter(code);
+  if (code === 'douyin') {
+    const config = await resolveDouyinMarketingRuntimeConfig(workspaceId);
+    if (config.enabled) return getPlatformAdapter(code);
+    if (process.env.NODE_ENV !== 'production') {
+      const mock = mockPlatformAdapters[code];
+      if (mock) return mock;
+    }
+  }
+  return getPlatformAdapter(code);
 }

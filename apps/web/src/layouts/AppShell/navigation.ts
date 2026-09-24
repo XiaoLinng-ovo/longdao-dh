@@ -27,5 +27,6 @@ export const navigationItems: NavigationItem[] = [
   { path: '/brand-access', label: '品牌授权', icon: '◇', roles: ['platform_admin'] },
   { path: '/brands', label: '品牌目录', icon: '▦', roles: ['platform_admin', 'agency_operator'] },
   { path: '/ad-accounts', label: '广告账户', icon: '▣', roles: ['platform_admin', 'agency_operator'] },
+  { path: '/audit', label: '审计日志', icon: '✓', roles: ['platform_admin'] },
   { path: '/settings', label: '设置', icon: '⚙' },
 ];

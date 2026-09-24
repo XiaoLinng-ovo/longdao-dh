@@ -6,9 +6,13 @@ import {
   type SelectionMaterializationFailure,
   type SelectionMaterializationStatus,
 } from './persistence.js';
+import { getWorkspaceSetting } from '../settings/service.js';
+import { resolveJuliangBaiyingRuntimeConfig } from '../settings/api-credentials.js';
 
 const mockProvider = new MockProductDataProvider();
-const juliangProvider = new JuliangBaiyingProductDataProvider();
+const juliangProvider = new JuliangBaiyingProductDataProvider({
+  configResolver: resolveJuliangBaiyingRuntimeConfig,
+});
 
 const normalizeText = (value?: string) => {
   const normalized = value?.trim();
@@ -64,6 +68,31 @@ export function productSelectionSource(value?: string | null): ProductSelectionS
   if (!normalized || normalized === 'default') return defaultProductSelectionSource();
   if (normalized === 'mock' || normalized === 'juliang_baiying') return normalized;
   return undefined;
+}
+
+/**
+ * Resolve the workspace preference first, then fall back to environment defaults.
+ * Explicit request values still win so callers can compare real and mock sources.
+ */
+export async function resolveProductSelectionSource(
+  workspaceId: string,
+  value?: string | null,
+): Promise<ProductSelectionSource> {
+  const normalized = value?.trim().toLowerCase();
+  if (normalized && normalized !== 'default') {
+    const explicit = productSelectionSource(normalized);
+    if (!explicit) throw new Error('INVALID_PRODUCT_SELECTION_SOURCE');
+    return explicit;
+  }
+
+  const settings = await getWorkspaceSetting(workspaceId, 'data-sources');
+  const requested = settings.productSelectionSource ?? defaultProductSelectionSource();
+  if (requested === 'juliang_baiying') {
+    const config = await resolveJuliangBaiyingRuntimeConfig(workspaceId);
+    if (config.enabled) return requested;
+    if (process.env.NODE_ENV !== 'production') return 'mock';
+  }
+  return requested;
 }
 
 export function getProductSelectionProvider(source?: ProductSelectionSource): ProductDataProvider {

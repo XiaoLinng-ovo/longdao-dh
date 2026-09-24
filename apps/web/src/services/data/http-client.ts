@@ -2,8 +2,9 @@ export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export type HttpQuery = Record<string, string | number | boolean | null | undefined>;
 
-export interface HttpRequestOptions extends Omit<RequestInit, 'method'> {
+export interface HttpRequestOptions extends Omit<RequestInit, 'method' | 'body'> {
   method?: HttpMethod;
+  body?: unknown;
   query?: HttpQuery;
   requestId?: string;
   idempotencyKey?: string;

@@ -12,6 +12,7 @@ import {
   multiplyMinorUnits,
   tryMajorUnitsToMinor,
 } from './money.js';
+import { getBusinessRuleDefaults } from './settings/service.js';
 
 export const campaignSyncFields = `id, workspace_id AS "workspaceId", campaign_id AS "campaignId",
   period_start AS "periodStart", period_end AS "periodEnd", metrics, source, status,
@@ -56,6 +57,12 @@ export type CampaignRuleInput = {
   budget: string | number;
   metadata: unknown;
   metrics: Record<string, unknown>;
+  defaults?: {
+    stopLossSpend?: number;
+    stopLossRoi?: number;
+    autoScaleMultiplier?: number;
+    maxBudgetIncreasePercent?: number;
+  };
 };
 
 /**
@@ -110,10 +117,12 @@ export function evaluateCampaignRules(input: CampaignRuleInput): CampaignRuleDec
   const stopThreshold = asRecord(rules.stopLossThreshold);
   const scaleThreshold = asRecord(rules.autoScaleThreshold);
 
-  const stopSpend = finiteMetric(stopThreshold.spend) || 300;
-  const stopRoi = finiteMetric(stopThreshold.roi) || 1;
-  const scaleMultiplier = finiteMetric(scaleThreshold.roiMultiplier) || 1.2;
-  const maxBudgetIncreasePercent = finiteMetric(scaleThreshold.maxBudgetIncreasePercent) || 30;
+  const stopSpend = finiteMetric(stopThreshold.spend) || input.defaults?.stopLossSpend || 300;
+  const stopRoi = finiteMetric(stopThreshold.roi) || input.defaults?.stopLossRoi || 1;
+  const scaleMultiplier = finiteMetric(scaleThreshold.roiMultiplier) || input.defaults?.autoScaleMultiplier || 1.2;
+  const maxBudgetIncreasePercent = finiteMetric(scaleThreshold.maxBudgetIncreasePercent)
+    || input.defaults?.maxBudgetIncreasePercent
+    || 30;
 
   const stopLossTriggered = stopLoss && spend >= stopSpend && roi < stopRoi;
   const autoScaleTriggered = !stopLossTriggered && autoScale && roi >= targetRoi * scaleMultiplier;
@@ -250,6 +259,7 @@ export async function evaluateAndApplyCampaignRules(input: {
 }): Promise<CampaignRuleDecision | null> {
   const context = await loadRuleContext(input.campaignId, input.workspaceId);
   if (!context) return null;
+  const defaults = await getBusinessRuleDefaults(input.workspaceId);
 
   const decisions = evaluateCampaignRules({
     status: context.status,
@@ -257,6 +267,12 @@ export async function evaluateAndApplyCampaignRules(input: {
     budget: context.budget,
     metadata: context.metadata,
     metrics: input.metrics,
+    defaults: {
+      stopLossSpend: defaults.stopLossSpend,
+      stopLossRoi: defaults.stopLossRoi,
+      autoScaleMultiplier: defaults.autoScaleMultiplier,
+      maxBudgetIncreasePercent: defaults.maxBudgetIncreasePercent,
+    },
   });
   if (!decisions) return null;
 
@@ -317,16 +333,16 @@ export async function updateCampaignFromMetrics(client: PoolClient, workspaceId:
   const clicks = finiteMetric(metrics.clicks);
   const result = await client.query(
     `UPDATE campaigns
-     SET spend=$3,
-         gmv=$4,
+     SET spend=$3::numeric,
+         gmv=$4::numeric,
          metadata=jsonb_set(
            COALESCE(metadata, '{}'::jsonb),
            '{sync}',
            jsonb_build_object(
-             'impressions', $5,
-             'clicks', $6,
-             'spend', $3,
-             'gmv', $4,
+             'impressions', $5::numeric,
+             'clicks', $6::numeric,
+             'spend', $3::numeric,
+             'gmv', $4::numeric,
              'syncedAt', now()
            ),
            true
@@ -347,7 +363,7 @@ export async function setCampaignSyncStatus(
 ) {
   const result = await query(
     `UPDATE campaigns
-        SET sync_status=$3,
+        SET sync_status=$3::text,
             metadata=CASE
               WHEN $4::text IS NULL THEN metadata
               ELSE jsonb_set(COALESCE(metadata, '{}'::jsonb), '{sync,error}', to_jsonb($4::text), true)

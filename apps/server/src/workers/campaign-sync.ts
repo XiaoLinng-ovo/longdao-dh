@@ -1,7 +1,7 @@
 import type { Job } from 'bullmq';
 import { isDatabaseConfigured, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError } from '../infrastructure/http.js';
-import { getPlatformAdapter } from '../infrastructure/platform-adapters/index.js';
+import { getPlatformAdapterForWorkspace } from '../infrastructure/platform-adapters/index.js';
 import {
   resolveCampaignPlatform,
   upsertCampaignMetrics,
@@ -11,6 +11,7 @@ import {
   loadCampaignSyncContext,
   toPeriodRange,
 } from '../modules/campaign-sync-service.js';
+import { resolveDouyinMarketingRuntimeConfig } from '../modules/settings/api-credentials.js';
 
 export type CampaignSyncPayload = {
   campaignId?: unknown;
@@ -52,7 +53,10 @@ export async function processCampaignSyncJob(job: Job<CampaignSyncPayload>) {
     }
 
     const range = toPeriodRange();
-    const adapter = getPlatformAdapter(resolvedPlatformCode);
+    const adapter = await getPlatformAdapterForWorkspace(workspaceId, resolvedPlatformCode);
+    const credentialConfig = resolvedPlatformCode === 'douyin'
+      ? await resolveDouyinMarketingRuntimeConfig(workspaceId)
+      : null;
     // External I/O intentionally happens before the metrics transaction.
     const metricsResult = await adapter.syncMetrics({
       advertiserId: context.advertiserId,
@@ -60,6 +64,16 @@ export async function processCampaignSyncJob(job: Job<CampaignSyncPayload>) {
       externalCampaignId: context.externalCampaignId,
       periodStart: range.periodStart,
       periodEnd: range.periodEnd,
+      ...(credentialConfig?.enabled ? {
+        credentials: {
+          baseUrl: credentialConfig.baseUrl,
+          appId: credentialConfig.appId,
+          secret: credentialConfig.secret,
+          accessToken: credentialConfig.accessToken,
+          advertiserId: credentialConfig.advertiserId,
+          redirectUri: credentialConfig.redirectUri,
+        },
+      } : {}),
     });
 
     await setCampaignSyncStatus(campaignId, workspaceId, 'syncing');

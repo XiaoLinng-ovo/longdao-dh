@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { HttpError, workspaceUser } from '../../infrastructure/http.js';
 import { ok } from '../../types.js';
-import { getCategories, getFilterOptions, getSyncStatus, productSelectionSource, searchProducts, syncProducts } from './service.js';
+import { getCategories, getFilterOptions, getSyncStatus, resolveProductSelectionSource, searchProducts, syncProducts } from './service.js';
 import { JuliangBaiyingProviderError } from './providers/juliang-baiying-provider.js';
 import type { ProductSelectionSource } from './types.js';
 
@@ -34,10 +34,12 @@ const parseList = (value: QueryValue) => {
   const values = rawValues.flatMap((item) => item.split(',')).map((item) => normalizeValue(item)).filter((item): item is string => Boolean(item));
   return values.length ? [...new Set(values)] : undefined;
 };
-const sourceOf = (value: QueryValue): ProductSelectionSource => {
-  const resolved = productSelectionSource(normalizeValue(value));
-  if (!resolved) throw new HttpError(400, 'INVALID_PRODUCT_SELECTION_SOURCE', 'source 仅支持 mock 或 juliang_baiying');
-  return resolved;
+const sourceOf = async (workspaceId: string, value: QueryValue): Promise<ProductSelectionSource> => {
+  try {
+    return await resolveProductSelectionSource(workspaceId, normalizeValue(value));
+  } catch {
+    throw new HttpError(400, 'INVALID_PRODUCT_SELECTION_SOURCE', 'source 仅支持 mock 或 juliang_baiying');
+  }
 };
 const pageInfo = (page: number, pageSize: number, total: number) => {
   const totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
@@ -69,7 +71,7 @@ const withProviderErrors = async <T>(operation: () => Promise<T>): Promise<T> =>
 export async function registerProductSelectionRoutes(app: FastifyInstance) {
   app.get<{ Querystring: ProductSelectionQuery }>('/api/v1/product-selection/categories', async (request) => {
     const user = await workspaceUser(request);
-    const source = sourceOf(request.query.source);
+    const source = await sourceOf(user.workspaceId, request.query.source);
     const tree = await withProviderErrors(() => getCategories({ workspaceId: user.workspaceId, industry: normalizeValue(request.query.industry), parentId: normalizeValue(request.query.parentId), source }));
     const flatten = (items: typeof tree): typeof tree => items.flatMap((item) => [item, ...flatten(item.children ?? [])]);
     const nodes = flatten(tree);
@@ -80,7 +82,7 @@ export async function registerProductSelectionRoutes(app: FastifyInstance) {
 
   app.get<{ Querystring: ProductSelectionQuery }>('/api/v1/product-selection/filter-options', async (request) => {
     const user = await workspaceUser(request);
-    const source = sourceOf(request.query.source);
+    const source = await sourceOf(user.workspaceId, request.query.source);
     return ok(request, await withProviderErrors(() => getFilterOptions({ workspaceId: user.workspaceId, industry: normalizeValue(request.query.industry), categoryPath: parseList(request.query.categoryPath), source })));
   });
 
@@ -88,7 +90,7 @@ export async function registerProductSelectionRoutes(app: FastifyInstance) {
     const user = await workspaceUser(request);
     const page = positiveInteger(request.query.page, 1, 10_000);
     const pageSize = positiveInteger(request.query.pageSize, 20, 100);
-    const source = sourceOf(request.query.source);
+    const source = await sourceOf(user.workspaceId, request.query.source);
     const result = await withProviderErrors(() => searchProducts({ workspaceId: user.workspaceId, page, pageSize, industry: normalizeValue(request.query.industry), categoryPath: parseList(request.query.categoryPath), keyword: normalizeValue(request.query.keyword), leaderboard: normalizeValue(request.query.leaderboard), period: normalizeValue(request.query.period), gmvRange: normalizeValue(request.query.gmvRange), source }));
     return ok(request, { ...result, pageInfo: result.pageInfo ?? pageInfo(result.page, result.pageSize, result.total) });
   };
@@ -97,11 +99,11 @@ export async function registerProductSelectionRoutes(app: FastifyInstance) {
   app.get<{ Querystring: ProductSelectionQuery }>('/api/v1/product-selection', listHandler);
   app.post<{ Querystring: ProductSelectionQuery; Body: SyncBody }>('/api/v1/product-selection/sync', async (request) => {
     const user = await workspaceUser(request);
-    const source = sourceOf(request.body?.source ?? request.query.source);
+    const source = await sourceOf(user.workspaceId, request.body?.source ?? request.query.source);
     return ok(request, await withProviderErrors(() => syncProducts({ workspaceId: user.workspaceId, source })));
   });
   app.get<{ Querystring: ProductSelectionQuery }>('/api/v1/product-selection/sync/status', async (request) => {
-    await workspaceUser(request);
-    return ok(request, getSyncStatus(sourceOf(request.query.source)));
+    const user = await workspaceUser(request);
+    return ok(request, getSyncStatus(await sourceOf(user.workspaceId, request.query.source)));
   });
 }
