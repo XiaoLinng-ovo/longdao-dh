@@ -53,10 +53,18 @@ export function ProductGrid({
     )}
     {!loading && !error && products.length > 0 && <div className="product-grid">{products.map((product) => {
       const selected = selectedProductIds.includes(product.id);
+      const weightedScore = product.score ?? Number((product.growth + product.conversionRate * 4).toFixed(1));
       return <article className={`product-card ${selected ? 'checked' : ''}`} key={product.id} onClick={() => onToggleProduct(product.id)} data-testid={`product.card.${product.id}`}>
         <div className="product-cover" style={{ background: coverColors[product.category] ?? '#b7d9ff' }}><span>热销</span><b>{product.name.slice(0, 2)}</b></div>
-        <div className="product-info"><div><div><h4>{product.name}</h4><span>{product.category} · {product.subcategory}</span></div><button className={`check ${selected ? 'on' : ''}`} aria-label={`选择${product.name}`} onClick={(event) => { event.stopPropagation(); onToggleProduct(product.id); }}>{selected ? '✓' : ''}</button></div>
-          <div className="product-metrics"><div><small>主图/价格</small><b>¥{product.price ?? Math.round(product.gmv / Math.max(product.sales, 1))}</b></div><div><small>GMV</small><b>¥{(product.gmv / 10000).toFixed(1)}W</b></div><div><small>销量</small><b>{product.sales.toLocaleString()}件</b></div><div><small>结算金额</small><b>¥{((product.settlement ?? product.gmv * 0.8) / 10000).toFixed(1)}W</b></div><div><small>佣金率</small><b>{product.commissionRate ?? 5.2}%</b></div><div><small>增长率</small><b className="up">+{product.growth}%</b></div><div><small>转化率</small><b>{product.conversionRate}%</b></div><div className="score-metric"><small>加权综合得分</small><b>{product.score ?? (product.growth + product.conversionRate * 4).toFixed(1)}</b></div></div>
+        <div className="product-info">
+          <div className="product-heading-row">
+            <div className="product-heading-copy"><h4>{product.name}</h4><span>{product.category} · {product.subcategory}</span></div>
+            <div className="product-heading-actions">
+              <div className="product-score-badge" title="加权综合得分"><small>加权综合得分</small><b>{weightedScore}</b></div>
+              <button className={`check ${selected ? 'on' : ''}`} aria-label={`选择${product.name}`} onClick={(event) => { event.stopPropagation(); onToggleProduct(product.id); }}>{selected ? '✓' : ''}</button>
+            </div>
+          </div>
+          <div className="product-metrics"><div><small>主图/价格</small><b>¥{product.price ?? Math.round(product.gmv / Math.max(product.sales, 1))}</b></div><div><small>GMV</small><b>¥{(product.gmv / 10000).toFixed(1)}W</b></div><div><small>销量</small><b>{product.sales.toLocaleString()}件</b></div><div><small>结算金额</small><b>¥{((product.settlement ?? product.gmv * 0.8) / 10000).toFixed(1)}W</b></div><div><small>佣金率</small><b>{product.commissionRate ?? 5.2}%</b></div><div><small>增长率</small><b className="up">+{product.growth}%</b></div><div><small>转化率</small><b>{product.conversionRate}%</b></div></div>
         </div>
       </article>;
     })}</div>}
