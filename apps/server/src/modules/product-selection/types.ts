@@ -1,4 +1,4 @@
-export type ProductSelectionProviderName = 'mock' | 'juliang_baiying';
+export type ProductSelectionProviderName = 'mock' | 'juliang_baiying' | 'doubao_search';
 export type ProductSelectionSource = ProductSelectionProviderName;
 export type ProductSelectionCategoryLevel = 'industry' | 'category' | 'subcategory' | 'leaf';
 
@@ -19,20 +19,20 @@ export interface ProductSelectionProduct {
   categoryPath: string[];
   categoryIds: string[];
   industry: string;
-  price: number;
-  gmv: number;
-  sales: number;
-  commissionRate: number;
-  settlement: number;
-  conversionRate: number;
-  growth: number;
-  roi: number;
-  score: number;
-  imageUrl: string;
+  price: number | null;
+  gmv: number | null;
+  sales: number | null;
+  commissionRate: number | null;
+  settlement: number | null;
+  conversionRate: number | null;
+  growth: number | null;
+  roi: number | null;
+  score: number | null;
+  imageUrl: string | null;
   source: ProductSelectionSource;
-  rank: number;
+  rank: number | null;
   tags: string[];
-  metrics: Record<string, number>;
+  metrics: Record<string, number | null>;
   metadata: Record<string, unknown>;
 }
 

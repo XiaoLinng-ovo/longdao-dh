@@ -1050,8 +1050,8 @@ export function createMockApi(): MockApi {
         return [...top20Products].filter((product) =>
           matchesCategoryPath(product, filters.categoryPath) &&
           (!keyword || product.name.toLocaleLowerCase().includes(keyword)) &&
-          (!filters.priceRange || filters.priceRange === '全部GMV' || (filters.priceRange === '0-50K' ? product.gmv < 50000 : filters.priceRange === '50-200K' ? product.gmv >= 50000 && product.gmv < 200000 : filters.priceRange === '200-500K' ? product.gmv >= 200000 && product.gmv <= 500000 : product.gmv > 500000)),
-        ).sort((left, right) => filters.leaderboard === 'settlement' ? (right.settlement ?? 0) - (left.settlement ?? 0) : filters.leaderboard === 'gmv' ? right.gmv - left.gmv : filters.leaderboard === 'sales' ? right.sales - left.sales : filters.leaderboard === 'growth' ? right.growth - left.growth : (right.score ?? right.gmv * right.conversionRate) - (left.score ?? left.gmv * left.conversionRate));
+          (!filters.priceRange || filters.priceRange === '全部GMV' || (filters.priceRange === '0-50K' ? (product.gmv ?? 0) < 50000 : filters.priceRange === '50-200K' ? (product.gmv ?? 0) >= 50000 && (product.gmv ?? 0) < 200000 : filters.priceRange === '200-500K' ? (product.gmv ?? 0) >= 200000 && (product.gmv ?? 0) <= 500000 : (product.gmv ?? 0) > 500000)),
+        ).sort((left, right) => filters.leaderboard === 'settlement' ? (right.settlement ?? 0) - (left.settlement ?? 0) : filters.leaderboard === 'gmv' ? (right.gmv ?? 0) - (left.gmv ?? 0) : filters.leaderboard === 'sales' ? (right.sales ?? 0) - (left.sales ?? 0) : filters.leaderboard === 'growth' ? (right.growth ?? 0) - (left.growth ?? 0) : (right.score ?? (right.gmv ?? 0) * (right.conversionRate ?? 0)) - (left.score ?? (left.gmv ?? 0) * (left.conversionRate ?? 0)));
       }),
     },
     productSelection: {
@@ -1064,7 +1064,7 @@ export function createMockApi(): MockApi {
         let filtered = [...top20Products].filter((product) =>
           matchesCategoryPath(product, input.categoryPath) &&
           (!keyword || product.name.toLocaleLowerCase().includes(keyword)) &&
-          (!input.priceRange || input.priceRange === '全部GMV' || (input.priceRange === '0-50K' ? product.gmv < 50000 : input.priceRange === '50-200K' ? product.gmv >= 50000 && product.gmv < 200000 : input.priceRange === '200-500K' ? product.gmv >= 200000 && product.gmv <= 500000 : product.gmv > 500000)),
+          (!input.priceRange || input.priceRange === '全部GMV' || (input.priceRange === '0-50K' ? (product.gmv ?? 0) < 50000 : input.priceRange === '50-200K' ? (product.gmv ?? 0) >= 50000 && (product.gmv ?? 0) < 200000 : input.priceRange === '200-500K' ? (product.gmv ?? 0) >= 200000 && (product.gmv ?? 0) <= 500000 : (product.gmv ?? 0) > 500000)),
         );
         let fallback = false;
         let fallbackReason: string | undefined;
@@ -1073,7 +1073,7 @@ export function createMockApi(): MockApi {
           fallback = true;
           fallbackReason = '当前精确类目暂无数据，已展示同类推荐';
         }
-        filtered.sort((left, right) => input.leaderboard === 'settlement' ? (right.settlement ?? 0) - (left.settlement ?? 0) : input.leaderboard === 'gmv' ? right.gmv - left.gmv : input.leaderboard === 'sales' ? right.sales - left.sales : input.leaderboard === 'growth' ? right.growth - left.growth : (right.score ?? right.gmv * right.conversionRate) - (left.score ?? left.gmv * left.conversionRate));
+        filtered.sort((left, right) => input.leaderboard === 'settlement' ? (right.settlement ?? 0) - (left.settlement ?? 0) : input.leaderboard === 'gmv' ? (right.gmv ?? 0) - (left.gmv ?? 0) : input.leaderboard === 'sales' ? (right.sales ?? 0) - (left.sales ?? 0) : input.leaderboard === 'growth' ? (right.growth ?? 0) - (left.growth ?? 0) : (right.score ?? (right.gmv ?? 0) * (right.conversionRate ?? 0)) - (left.score ?? (left.gmv ?? 0) * (left.conversionRate ?? 0)));
         const total = filtered.length;
         const items = filtered.slice((page - 1) * pageSize, page * pageSize);
         const totalPages = Math.ceil(total / pageSize);

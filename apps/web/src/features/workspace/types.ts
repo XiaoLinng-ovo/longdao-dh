@@ -72,14 +72,17 @@ export interface Product {
   category: string;
   subcategory: string;
   leafCategory: string;
-  gmv: number;
-  growth: number;
-  conversionRate: number;
-  sales: number;
-  price?: number;
-  settlement?: number;
-  commissionRate?: number;
-  score?: number;
+  gmv: number | null;
+  growth: number | null;
+  conversionRate: number | null;
+  sales: number | null;
+  price?: number | null;
+  settlement?: number | null;
+  commissionRate?: number | null;
+  score?: number | null;
+  imageUrl?: string | null;
+  source?: string;
+  metadata?: Record<string, unknown>;
   videoSettlement?: number;
   playbackSettlement?: number;
 }
@@ -1037,7 +1040,7 @@ export interface BackendGeneralSettings {
 }
 
 export interface BackendDataSourceSettings {
-  productSelectionSource: 'mock' | 'juliang_baiying';
+  productSelectionSource: 'mock' | 'juliang_baiying' | 'doubao_search';
   thirdPartyEnabled: boolean;
 }
 
@@ -1071,6 +1074,7 @@ export interface BackendApiCredentialProvider {
 export interface BackendApiCredentialsSnapshot {
   providers: {
     juliang_baiying: BackendApiCredentialProvider;
+    doubao_search: BackendApiCredentialProvider;
     douyin_marketing: BackendApiCredentialProvider;
   };
 }
@@ -1106,6 +1110,14 @@ export interface BackendSettingsSnapshot {
       baseUrl: string;
       baseUrlConfigured: boolean;
       accessToken: { configured: boolean; masked: string };
+    };
+    doubaoSearch: {
+      enabled: boolean;
+      baseUrl: string;
+      baseUrlConfigured: boolean;
+      endpoint: string;
+      model: string;
+      apiKey: { configured: boolean; masked: string };
     };
     thirdPartyEnabled: boolean;
   };

@@ -3,6 +3,7 @@ import { HttpError, workspaceUser } from '../../infrastructure/http.js';
 import { ok } from '../../types.js';
 import { getCategories, getFilterOptions, getSyncStatus, resolveProductSelectionSource, searchProducts, syncProducts } from './service.js';
 import { JuliangBaiyingProviderError } from './providers/juliang-baiying-provider.js';
+import { DoubaoSearchProviderError } from './providers/doubao-search-provider.js';
 import type { ProductSelectionSource } from './types.js';
 
 type QueryValue = string | string[] | undefined;
@@ -38,7 +39,7 @@ const sourceOf = async (workspaceId: string, value: QueryValue): Promise<Product
   try {
     return await resolveProductSelectionSource(workspaceId, normalizeValue(value));
   } catch {
-    throw new HttpError(400, 'INVALID_PRODUCT_SELECTION_SOURCE', 'source 仅支持 mock 或 juliang_baiying');
+    throw new HttpError(400, 'INVALID_PRODUCT_SELECTION_SOURCE', 'source 仅支持 mock、juliang_baiying 或 doubao_search');
   }
 };
 const pageInfo = (page: number, pageSize: number, total: number) => {
@@ -47,6 +48,18 @@ const pageInfo = (page: number, pageSize: number, total: number) => {
 };
 const providerError = (error: unknown): HttpError => {
   if (error instanceof HttpError) return error;
+  if (error instanceof DoubaoSearchProviderError) {
+    const statusCode = error.code === 'NOT_CONFIGURED' || error.code === 'PLATFORM_UNAVAILABLE'
+      ? 503
+      : error.code === 'PLATFORM_UNAUTHORIZED'
+        ? 401
+        : error.code === 'PLATFORM_RATE_LIMITED'
+          ? 429
+          : 502;
+    const httpError = new HttpError(statusCode, error.code, error.message);
+    if (error.requestId) Object.assign(httpError, { requestId: error.requestId });
+    return httpError;
+  }
   if (error instanceof JuliangBaiyingProviderError) {
     const statusCode = error.code === 'NOT_CONFIGURED' || error.code === 'PLATFORM_UNAVAILABLE'
       ? 503

@@ -247,17 +247,23 @@ function ApiCredentialsPanel({
   credentials: BackendApiCredentialsSnapshot;
   saving: boolean;
   onSave(
-    provider: 'juliang_baiying' | 'douyin_marketing',
+    provider: 'juliang_baiying' | 'doubao_search' | 'douyin_marketing',
     input: { enabled: boolean; publicConfig: Record<string, unknown>; secrets: Record<string, string> },
   ): void;
   Card: React.ComponentType<any>;
   Status: React.ComponentType<any>;
 }) {
   const juliang = credentials.providers.juliang_baiying;
+  const doubao = credentials.providers.doubao_search;
   const douyin = credentials.providers.douyin_marketing;
   const [juliangEnabled, setJuliangEnabled] = useState(juliang.enabled);
   const [juliangBaseUrl, setJuliangBaseUrl] = useState(String(juliang.publicConfig.baseUrl ?? ''));
   const [juliangToken, setJuliangToken] = useState('');
+  const [doubaoEnabled, setDoubaoEnabled] = useState(doubao.enabled);
+  const [doubaoBaseUrl, setDoubaoBaseUrl] = useState(String(doubao.publicConfig.baseUrl ?? ''));
+  const [doubaoEndpoint, setDoubaoEndpoint] = useState(String(doubao.publicConfig.endpoint ?? '/responses'));
+  const [doubaoModel, setDoubaoModel] = useState(String(doubao.publicConfig.model ?? ''));
+  const [doubaoApiKey, setDoubaoApiKey] = useState('');
   const [douyinEnabled, setDouyinEnabled] = useState(douyin.enabled);
   const [douyinBaseUrl, setDouyinBaseUrl] = useState(String(douyin.publicConfig.baseUrl ?? ''));
   const [douyinAdvertiserId, setDouyinAdvertiserId] = useState(String(douyin.publicConfig.advertiserId ?? ''));
@@ -271,6 +277,14 @@ function ApiCredentialsPanel({
     setJuliangBaseUrl(String(juliang.publicConfig.baseUrl ?? ''));
     setJuliangToken('');
   }, [juliang]);
+
+  useEffect(() => {
+    setDoubaoEnabled(doubao.enabled);
+    setDoubaoBaseUrl(String(doubao.publicConfig.baseUrl ?? ''));
+    setDoubaoEndpoint(String(doubao.publicConfig.endpoint ?? '/responses'));
+    setDoubaoModel(String(doubao.publicConfig.model ?? ''));
+    setDoubaoApiKey('');
+  }, [doubao]);
 
   useEffect(() => {
     setDouyinEnabled(douyin.enabled);
@@ -325,6 +339,27 @@ function ApiCredentialsPanel({
         <div className="settings-form-actions">
           <button className="btn primary" type="submit" disabled={saving}>{saving ? '保存中...' : '保存百应凭证'}</button>
         </div>
+      </form>
+    </Card>
+
+    <Card title="豆包联网采集接口凭证" subtitle="用于联网检索真实商品数据；未配置时直接返回配置错误，不会自动降级为 Mock">
+      <form className="settings-form" onSubmit={(event) => {
+        event.preventDefault();
+        onSave('doubao_search', {
+          enabled: doubaoEnabled,
+          publicConfig: { baseUrl: doubaoBaseUrl.trim(), endpoint: doubaoEndpoint.trim() || '/responses', model: doubaoModel.trim() },
+          secrets: doubaoApiKey.trim() ? { 'doubao_search.api_key': doubaoApiKey.trim() } : {},
+        });
+      }}>
+        <div className="settings-form-grid">
+          <label className="settings-switch-field" htmlFor="doubao-search-enabled"><span>启用豆包联网采集</span><small>只接收可核验的真实数据，未知字段显示 -</small><input id="doubao-search-enabled" type="checkbox" checked={doubaoEnabled} onChange={(event) => setDoubaoEnabled(event.target.checked)} /></label>
+          <label htmlFor="doubao-search-base-url"><span>Base URL</span><input id="doubao-search-base-url" value={doubaoBaseUrl} onChange={(event) => setDoubaoBaseUrl(event.target.value)} /></label>
+          <label htmlFor="doubao-search-endpoint"><span>Endpoint</span><input id="doubao-search-endpoint" value={doubaoEndpoint} onChange={(event) => setDoubaoEndpoint(event.target.value)} /></label>
+          <label htmlFor="doubao-search-model"><span>Model</span><input id="doubao-search-model" value={doubaoModel} onChange={(event) => setDoubaoModel(event.target.value)} /></label>
+          <label htmlFor="doubao-search-api-key"><span>API Key</span><small>{doubao.secrets.apiKey?.configured ? `已配置：${doubao.secrets.apiKey.maskedValue}，留空则保持不变` : '尚未配置'}</small><input id="doubao-search-api-key" type="password" value={doubaoApiKey} onChange={(event) => setDoubaoApiKey(event.target.value)} /></label>
+          <div className="settings-credential-status"><span>凭证状态</span><Status tone={doubaoEnabled && doubaoBaseUrl.trim() && doubaoModel.trim() && doubao.secrets.apiKey?.configured ? 'green' : 'orange'}>{doubaoEnabled && doubaoBaseUrl.trim() && doubaoModel.trim() && doubao.secrets.apiKey?.configured ? '可用于真实请求' : '待补全'}</Status></div>
+        </div>
+        <div className="settings-form-actions"><button className="btn primary" type="submit" disabled={saving}>{saving ? '保存中...' : '保存豆包配置'}</button></div>
       </form>
     </Card>
 
@@ -492,7 +527,7 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
     }
   };
 
-  const saveApiCredential = async (provider: 'juliang_baiying' | 'douyin_marketing', input: {
+  const saveApiCredential = async (provider: 'juliang_baiying' | 'doubao_search' | 'douyin_marketing', input: {
     enabled: boolean;
     publicConfig: Record<string, unknown>;
     secrets: Record<string, string>;
@@ -586,7 +621,7 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
               description="设置选品默认来源，页面不会保存完整 Access Token。"
               values={snapshot.sections['data-sources']}
               fields={[
-                { key: 'productSelectionSource', label: '选品数据源', type: 'select', options: [{ value: 'mock', label: 'Mock 演示数据' }, { value: 'juliang_baiying', label: '巨量百应' }] },
+                { key: 'productSelectionSource', label: '选品数据源', type: 'select', options: [{ value: 'mock', label: 'Mock 演示数据' }, { value: 'juliang_baiying', label: '巨量百应' }, { value: 'doubao_search', label: '豆包联网采集' }] },
                 { key: 'thirdPartyEnabled', label: '启用第三方补充源', type: 'boolean', hint: '用于蝉妈妈、飞瓜等后续补充数据源开关' },
               ]}
               saving={savingSection === 'data-sources'}
@@ -600,10 +635,10 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
                 <div className="settings-env-row"><div><b>Access Token</b><small>{snapshot.dataSourceStatus.juliangBaiying.accessToken.masked || '不会显示完整 Token'}</small></div><Status tone={snapshot.dataSourceStatus.juliangBaiying.accessToken.configured ? 'green' : 'orange'}>{snapshot.dataSourceStatus.juliangBaiying.accessToken.configured ? '已配置' : '未配置'}</Status></div>
               </div>
             </Card>
-            <Card title="运行策略" subtitle="开发环境自动降级，生产环境严格校验">
+            <Card title="运行策略" subtitle="真实数据严格校验，不自动伪装成 Mock">
               <div className="settings-permission-note">
-                <strong>无 API 时继续使用本地数据，有 API 时自动切换真实服务</strong>
-                <span>开发环境下，百应未配置凭证时选品会回退 Mock；配置并启用后自动调用真实百应接口。千川未配置时投流相关调用回退 Mock，配置后自动使用工作区真实凭证。生产环境不会隐藏未配置错误。</span>
+                <strong>豆包未配置时直接提示配置错误，不自动降级为 Mock</strong>
+                <span>商品列表使用豆包联网采集；必须保留来源 URL，缺失字段显示 -，不会用估算值补齐。豆包未配置或请求失败时直接显示错误。</span>
               </div>
             </Card>
           </>

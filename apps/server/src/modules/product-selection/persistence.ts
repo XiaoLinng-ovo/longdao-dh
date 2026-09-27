@@ -47,7 +47,7 @@ function periodRange(): { start: string; end: string } {
 }
 
 function externalPlatformOf(item: ProductSelectionProduct): string {
-  return item.source === 'juliang_baiying' ? 'juliang_baiying' : 'mock';
+  return item.source;
 }
 
 function errorMessage(error: unknown): string {

@@ -19,7 +19,7 @@ export interface SettingsClient {
   }>;
   test(target: 'database' | 'redis' | 'storage'): Promise<BackendSettingsTestResult>;
   getApiCredentials(): Promise<BackendApiCredentialsSnapshot>;
-  updateApiCredential(provider: 'juliang_baiying' | 'douyin_marketing', input: {
+  updateApiCredential(provider: 'juliang_baiying' | 'doubao_search' | 'douyin_marketing', input: {
     enabled?: boolean;
     publicConfig?: Record<string, unknown>;
     secrets?: Record<string, string>;
@@ -40,7 +40,7 @@ const mockSnapshot = (): BackendSettingsSnapshot => ({
       refreshIntervalMinutes: 30,
     },
     'data-sources': {
-      productSelectionSource: 'mock',
+      productSelectionSource: 'doubao_search',
       thirdPartyEnabled: false,
     },
     'api-credentials': {
@@ -48,6 +48,10 @@ const mockSnapshot = (): BackendSettingsSnapshot => ({
         juliang_baiying: {
           enabled: false,
           publicConfig: { baseUrl: '' },
+        },
+        doubao_search: {
+          enabled: false,
+          publicConfig: { baseUrl: '', endpoint: '/responses', model: '', timeoutMs: 120000, maxRetries: 2 },
         },
         douyin_marketing: {
           enabled: false,
@@ -76,6 +80,7 @@ const mockSnapshot = (): BackendSettingsSnapshot => ({
       baseUrlConfigured: false,
       accessToken: { configured: false, masked: '' },
     },
+    doubaoSearch: { enabled: false, baseUrl: '', baseUrlConfigured: false, endpoint: '/responses', model: '', apiKey: { configured: false, masked: '' } },
     thirdPartyEnabled: false,
   },
   system: {
@@ -126,7 +131,11 @@ export function createSettingsClient(options: CreateSettingsClientOptions = {}):
             ...memory.sections['api-credentials'].providers.juliang_baiying,
             secrets: { accessToken: { configured: false, maskedValue: '', updatedAt: null } },
           },
-          douyin_marketing: {
+          doubao_search: {
+            ...memory.sections['api-credentials'].providers.doubao_search,
+            secrets: { apiKey: { configured: false, maskedValue: '', updatedAt: null } },
+          },
+        douyin_marketing: {
             ...memory.sections['api-credentials'].providers.douyin_marketing,
             secrets: {},
           },

@@ -93,6 +93,8 @@ export async function registerSettingsRoutes(app: FastifyInstance) {
     const secretStatuses = await getWorkspaceSecretStatuses(user.workspaceId, allowedSecretKeys);
     const juliangConfig = settings['api-credentials'].providers.juliang_baiying;
     const configuredBaseUrl = String(juliangConfig?.publicConfig?.baseUrl ?? '').trim();
+    const doubaoConfig = settings['api-credentials'].providers.doubao_search;
+    const doubaoBaseUrl = String(doubaoConfig?.publicConfig?.baseUrl ?? '').trim();
     return ok(request, {
       workspaceId: user.workspaceId,
       generatedAt: new Date().toISOString(),
@@ -105,6 +107,14 @@ export async function registerSettingsRoutes(app: FastifyInstance) {
           accessToken: secretStatuses['juliang_baiying.access_token'].configured
             ? { configured: true, masked: secretStatuses['juliang_baiying.access_token'].maskedValue }
             : maskSecret(process.env.JULIANG_BAIYING_ACCESS_TOKEN),
+        },
+        doubaoSearch: {
+          enabled: Boolean(doubaoConfig?.enabled) || process.env.DOUBAO_SEARCH_ENABLED?.trim().toLowerCase() === 'true',
+          baseUrl: doubaoBaseUrl || process.env.DOUBAO_SEARCH_BASE_URL?.trim() || '',
+          baseUrlConfigured: Boolean(doubaoBaseUrl || envConfigured('DOUBAO_SEARCH_BASE_URL')),
+          endpoint: String(doubaoConfig?.publicConfig?.endpoint ?? process.env.DOUBAO_SEARCH_ENDPOINT ?? '/responses'),
+          model: String(doubaoConfig?.publicConfig?.model ?? process.env.DOUBAO_SEARCH_MODEL ?? ''),
+          apiKey: secretStatuses['doubao_search.api_key'].configured ? { configured: true, masked: secretStatuses['doubao_search.api_key'].maskedValue } : maskSecret(process.env.DOUBAO_SEARCH_API_KEY),
         },
         thirdPartyEnabled: settings['data-sources'].thirdPartyEnabled,
       },
@@ -124,6 +134,12 @@ export async function registerSettingsRoutes(app: FastifyInstance) {
             accessToken: statuses['juliang_baiying.access_token'],
           },
         },
+        doubao_search: {
+          ...(settings['api-credentials'].providers.doubao_search ?? { enabled: false, publicConfig: {} }),
+          secrets: {
+            apiKey: statuses['doubao_search.api_key'],
+          },
+        },
         douyin_marketing: {
           ...(settings['api-credentials'].providers.douyin_marketing ?? { enabled: false, publicConfig: {} }),
           secrets: {
@@ -136,13 +152,13 @@ export async function registerSettingsRoutes(app: FastifyInstance) {
     });
   });
 
-  app.put<{ Params: { provider: 'juliang_baiying' | 'douyin_marketing' }; Body: ApiCredentialBody }>('/api/v1/settings/api-credentials/:provider', {
+  app.put<{ Params: { provider: 'juliang_baiying' | 'doubao_search' | 'douyin_marketing' }; Body: ApiCredentialBody }>('/api/v1/settings/api-credentials/:provider', {
     schema: {
       params: {
         type: 'object',
         additionalProperties: false,
         required: ['provider'],
-        properties: { provider: { type: 'string', enum: ['juliang_baiying', 'douyin_marketing'] } },
+        properties: { provider: { type: 'string', enum: ['juliang_baiying', 'doubao_search', 'douyin_marketing'] } },
       },
       body: {
         type: 'object',
@@ -155,6 +171,7 @@ export async function registerSettingsRoutes(app: FastifyInstance) {
             additionalProperties: false,
             properties: {
               'juliang_baiying.access_token': { type: 'string', maxLength: 2000 },
+              'doubao_search.api_key': { type: 'string', maxLength: 4000 },
               'douyin_marketing.app_id': { type: 'string', maxLength: 1000 },
               'douyin_marketing.secret': { type: 'string', maxLength: 2000 },
               'douyin_marketing.access_token': { type: 'string', maxLength: 4000 },

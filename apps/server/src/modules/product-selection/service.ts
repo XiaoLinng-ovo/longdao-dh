@@ -1,17 +1,21 @@
 import type { ProductDataProvider, ProductSelectionCategory, ProductSelectionFilterOptions, ProductSelectionFilters, ProductSelectionSearchResult, ProductSelectionSyncResult, ProductSelectionSyncStatus, ProductSelectionSource } from './types.js';
 import { MockProductDataProvider } from './providers/mock-provider.js';
 import { JuliangBaiyingProductDataProvider } from './providers/juliang-baiying-provider.js';
+import { DoubaoSearchProductDataProvider } from './providers/doubao-search-provider.js';
 import {
   materializeSelectionProducts,
   type SelectionMaterializationFailure,
   type SelectionMaterializationStatus,
 } from './persistence.js';
 import { getWorkspaceSetting } from '../settings/service.js';
-import { resolveJuliangBaiyingRuntimeConfig } from '../settings/api-credentials.js';
+import { resolveJuliangBaiyingRuntimeConfig, resolveDoubaoSearchRuntimeConfig } from '../settings/api-credentials.js';
 
 const mockProvider = new MockProductDataProvider();
 const juliangProvider = new JuliangBaiyingProductDataProvider({
   configResolver: resolveJuliangBaiyingRuntimeConfig,
+});
+const doubaoProvider = new DoubaoSearchProductDataProvider({
+  configResolver: resolveDoubaoSearchRuntimeConfig,
 });
 
 const normalizeText = (value?: string) => {
@@ -56,17 +60,15 @@ export function isJuliangBaiyingConfigured(): boolean {
  */
 export function defaultProductSelectionSource(): ProductSelectionSource {
   const configured = process.env.PRODUCT_SELECTION_DEFAULT_SOURCE?.trim().toLowerCase();
-  if (configured === 'mock' || configured === 'juliang_baiying') return configured;
-
-  if (process.env.NODE_ENV !== 'production' && !isJuliangBaiyingConfigured()) return 'mock';
-  return 'juliang_baiying';
+  if (configured === 'mock' || configured === 'juliang_baiying' || configured === 'doubao_search') return configured;
+  return 'doubao_search';
 }
 
 /** 返回 undefined 表示调用方传入了非法数据源，路由层应返回 400。 */
 export function productSelectionSource(value?: string | null): ProductSelectionSource | undefined {
   const normalized = value?.trim().toLowerCase();
   if (!normalized || normalized === 'default') return defaultProductSelectionSource();
-  if (normalized === 'mock' || normalized === 'juliang_baiying') return normalized;
+  if (normalized === 'mock' || normalized === 'juliang_baiying' || normalized === 'doubao_search') return normalized;
   return undefined;
 }
 
@@ -86,18 +88,14 @@ export async function resolveProductSelectionSource(
   }
 
   const settings = await getWorkspaceSetting(workspaceId, 'data-sources');
-  const requested = settings.productSelectionSource ?? defaultProductSelectionSource();
-  if (requested === 'juliang_baiying') {
-    const config = await resolveJuliangBaiyingRuntimeConfig(workspaceId);
-    if (config.enabled) return requested;
-    if (process.env.NODE_ENV !== 'production') return 'mock';
-  }
-  return requested;
+  return settings.productSelectionSource ?? defaultProductSelectionSource();
 }
 
 export function getProductSelectionProvider(source?: ProductSelectionSource): ProductDataProvider {
   const resolved = source ?? defaultProductSelectionSource();
-  return resolved === 'juliang_baiying' ? juliangProvider : mockProvider;
+  if (resolved === 'juliang_baiying') return juliangProvider;
+  if (resolved === 'doubao_search') return doubaoProvider;
+  return mockProvider;
 }
 
 export async function getCategories(input: { workspaceId: string; parentId?: string; industry?: string; source?: ProductSelectionSource }) {
@@ -143,7 +141,7 @@ export function getSyncStatus(source?: ProductSelectionSource): ProductSelection
 }
 
 export function getProductSelectionProviders() {
-  return [mockProvider, juliangProvider];
+  return [mockProvider, juliangProvider, doubaoProvider];
 }
 
 export type { ProductSelectionCategory };

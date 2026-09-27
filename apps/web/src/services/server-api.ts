@@ -130,16 +130,22 @@ type ServerProductSelectionRecord = {
   name?: string;
   workspaceId?: string;
   categoryPath?: string[];
+  categoryIds?: string[];
+  industry?: string;
+  tags?: string[];
+  imageUrl?: string | null;
+  source?: string;
+  rank?: number | string | null;
   metadata?: Record<string, unknown> | null;
   metrics?: Record<string, unknown> | null;
-  price?: number | string;
-  gmv?: number | string;
-  sales?: number | string;
-  commissionRate?: number | string;
-  settlement?: number | string;
-  conversionRate?: number | string;
-  growth?: number | string;
-  score?: number | string;
+  price?: number | string | null;
+  gmv?: number | string | null;
+  sales?: number | string | null;
+  commissionRate?: number | string | null;
+  settlement?: number | string | null;
+  conversionRate?: number | string | null;
+  growth?: number | string | null;
+  score?: number | string | null;
 };
 
  type ServerProductSelectionResponse = {
@@ -642,9 +648,21 @@ function toDateOnly(iso: string | null | undefined): string {
   return iso.slice(0, 10);
 }
 
+function asNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function mapProductSelection(record: ServerProductSelectionRecord): Product {
   const metrics = record.metrics ?? record.metadata ?? {};
-  const metric = (key: string, fallback?: unknown): number => asNumber(metrics[key] ?? record[key as keyof ServerProductSelectionRecord] ?? fallback);
+  const metadata = record.metadata ?? {};
+  const metric = (key: string): number | null => {
+    const value = Object.prototype.hasOwnProperty.call(metrics, key)
+      ? metrics[key]
+      : record[key as keyof ServerProductSelectionRecord];
+    return asNullableNumber(value);
+  };
   const categoryPath = record.categoryPath ?? [];
   // 新选品协议为四级路径：行业 / 一级 / 二级 / 三级；兼容旧版三段路径。
   const offset = categoryPath.length >= 4 ? 1 : 0;
@@ -662,6 +680,9 @@ function mapProductSelection(record: ServerProductSelectionRecord): Product {
     settlement: metric('settlement'),
     commissionRate: metric('commissionRate'),
     score: metric('score'),
+    imageUrl: record.imageUrl ?? (typeof metadata.imageUrl === 'string' ? metadata.imageUrl : null),
+    source: record.source ?? (typeof metadata.source === 'string' ? metadata.source : undefined),
+    metadata,
   };
 }
 
@@ -1074,7 +1095,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     productSelection: {
       categories: async (input) => {
         const industry = input?.industry && !input.industry.startsWith('全部') ? input.industry : undefined;
-        const data = await request<ServerProductSelectionCategories>(`/api/v1/product-selection/categories${toQueryString({ industry, parentId: input?.parentId })}`);
+        const data = await request<ServerProductSelectionCategories>(`/api/v1/product-selection/categories${toQueryString({ industry, parentId: input?.parentId, source: 'doubao_search' })}`);
         const mapOption = (item: NonNullable<ServerProductSelectionCategories['industries']>[number], fallbackLevel: ProductSelectionOption['level']): ProductSelectionOption => {
           const id = item.id ?? item.value ?? item.name ?? item.label ?? '';
           return {
@@ -1097,7 +1118,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
       filterOptions: async (input) => {
         const industry = input?.industry && !input.industry.startsWith('全部') ? input.industry : undefined;
         const categoryPath = (input?.categoryPath ?? []).filter((value) => value && !value.startsWith('全部'));
-        const data = await request<ServerProductSelectionFilterOptions>(`/api/v1/product-selection/filter-options${toQueryString({ industry, categoryPath })}`);
+        const data = await request<ServerProductSelectionFilterOptions>(`/api/v1/product-selection/filter-options${toQueryString({ industry, categoryPath, source: 'doubao_search' })}`);
         const mapOption = (item: ServerProductSelectionCategoryOption, fallbackLevel: ProductSelectionOption['level']): ProductSelectionOption => {
           const id = item.id ?? item.value ?? item.name ?? item.label ?? '';
           return {
@@ -1131,6 +1152,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
           period: input.period === '全部周期' ? undefined : input.period,
           keyword: input.keyword,
           gmvRange: input.priceRange === '全部GMV' ? undefined : input.priceRange,
+          source: 'doubao_search',
           page: input.page ?? 1,
           pageSize: input.pageSize ?? 20,
         })}`);

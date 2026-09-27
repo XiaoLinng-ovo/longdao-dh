@@ -438,7 +438,7 @@ test('巨量百应 Provider 契约：401 映射 PLATFORM_UNAUTHORIZED 并保留 
   });
 });
 
-test('选品数据源解析：开发环境未配置真实凭据时默认使用明确标记的 Mock', async () => {
+test('选品数据源解析：未显式指定时默认使用豆包联网采集', async () => {
   const { defaultProductSelectionSource, productSelectionSource, getProductSelectionProvider, isJuliangBaiyingConfigured } = await import('../apps/server/src/modules/product-selection/service.ts');
   const keys = ['PRODUCT_SELECTION_DEFAULT_SOURCE', 'NODE_ENV', 'JULIANG_BAIYING_ENABLED', 'JULIANG_BAIYING_BASE_URL', 'JULIANG_BAIYING_ACCESS_TOKEN'] as const;
   const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
@@ -449,15 +449,15 @@ test('选品数据源解析：开发环境未配置真实凭据时默认使用�
     delete process.env.JULIANG_BAIYING_BASE_URL;
     delete process.env.JULIANG_BAIYING_ACCESS_TOKEN;
     assert.equal(isJuliangBaiyingConfigured(), false);
-    assert.equal(defaultProductSelectionSource(), 'mock');
-    assert.equal(getProductSelectionProvider().name, 'mock');
-    assert.equal(productSelectionSource(undefined), 'mock');
+    assert.equal(defaultProductSelectionSource(), 'doubao_search');
+    assert.equal(getProductSelectionProvider().name, 'doubao_search');
+    assert.equal(productSelectionSource(undefined), 'doubao_search');
     assert.equal(productSelectionSource('juliang_baiying'), 'juliang_baiying');
     assert.equal(productSelectionSource('mock'), 'mock');
     assert.equal(productSelectionSource('not-a-source'), undefined);
 
     process.env.NODE_ENV = 'production';
-    assert.equal(defaultProductSelectionSource(), 'juliang_baiying');
+    assert.equal(defaultProductSelectionSource(), 'doubao_search');
 
     process.env.PRODUCT_SELECTION_DEFAULT_SOURCE = 'mock';
     assert.equal(defaultProductSelectionSource(), 'mock');
@@ -472,7 +472,7 @@ test('选品数据源解析：开发环境未配置真实凭据时默认使用�
     process.env.JULIANG_BAIYING_BASE_URL = 'https://example.test';
     process.env.JULIANG_BAIYING_ACCESS_TOKEN = 'token';
     assert.equal(isJuliangBaiyingConfigured(), true);
-    assert.equal(defaultProductSelectionSource(), 'juliang_baiying');
+    assert.equal(defaultProductSelectionSource(), 'doubao_search');
   } finally {
     for (const key of keys) {
       const value = original[key];

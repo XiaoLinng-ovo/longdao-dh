@@ -8,6 +8,17 @@ export type JuliangBaiyingRuntimeConfig = {
   source: 'workspace' | 'environment' | 'none';
 };
 
+export type DoubaoSearchRuntimeConfig = {
+  enabled: boolean;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  endpoint: string;
+  timeoutMs: number;
+  maxRetries: number;
+  source: 'workspace' | 'environment' | 'none';
+};
+
 export type DouyinMarketingRuntimeConfig = {
   enabled: boolean;
   baseUrl: string;
@@ -42,6 +53,38 @@ export async function resolveJuliangBaiyingRuntimeConfig(
     return { enabled: true, baseUrl, accessToken, source: 'workspace' };
   }
   return envJuliangBaiyingConfig();
+}
+
+function envDoubaoSearchConfig(): DoubaoSearchRuntimeConfig {
+  const enabled = process.env.DOUBAO_SEARCH_ENABLED?.trim().toLowerCase() === 'true';
+  const baseUrl = process.env.DOUBAO_SEARCH_BASE_URL?.trim() ?? '';
+  const apiKey = process.env.DOUBAO_SEARCH_API_KEY?.trim() ?? '';
+  const model = process.env.DOUBAO_SEARCH_MODEL?.trim() ?? '';
+  const endpoint = process.env.DOUBAO_SEARCH_ENDPOINT?.trim() || '/responses';
+  return {
+    enabled: enabled && Boolean(baseUrl && apiKey && model),
+    baseUrl,
+    apiKey,
+    model,
+    endpoint,
+    timeoutMs: Number(process.env.DOUBAO_SEARCH_TIMEOUT_MS ?? 120000),
+    maxRetries: Number(process.env.DOUBAO_SEARCH_MAX_RETRIES ?? 2),
+    source: enabled || baseUrl || apiKey || model ? 'environment' : 'none',
+  };
+}
+
+export async function resolveDoubaoSearchRuntimeConfig(workspaceId: string): Promise<DoubaoSearchRuntimeConfig> {
+  const stored = await getWorkspaceSetting(workspaceId, 'api-credentials');
+  const provider = stored.providers.doubao_search;
+  const publicConfig = provider?.publicConfig ?? {};
+  const baseUrl = String(publicConfig.baseUrl ?? '').trim();
+  const endpoint = String(publicConfig.endpoint ?? '').trim() || '/responses';
+  const model = String(publicConfig.model ?? '').trim();
+  const [apiKey] = await Promise.all([resolveWorkspaceSecret(workspaceId, 'doubao_search.api_key')]);
+  if (provider?.enabled && baseUrl && model && apiKey) {
+    return { enabled: true, baseUrl, apiKey, model, endpoint, timeoutMs: Number(publicConfig.timeoutMs ?? 120000), maxRetries: Number(publicConfig.maxRetries ?? 2), source: 'workspace' };
+  }
+  return envDoubaoSearchConfig();
 }
 
 function envDouyinMarketingConfig(): DouyinMarketingRuntimeConfig {

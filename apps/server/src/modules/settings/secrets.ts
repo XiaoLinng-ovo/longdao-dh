@@ -6,6 +6,7 @@ const ALGORITHM = 'aes-256-gcm';
 
 export const allowedSecretKeys = [
   'juliang_baiying.access_token',
+  'doubao_search.api_key',
   'douyin_marketing.app_id',
   'douyin_marketing.secret',
   'douyin_marketing.access_token',

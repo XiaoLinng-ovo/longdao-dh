@@ -290,7 +290,7 @@ const allProducts = makeProducts(categoryTree);
 
 function sortProducts(products: ProductSelectionProduct[], leaderboard?: string) {
   const key = leaderboard === 'settlement' ? 'settlement' : leaderboard === 'gmv' ? 'gmv' : leaderboard === 'sales' ? 'sales' : leaderboard === 'growth' ? 'growth' : 'score';
-  return [...products].sort((left, right) => right[key] - left[key] || left.rank - right.rank);
+  return [...products].sort((left, right) => (right[key] ?? 0) - (left[key] ?? 0) || (left.rank ?? 0) - (right.rank ?? 0));
 }
 
 function categoryMatches(product: ProductSelectionProduct, categoryPath: string[] = []) {
@@ -304,10 +304,10 @@ function categoryMatches(product: ProductSelectionProduct, categoryPath: string[
 
 function gmvMatches(product: ProductSelectionProduct, range?: string) {
   if (!range || range === '全部GMV') return true;
-  if (range === '0-50K') return product.gmv < 50_000;
-  if (range === '50-200K') return product.gmv >= 50_000 && product.gmv < 200_000;
-  if (range === '200-500K') return product.gmv >= 200_000 && product.gmv <= 500_000;
-  if (range === '500K以上') return product.gmv > 500_000;
+  if (range === '0-50K') return (product.gmv ?? 0) < 50_000;
+  if (range === '50-200K') return (product.gmv ?? 0) >= 50_000 && (product.gmv ?? 0) < 200_000;
+  if (range === '200-500K') return (product.gmv ?? 0) >= 200_000 && (product.gmv ?? 0) <= 500_000;
+  if (range === '500K以上') return (product.gmv ?? 0) > 500_000;
   return true;
 }
 

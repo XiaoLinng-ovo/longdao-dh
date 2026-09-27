@@ -12,7 +12,7 @@ const fallbackSettings: BackendPublicSettings = {
     refreshIntervalMinutes: 30,
   },
   dataSources: {
-    productSelectionSource: 'mock',
+    productSelectionSource: 'doubao_search',
     thirdPartyEnabled: false,
   },
   generatedAt: new Date(0).toISOString(),

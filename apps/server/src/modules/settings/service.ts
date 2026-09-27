@@ -11,7 +11,7 @@ export type GeneralSettings = {
 };
 
 export type DataSourceSettings = {
-  productSelectionSource: 'mock' | 'juliang_baiying';
+  productSelectionSource: 'mock' | 'juliang_baiying' | 'doubao_search';
   thirdPartyEnabled: boolean;
 };
 
@@ -53,7 +53,7 @@ export const defaultSettings: SettingsValuesMap = {
     refreshIntervalMinutes: 30,
   },
   'data-sources': {
-    productSelectionSource: 'mock',
+    productSelectionSource: 'doubao_search',
     thirdPartyEnabled: false,
   },
   'api-credentials': {
@@ -63,6 +63,10 @@ export const defaultSettings: SettingsValuesMap = {
         publicConfig: {
           baseUrl: '',
         },
+      },
+      doubao_search: {
+        enabled: false,
+        publicConfig: { baseUrl: '', endpoint: '/responses', model: '', timeoutMs: 120000, maxRetries: 2 },
       },
       douyin_marketing: {
         enabled: false,
@@ -142,7 +146,7 @@ export function normalizeSettingsSection(section: string, values: unknown): Sett
   if (section === 'data-sources') {
     const source = stringValue(input.productSelectionSource, defaultSettings['data-sources'].productSelectionSource, 40);
     return {
-      productSelectionSource: source === 'juliang_baiying' ? 'juliang_baiying' : 'mock',
+      productSelectionSource: source === 'juliang_baiying' || source === 'doubao_search' ? source : 'mock',
       thirdPartyEnabled: booleanValue(input.thirdPartyEnabled, defaultSettings['data-sources'].thirdPartyEnabled),
     };
   }
