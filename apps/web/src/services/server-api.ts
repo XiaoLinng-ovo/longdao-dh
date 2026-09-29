@@ -88,7 +88,7 @@ import type {
   PaginatedResult,
 } from '@longdao/contracts';
 import type { MockApi, MockRequestOptions } from './mock-api';
-import { apiBaseUrl } from './api-config';
+import { apiBaseUrl, productSelectionSourceOverride } from './api-config';
 
 type ServerApi = Omit<MockApi, 'productSelection'> & {
   productSelection: MockApi['productSelection'] & {
@@ -1095,7 +1095,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     productSelection: {
       categories: async (input) => {
         const industry = input?.industry && !input.industry.startsWith('全部') ? input.industry : undefined;
-        const data = await request<ServerProductSelectionCategories>(`/api/v1/product-selection/categories${toQueryString({ industry, parentId: input?.parentId, source: 'doubao_search' })}`);
+        const data = await request<ServerProductSelectionCategories>(`/api/v1/product-selection/categories${toQueryString({ industry, parentId: input?.parentId, source: productSelectionSourceOverride })}`);
         const mapOption = (item: NonNullable<ServerProductSelectionCategories['industries']>[number], fallbackLevel: ProductSelectionOption['level']): ProductSelectionOption => {
           const id = item.id ?? item.value ?? item.name ?? item.label ?? '';
           return {
@@ -1118,7 +1118,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
       filterOptions: async (input) => {
         const industry = input?.industry && !input.industry.startsWith('全部') ? input.industry : undefined;
         const categoryPath = (input?.categoryPath ?? []).filter((value) => value && !value.startsWith('全部'));
-        const data = await request<ServerProductSelectionFilterOptions>(`/api/v1/product-selection/filter-options${toQueryString({ industry, categoryPath, source: 'doubao_search' })}`);
+        const data = await request<ServerProductSelectionFilterOptions>(`/api/v1/product-selection/filter-options${toQueryString({ industry, categoryPath, source: productSelectionSourceOverride })}`);
         const mapOption = (item: ServerProductSelectionCategoryOption, fallbackLevel: ProductSelectionOption['level']): ProductSelectionOption => {
           const id = item.id ?? item.value ?? item.name ?? item.label ?? '';
           return {
@@ -1152,7 +1152,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
           period: input.period === '全部周期' ? undefined : input.period,
           keyword: input.keyword,
           gmvRange: input.priceRange === '全部GMV' ? undefined : input.priceRange,
-          source: 'doubao_search',
+          source: productSelectionSourceOverride,
           page: input.page ?? 1,
           pageSize: input.pageSize ?? 20,
         })}`);

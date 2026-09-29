@@ -61,7 +61,8 @@ function mergeCategoryOptions(
 
   return {
     ...previous,
-    industries: next.industries.length ? next.industries : previous.industries,
+    // 行业列表是顶层导航，必须保持初始完整列表；筛选接口可能只返回当前行业.
+    industries: previous.industries.length ? previous.industries : next.industries,
     categories: next.categories.length ? next.categories : previous.categories,
     subcategories: next.subcategories.length ? next.subcategories : previous.subcategories,
     leafCategories: next.leafCategories.length ? next.leafCategories : previous.leafCategories,
@@ -72,6 +73,11 @@ function mergeCategoryOptions(
 
 export function ProductSelectionPage({ selectedProductIds, listProducts = apiClient.productSelection.list, onSelectedProductIdsChange, onApplySnapshot, onConfirm }: ProductSelectionPageProps) {
   const [started, setStarted] = useState(true);
+  const [selectionMode, setSelectionMode] = useState<'creator' | 'merchant'>('creator');
+  const changeSelectionMode = (mode: 'creator' | 'merchant') => {
+    setSelectionMode(mode);
+    logOperation('product.selection.mode', mode);
+  };
   const [industry, setIndustry] = useState('全部行业');
   const [category, setCategory] = useState('全部一级类目');
   const [subcategory, setSubcategory] = useState('全部二级类目');
@@ -224,7 +230,10 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
   };
 
   return <div className="product-selection-page">
-    <div className="page-header"><div><span className="eyebrow">数据选品</span><h2>从高潜商品开始</h2><p>多级类目、统计周期和榜单类型组合筛选，快速锁定值得投入的商品</p></div><div className="inline-actions"><span className="status green">数据已更新</span><button className="btn outline" onClick={clearSelection}>清空选择</button></div></div>
+    <div className="page-header"><div><span className="eyebrow">数据选品</span><div className="product-selection-title-row"><h2>从高潜商品开始</h2><div className="product-selection-mode-switch" role="group" aria-label="选品模式">
+      <button type="button" className={`product-selection-mode-button${selectionMode === 'creator' ? ' active' : ''}`} aria-pressed={selectionMode === 'creator'} data-testid="product.mode.creator" onClick={() => changeSelectionMode('creator')}>达人</button>
+      <button type="button" className={`product-selection-mode-button${selectionMode === 'merchant' ? ' active' : ''}`} aria-pressed={selectionMode === 'merchant'} data-testid="product.mode.merchant" onClick={() => changeSelectionMode('merchant')}>商家</button>
+    </div></div><p>多级类目、统计周期和榜单类型组合筛选，快速锁定值得投入的商品</p></div><div className="inline-actions"><span className="status green">数据已更新</span><button className="btn outline" onClick={clearSelection}>清空选择</button></div></div>
     <ProductFiltersPanel
       industry={industry} category={category} subcategory={subcategory} leafCategory={leafCategory} categories={categories}
       categoriesLoading={categoriesLoading} categoriesError={categoriesError}
@@ -246,7 +255,3 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
     </>}
   </div>;
 }
-
-
-
-

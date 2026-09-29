@@ -64,6 +64,19 @@ export const apiBaseUrl = resolveRuntimeApiBaseUrl(
 );
 export const isMockMode = apiMode === 'mock';
 
+/**
+ * Optional provider override for product selection. When omitted, the server
+ * resolves the provider from the authenticated workspace settings. Keeping
+ * this opt-in avoids silently replacing an unavailable real provider in
+ * deployed environments.
+ */
+export const productSelectionSourceOverride = (() => {
+  const source = import.meta.env.VITE_PRODUCT_SELECTION_SOURCE;
+  return source === 'mock' || source === 'juliang_baiying' || source === 'doubao_search'
+    ? source
+    : undefined;
+})();
+
 /** 返回用户可读的数据来源说明，用于界面提示当前是否在演示数据模式。 */
 export const apiModeLabel = apiMode === 'server' ? '真实服务' : '演示数据';
 

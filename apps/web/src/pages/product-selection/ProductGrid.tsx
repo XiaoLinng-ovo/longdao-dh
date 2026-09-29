@@ -42,6 +42,7 @@ export function ProductGrid({
     </div>
     {loading && <div className="empty" role="status">正在加载商品数据...</div>}
     {error && <div className="empty" role="alert">{error}</div>}
+    {!loading && !error && fallback && <div className="selection-fallback" role="status"><strong>已为你展示推荐商品</strong><span>{fallbackReason ?? '当前精确条件暂无数据，已展示同类推荐'}</span></div>}
     {!loading && !error && products.length === 0 && (
       <div className="empty" role="status">当前筛选暂无商品，请放宽关键词或清除类目条件。</div>
     )}

@@ -1,0 +1,167 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import type { ProductSelectionProduct } from './types.js';
+import { materializeSelectionProducts, type SelectionMaterializationResult } from './persistence.js';
+
+type JsonObject = Record<string, unknown>;
+const isObject = (value: unknown): value is JsonObject => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const asObject = (value: unknown): JsonObject => isObject(value) ? value : {};
+const asString = (value: unknown): string => value === undefined || value === null ? '' : String(value).trim();
+const asNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'string') value = value.replace(/[%￥¥,，]/g, '');
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+const first = (...values: unknown[]) => values.find((value) => value !== undefined && value !== null && String(value).trim() !== '');
+
+export type ImportedProduct = JsonObject & {
+  title?: unknown;
+  category?: unknown;
+  imageUrl?: unknown;
+  productId?: unknown;
+  productUrl?: unknown;
+};
+
+const ALL_FIELDS = [
+  'productId', 'brand', 'priceRaw', 'price', 'productUrl', 'totalSalesAmountRaw', 'totalSalesAmount',
+  'shortVideoSalesAmountRaw', 'shortVideoSalesAmount', 'salesCountRaw', 'salesCount', 'conversionRateRaw',
+  'conversionRate', 'creatorCountRaw', 'creatorCount', 'shortVideoAveragePriceRaw', 'shortVideoAveragePrice',
+  'shortVideo30dSalesShareRaw', 'shortVideo30dSalesShare', 'shortVideoSalesTrend', 'video.videoId',
+  'video.videoUrl', 'video.commentCountRaw', 'video.commentCount', 'video.shareCountRaw', 'video.shareCount',
+  'video.videoSalesAmountRaw', 'video.videoSalesAmount', 'creator.profileUrl', 'creator.followersRaw',
+  'creator.followers', 'creator.accountType',
+];
+
+function stableExternalId(item: ImportedProduct): string {
+  const explicit = asString(first(item.productId, item.productUrl));
+  const image = asString(item.imageUrl);
+  const category = asString(item.category);
+  const title = asString(item.title);
+  const identity = explicit || image || `${category}\u0000${title}`;
+  const digest = createHash('sha256').update(identity, 'utf8').digest('hex').slice(0, 32);
+  return `doubao-baiying:${digest}`;
+}
+
+function missingFields(item: ImportedProduct): string[] {
+  return ALL_FIELDS.filter((field) => {
+    const parts = field.split('.');
+    let value: unknown = item;
+    for (const part of parts) value = asObject(value)[part];
+    if (Array.isArray(value)) return value.length === 0;
+    return value === undefined || value === null || value === '';
+  });
+}
+
+function toProduct(item: ImportedProduct, workspaceId: string, index: number, importedAt: string): ProductSelectionProduct {
+  const category = asString(item.category) || '未分类';
+  const title = asString(item.title) || `未命名商品-${index + 1}`;
+  const source = asObject(item.source);
+  const dataQuality = asObject(item.dataQuality);
+  const missing = [...new Set([...(Array.isArray(dataQuality.missingFields) ? dataQuality.missingFields.map(String) : []), ...missingFields(item)])];
+  const rank = asNumber(first(item.categoryRank, item.rank));
+  const itemMetadata = {
+    importedFrom: 'final_products.json',
+    originalSourcePlatform: '巨量百应',
+    collectionMode: '豆包浏览器采集',
+    importedAt,
+    dataQuality: 'partial',
+    missingFields: missing,
+    rawCollection: item,
+    videoAppearances: item.videoAppearances ?? [],
+    source,
+    sourceCategory: asString(source.category) || category,
+    collectionStatus: asString(dataQuality.collectionStatus) || 'success',
+  };
+  return {
+    id: stableExternalId(item),
+    workspaceId,
+    title,
+    categoryPath: [category],
+    categoryIds: [],
+    industry: category,
+    price: asNumber(item.price),
+    gmv: null,
+    sales: asNumber(item.salesCount),
+    commissionRate: null,
+    settlement: null,
+    conversionRate: asNumber(item.conversionRate),
+    growth: null,
+    roi: null,
+    score: null,
+    imageUrl: asString(item.imageUrl) || null,
+    source: 'doubao_search',
+    rank,
+    tags: [category, '豆包采集'],
+    metrics: {
+      totalSalesAmount: null,
+      salesCount: asNumber(item.salesCount),
+      conversionRate: asNumber(item.conversionRate),
+      categoryRank: rank,
+    },
+    metadata: {
+      ...itemMetadata,
+      originalItemIndex: index,
+      totalSalesAmountRaw: item.totalSalesAmountRaw ?? null,
+      totalSalesAmount: item.totalSalesAmount ?? null,
+      shortVideoSalesAmountRaw: item.shortVideoSalesAmountRaw ?? null,
+      shortVideoSalesAmount: item.shortVideoSalesAmount ?? null,
+      salesCountRaw: item.salesCountRaw ?? null,
+      conversionRateRaw: item.conversionRateRaw ?? null,
+      creatorCountRaw: item.creatorCountRaw ?? null,
+      creatorCount: item.creatorCount ?? null,
+      shortVideoAveragePriceRaw: item.shortVideoAveragePriceRaw ?? null,
+      shortVideoAveragePrice: item.shortVideoAveragePrice ?? null,
+      shortVideo30dSalesShareRaw: item.shortVideo30dSalesShareRaw ?? null,
+      shortVideo30dSalesShare: item.shortVideo30dSalesShare ?? null,
+      shortVideoSalesTrend: item.shortVideoSalesTrend ?? null,
+      video: item.video ?? null,
+      creator: item.creator ?? null,
+      brand: item.brand ?? null,
+      priceRaw: item.priceRaw ?? null,
+      productId: item.productId || null,
+      productUrl: item.productUrl || null,
+    },
+  };
+}
+
+export type ImportPlan = {
+  sourceFile: string;
+  workspaceId: string;
+  items: ProductSelectionProduct[];
+  categories: string[];
+  duplicateExternalIds: string[];
+  missingFieldCounts: Record<string, number>;
+};
+
+export async function buildProductSelectionImport(filePath: string, workspaceId: string): Promise<ImportPlan> {
+  const parsed: unknown = JSON.parse(await readFile(filePath, 'utf8'));
+  if (!Array.isArray(parsed)) throw new Error('导入文件顶层必须是 JSON 数组');
+  const importedAt = new Date().toISOString();
+  const items = parsed.map((value, index) => toProduct(asObject(value), workspaceId, index, importedAt));
+  const ids = new Set<string>();
+  const duplicateExternalIds: string[] = [];
+  for (const item of items) {
+    if (ids.has(item.id)) duplicateExternalIds.push(item.id);
+    ids.add(item.id);
+  }
+  const missingFieldCounts: Record<string, number> = {};
+  for (const value of parsed) for (const field of missingFields(asObject(value))) missingFieldCounts[field] = (missingFieldCounts[field] ?? 0) + 1;
+  return {
+    sourceFile: filePath,
+    workspaceId,
+    items,
+    categories: [...new Set(items.map((item) => item.industry))],
+    duplicateExternalIds,
+    missingFieldCounts,
+  };
+}
+
+export async function importProductSelectionJson(filePath: string, workspaceId: string, options: { dryRun?: boolean } = {}): Promise<{
+  plan: ImportPlan;
+  result?: SelectionMaterializationResult;
+}> {
+  const plan = await buildProductSelectionImport(filePath, workspaceId);
+  if (options.dryRun) return { plan };
+  return { plan, result: await materializeSelectionProducts(workspaceId, plan.items) };
+}

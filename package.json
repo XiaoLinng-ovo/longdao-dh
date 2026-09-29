@@ -61,7 +61,8 @@
     "test:metric-query": "node --env-file=.env --import tsx --test tests/metric-query.test.mts",
     "test:product-selection-materialization": "node --env-file=.env --import tsx --test tests/product-selection-materialization.test.mts",
     "test:campaign-launch-payload": "node --env-file=.env --import tsx --test tests/campaign-launch-payload.test.mts",
-    "test:workspace-settings": "node --env-file=.env --import tsx --test tests/workspace-settings.test.mts"
+    "test:workspace-settings": "node --env-file=.env --import tsx --test tests/workspace-settings.test.mts",
+    "import:product-selection": "node --env-file=.env --import tsx scripts/import-product-selection-json.mjs"
   },
   "devDependencies": {
     "mysql2": "^3.24.3"
