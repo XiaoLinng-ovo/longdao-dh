@@ -2391,6 +2391,45 @@ body {
   outline: none;
 }
 
+.login-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin: -8px 0 20px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #f4f5f7;
+}
+
+.login-mode-switch button {
+  min-height: 34px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #8b9099;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.login-mode-switch button.active {
+  background: #fff;
+  color: var(--primary);
+  box-shadow: 0 2px 8px rgb(22 24 35 / 8%);
+}
+
+.login-mode-switch button:focus-visible {
+  outline: 2px solid rgb(254 44 85 / 30%);
+  outline-offset: 1px;
+}
+
+.login-form label em {
+  color: #a2a5ae;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 500;
+}
+
 @media (max-width: 900px) {
   .login-page {
     grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);

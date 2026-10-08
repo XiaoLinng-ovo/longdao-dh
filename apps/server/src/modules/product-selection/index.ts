@@ -117,6 +117,6 @@ export async function registerProductSelectionRoutes(app: FastifyInstance) {
   });
   app.get<{ Querystring: ProductSelectionQuery }>('/api/v1/product-selection/sync/status', async (request) => {
     const user = await workspaceUser(request);
-    return ok(request, getSyncStatus(await sourceOf(user.workspaceId, request.query.source)));
+    return ok(request, await getSyncStatus(user.workspaceId, await sourceOf(user.workspaceId, request.query.source)));
   });
 }

@@ -87,3 +87,7 @@ $null
 # Local screenshots and scratch artifacts
 .tmp*
 
+
+# Local collection exports and imported platform data
+/incoming/
+

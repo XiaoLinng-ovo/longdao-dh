@@ -8,7 +8,10 @@ import { fail, ok } from '../../types.js';
 import { getWorkspaceSetting } from '../settings/service.js';
 
 type LoginBody = { email?: string; password?: string; workspaceId?: string };
+type RegisterBody = { email?: string; password?: string; displayName?: string; workspaceName?: string };
 type ChangePasswordBody = { currentPassword?: string; newPassword?: string };
+
+const REGISTER_PASSWORD_MIN_LENGTH = 8;
 
 function validPassword(password: string, stored: string | null) {
   if (!stored) return false;
@@ -39,6 +42,82 @@ function expiredCsrfCookie() {
 }
 
 export async function registerAuthRoutes(app: FastifyInstance) {
+  app.post<{ Body: RegisterBody }>('/api/auth/register', {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['email', 'password'],
+        additionalProperties: false,
+        properties: {
+          email: { type: 'string', minLength: 1, maxLength: 254 },
+          password: { type: 'string', minLength: 1, maxLength: 1024 },
+          displayName: { type: 'string', minLength: 1, maxLength: 80 },
+          workspaceName: { type: 'string', minLength: 1, maxLength: 120 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const email = request.body?.email?.trim().toLowerCase() ?? '';
+    const password = request.body?.password ?? '';
+    const displayName = request.body?.displayName?.trim() || email.split('@')[0] || '';
+    const workspaceName = request.body?.workspaceName?.trim() || `${displayName}的工作空间`;
+
+    if (!/^\S+@\S+$/.test(email)) return fail(request, reply, 400, 'INVALID_EMAIL', '请输入有效的邮箱地址');
+    if (password.length < REGISTER_PASSWORD_MIN_LENGTH) {
+      return fail(request, reply, 400, 'PASSWORD_TOO_SHORT', `密码至少需要 ${REGISTER_PASSWORD_MIN_LENGTH} 位`);
+    }
+    if (!displayName) return fail(request, reply, 400, 'INVALID_DISPLAY_NAME', '请输入显示名称');
+
+    const passwordHash = `sha256$${createHash('sha256').update(password).digest('hex')}`;
+    let created: { userId: string; workspaceId: string };
+    try {
+      created = await withTransaction(async (client) => {
+        const existing = await client.query('SELECT 1 FROM users WHERE lower(email) = lower($1) LIMIT 1', [email]);
+        if (existing.rowCount) {
+          const duplicate = new Error('EMAIL_ALREADY_EXISTS');
+          (duplicate as Error & { code?: string }).code = 'EMAIL_ALREADY_EXISTS';
+          throw duplicate;
+        }
+
+        const organization = await client.query<{ id: string }>(
+          'INSERT INTO organizations (name) VALUES ($1) RETURNING id',
+          [`${workspaceName}组织`],
+        );
+        const workspace = await client.query<{ id: string }>(
+          'INSERT INTO workspaces (organization_id, name) VALUES ($1, $2) RETURNING id',
+          [organization.rows[0].id, workspaceName],
+        );
+        const user = await client.query<{ id: string; email: string; displayName: string }>(
+          `INSERT INTO users (email, display_name, password_hash)
+           VALUES ($1, $2, $3)
+           RETURNING id, email, display_name AS "displayName"`,
+          [email, displayName, passwordHash],
+        );
+        await client.query(
+          `INSERT INTO memberships (user_id, workspace_id, role) VALUES ($1, $2, 'brand_operator')`,
+          [user.rows[0].id, workspace.rows[0].id],
+        );
+        return { userId: user.rows[0].id, workspaceId: workspace.rows[0].id };
+      });
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === 'EMAIL_ALREADY_EXISTS' || code === '23505') {
+        return fail(request, reply, 409, 'EMAIL_ALREADY_EXISTS', '该邮箱已注册，请直接登录');
+      }
+      throw error;
+    }
+
+    const session = await createSession(created.userId, created.workspaceId);
+    const csrfToken = issueCsrfToken();
+    reply.header('set-cookie', [sessionCookie(session.token), csrfCookie(csrfToken)]);
+    reply.header('x-csrf-token', csrfToken);
+    return ok(request, {
+      user: { id: created.userId, email, displayName, role: 'brand_operator' },
+      workspaceId: created.workspaceId,
+      expiresAt: session.expiresAt.toISOString(),
+    });
+  });
+
   app.post<{ Body: LoginBody }>('/api/auth/login', { schema: { body: { type: 'object', required: ['email', 'password'], additionalProperties: false, properties: { email: { type: 'string', minLength: 1, maxLength: 254 }, password: { type: 'string', minLength: 1, maxLength: 1024 }, workspaceId: uuidSchema } } } }, async (request, reply) => {
     if (!request.body?.email || !request.body.password) return fail(request, reply, 400, 'INVALID_LOGIN', 'email and password are required');
     const result = await query<{ id: string; email: string; displayName: string; passwordHash: string | null; workspaceId: string | null; role: string | null }>(

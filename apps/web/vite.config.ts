@@ -7,6 +7,15 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     strictPort: true,
+    // Quick Tunnel requests arrive with a trycloudflare.com Host header.
+    // Vite otherwise rejects the public preview with HTTP 403.
+    allowedHosts: true,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:4000',
+        changeOrigin: true,
+      },
+    },
   },
   test: {
     environment: 'jsdom',

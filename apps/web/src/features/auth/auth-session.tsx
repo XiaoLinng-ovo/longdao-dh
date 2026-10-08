@@ -9,7 +9,9 @@ export interface AuthSessionValue {
   status: AuthStatus;
   session: SessionState | null;
   error: string;
+  clearError(): void;
   login(email: string, password: string): Promise<void>;
+  register(input: { email: string; password: string; displayName?: string; workspaceName?: string }): Promise<void>;
   logout(): Promise<void>;
 }
 
@@ -34,6 +36,8 @@ export function AuthSessionProvider({ children, auth = serverAuth }: AuthSession
     return () => { active = false; };
   }, [auth]);
 
+  const clearError = useCallback(() => setError(''), []);
+
   const login = useCallback(async (email: string, password: string) => {
     setError('');
     try {
@@ -42,6 +46,18 @@ export function AuthSessionProvider({ children, auth = serverAuth }: AuthSession
       setStatus('authenticated');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '登录失败，请检查账号或密码。');
+      throw cause;
+    }
+  }, [auth]);
+
+  const register = useCallback(async (input: { email: string; password: string; displayName?: string; workspaceName?: string }) => {
+    setError('');
+    try {
+      const next = await auth.register(input);
+      setSession(next);
+      setStatus('authenticated');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '注册失败，请稍后重试。');
       throw cause;
     }
   }, [auth]);
@@ -55,7 +71,7 @@ export function AuthSessionProvider({ children, auth = serverAuth }: AuthSession
     }
   }, [auth]);
 
-  const value = useMemo<AuthSessionValue>(() => ({ mode: apiMode, status, session, error, login, logout }), [status, session, error, login, logout]);
+  const value = useMemo<AuthSessionValue>(() => ({ mode: apiMode, status, session, error, clearError, login, register, logout }), [status, session, error, clearError, login, register, logout]);
   return <AuthSessionContext.Provider value={value}>{children}</AuthSessionContext.Provider>;
 }
 

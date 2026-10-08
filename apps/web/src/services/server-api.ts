@@ -2117,6 +2117,7 @@ export interface SessionState {
 
 export interface ServerAuth {
   login(email: string, password: string): Promise<SessionState>;
+  register(input: { email: string; password: string; displayName?: string; workspaceName?: string }): Promise<SessionState>;
   logout(): Promise<void>;
   me(): Promise<SessionState | null>;
 }
@@ -2167,6 +2168,14 @@ export function createServerAuth({ baseUrl, fetchImpl = fetch }: ServerApiOption
         body: JSON.stringify({ email, password }),
       });
       // 登录接口已经返回当前用户，直接使用响应中的 user，避免浏览器 cookie 尚未及时写入时被 /me 的 401 阻断登录流程。
+      return map({ ...data.user, workspaceId: data.workspaceId ?? data.user.workspaceId ?? null });
+    },
+    async register(input) {
+      const data = await request<{ user: AuthUserPayload; workspaceId: string | null }>('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
       return map({ ...data.user, workspaceId: data.workspaceId ?? data.user.workspaceId ?? null });
     },
     async logout() {

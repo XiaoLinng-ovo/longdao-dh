@@ -136,8 +136,8 @@ export async function syncProducts(input: { workspaceId: string; source?: Produc
   return getProductSelectionProvider(input.source).syncProducts(input);
 }
 
-export function getSyncStatus(source?: ProductSelectionSource): ProductSelectionSyncStatus {
-  return getProductSelectionProvider(source).getSyncStatus();
+export async function getSyncStatus(workspaceId: string, source?: ProductSelectionSource): Promise<ProductSelectionSyncStatus> {
+  return await getProductSelectionProvider(source).getSyncStatus({ workspaceId });
 }
 
 export function getProductSelectionProviders() {

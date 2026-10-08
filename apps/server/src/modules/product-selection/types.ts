@@ -130,5 +130,5 @@ export interface ProductDataProvider {
   getFilterOptions(input: { workspaceId: string; industry?: string; categoryPath?: string[] }): Promise<ProductSelectionFilterOptions>;
   searchProducts(input: ProductSelectionFilters): Promise<ProductSelectionSearchResult>;
   syncProducts(input: { workspaceId: string }): Promise<ProductSelectionSyncResult>;
-  getSyncStatus(): ProductSelectionSyncStatus;
+  getSyncStatus(input?: { workspaceId?: string }): ProductSelectionSyncStatus | Promise<ProductSelectionSyncStatus>;
 }

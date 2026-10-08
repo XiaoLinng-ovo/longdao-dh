@@ -13,11 +13,14 @@ const asNumber = (value: unknown): number | null => {
   const parsed = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 };
+const asScalarNumber = (value: unknown): number | null => Array.isArray(value) ? null : asNumber(value);
 const first = (...values: unknown[]) => values.find((value) => value !== undefined && value !== null && String(value).trim() !== '');
 
 export type ImportedProduct = JsonObject & {
   title?: unknown;
   category?: unknown;
+  categoryPath?: unknown;
+  categoryIds?: unknown;
   imageUrl?: unknown;
   productId?: unknown;
   productUrl?: unknown;
@@ -27,19 +30,30 @@ const ALL_FIELDS = [
   'productId', 'brand', 'priceRaw', 'price', 'productUrl', 'totalSalesAmountRaw', 'totalSalesAmount',
   'shortVideoSalesAmountRaw', 'shortVideoSalesAmount', 'salesCountRaw', 'salesCount', 'conversionRateRaw',
   'conversionRate', 'creatorCountRaw', 'creatorCount', 'shortVideoAveragePriceRaw', 'shortVideoAveragePrice',
-  'shortVideo30dSalesShareRaw', 'shortVideo30dSalesShare', 'shortVideoSalesTrend', 'video.videoId',
+  'shortVideo30dSalesShareRaw', 'shortVideo30dSalesShare', 'shortVideoSalesTrend.summary', 'shortVideoSalesTrend.points', 'video.videoId',
   'video.videoUrl', 'video.commentCountRaw', 'video.commentCount', 'video.shareCountRaw', 'video.shareCount',
   'video.videoSalesAmountRaw', 'video.videoSalesAmount', 'creator.profileUrl', 'creator.followersRaw',
   'creator.followers', 'creator.accountType',
 ];
 
-function stableExternalId(item: ImportedProduct): string {
+function categoryPathOf(item: ImportedProduct): string[] {
+  const rawPath = item.categoryPath;
+  const values = Array.isArray(rawPath)
+    ? rawPath.map(asString)
+    : asString(rawPath).split(/\s*[/>»|]\s*/).map((value) => value.trim());
+  const path = values.filter(Boolean);
+  return path.length ? [...new Set(path)] : [asString(item.category) || '未分类'];
+}
+
+function stableExternalId(item: ImportedProduct, disambiguator = ''): string {
   const explicit = asString(first(item.productId, item.productUrl));
   const image = asString(item.imageUrl);
   const category = asString(item.category);
   const title = asString(item.title);
+  const video = asObject(item.video);
   const identity = explicit || image || `${category}\u0000${title}`;
-  const digest = createHash('sha256').update(identity, 'utf8').digest('hex').slice(0, 32);
+  const suffix = disambiguator || [category, title, asString(first(item.categoryRank, item.rank)), asString(video.videoTitle), asString(video.publishedAt)].join('\u0000');
+  const digest = createHash('sha256').update(`${identity}\u0000${suffix}`, 'utf8').digest('hex').slice(0, 32);
   return `doubao-baiying:${digest}`;
 }
 
@@ -53,36 +67,47 @@ function missingFields(item: ImportedProduct): string[] {
   });
 }
 
-function toProduct(item: ImportedProduct, workspaceId: string, index: number, importedAt: string): ProductSelectionProduct {
-  const category = asString(item.category) || '未分类';
+function toProduct(item: ImportedProduct, workspaceId: string, index: number, importedAt: string, externalId?: string): ProductSelectionProduct {
+  const categoryPath = categoryPathOf(item);
+  const category = categoryPath[0];
   const title = asString(item.title) || `未命名商品-${index + 1}`;
   const source = asObject(item.source);
   const dataQuality = asObject(item.dataQuality);
-  const missing = [...new Set([...(Array.isArray(dataQuality.missingFields) ? dataQuality.missingFields.map(String) : []), ...missingFields(item)])];
+  // 豆包文件里的 dataQuality.missingFields 可能是采集过程中的旧快照，
+  // 不能用它覆盖当前 JSON 的真实值（例如 totalSalesAmount 已有值却被误标缺失）。
+  // 以当前对象实际为空的字段为准，避免平台把已采集数据显示成缺失。
+  const actualMissingFields = missingFields(item);
+  const reportedMissingFields = Array.isArray(dataQuality.missingFields) ? dataQuality.missingFields.map(String) : [];
+  const missing = [...new Set([
+    ...actualMissingFields,
+    ...reportedMissingFields.filter((field) => actualMissingFields.includes(field)),
+  ])];
   const rank = asNumber(first(item.categoryRank, item.rank));
   const itemMetadata = {
     importedFrom: 'final_products.json',
     originalSourcePlatform: '巨量百应',
     collectionMode: '豆包浏览器采集',
     importedAt,
-    dataQuality: 'partial',
+    dataQuality: missing.length ? 'partial' : 'complete',
     missingFields: missing,
     rawCollection: item,
     videoAppearances: item.videoAppearances ?? [],
     source,
-    sourceCategory: asString(source.category) || category,
+    sourceCategory: asString(source.category) || categoryPath.join(' / '),
     collectionStatus: asString(dataQuality.collectionStatus) || 'success',
   };
   return {
-    id: stableExternalId(item),
+    id: externalId ?? stableExternalId(item),
     workspaceId,
     title,
-    categoryPath: [category],
-    categoryIds: [],
+    categoryPath,
+    categoryIds: Array.isArray(item.categoryIds) ? item.categoryIds.map(asString).filter(Boolean) : [],
     industry: category,
-    price: asNumber(item.price),
-    gmv: null,
-    sales: asNumber(item.salesCount),
+    price: asScalarNumber(item.price),
+    // 区间 GMV 不能压成一个伪精确值；UI 会优先展示 totalSalesAmountRaw。
+    // 如果来源将来返回单值，这里会自动进入数值字段。
+    gmv: asScalarNumber(item.totalSalesAmount),
+    sales: asScalarNumber(item.salesCount),
     commissionRate: null,
     settlement: null,
     conversionRate: asNumber(item.conversionRate),
@@ -94,8 +119,8 @@ function toProduct(item: ImportedProduct, workspaceId: string, index: number, im
     rank,
     tags: [category, '豆包采集'],
     metrics: {
-      totalSalesAmount: null,
-      salesCount: asNumber(item.salesCount),
+      totalSalesAmount: asScalarNumber(item.totalSalesAmount),
+      salesCount: asScalarNumber(item.salesCount),
       conversionRate: asNumber(item.conversionRate),
       categoryRank: rank,
     },
@@ -138,7 +163,21 @@ export async function buildProductSelectionImport(filePath: string, workspaceId:
   const parsed: unknown = JSON.parse(await readFile(filePath, 'utf8'));
   if (!Array.isArray(parsed)) throw new Error('导入文件顶层必须是 JSON 数组');
   const importedAt = new Date().toISOString();
-  const items = parsed.map((value, index) => toProduct(asObject(value), workspaceId, index, importedAt));
+  const rawItems = parsed.map(asObject);
+  const baseIds = rawItems.map((item) => stableExternalId(item));
+  const occurrences = new Map<string, number>();
+  const assignedIds = baseIds.map((baseId, index) => {
+    const occurrence = (occurrences.get(baseId) ?? 0) + 1;
+    occurrences.set(baseId, occurrence);
+    if (occurrence === 1) return baseId;
+    const item = rawItems[index];
+    const video = asObject(item.video);
+    return stableExternalId(item, [
+      asString(item.category), asString(item.title), asString(first(item.categoryRank, item.rank)),
+      asString(video.videoTitle), asString(video.publishedAt), String(occurrence),
+    ].join('\u0000'));
+  });
+  const items = rawItems.map((item, index) => toProduct(item, workspaceId, index, importedAt, assignedIds[index]));
   const ids = new Set<string>();
   const duplicateExternalIds: string[] = [];
   for (const item of items) {

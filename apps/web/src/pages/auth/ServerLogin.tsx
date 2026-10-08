@@ -1,20 +1,70 @@
 import { useState } from 'react';
 import { useAuthSession } from '../../features/auth/auth-session';
 
+type AuthMode = 'login' | 'register';
+
 export function ServerLogin() {
-  const { status, session, error, login } = useAuthSession();
+  const { status, session, error, clearError, login, register } = useAuthSession();
+  const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('admin@longdao.local');
+  const [displayName, setDisplayName] = useState('');
+  const [workspaceName, setWorkspaceName] = useState('');
   const [password, setPassword] = useState('admin123');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState('');
 
-  const submit = (event: React.FormEvent<HTMLFormElement>) => {
+  const switchMode = (nextMode: AuthMode) => {
+    setMode(nextMode);
+    setFormError('');
+    clearError();
+    if (nextMode === 'login') {
+      setDisplayName('');
+      setWorkspaceName('');
+      setConfirmPassword('');
+      setEmail('admin@longdao.local');
+      setPassword('admin123');
+    } else {
+      setEmail('');
+      setPassword('');
+      setConfirmPassword('');
+    }
+  };
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting) return;
+    setFormError('');
+
+    if (mode === 'register') {
+      if (password.length < 8) {
+        setFormError('密码至少需要 8 位');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setFormError('两次输入的密码不一致');
+        return;
+      }
+    }
+
     setSubmitting(true);
-    login(email.trim(), password)
-      .catch(() => undefined)
-      .finally(() => setSubmitting(false));
+    try {
+      if (mode === 'register') {
+        await register({
+          email: email.trim(),
+          password,
+          displayName: displayName.trim() || undefined,
+          workspaceName: workspaceName.trim() || undefined,
+        });
+      } else {
+        await login(email.trim(), password);
+      }
+    } catch {
+      // AuthSessionProvider exposes the server error below the form.
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   if (status === 'checking') {
@@ -33,6 +83,9 @@ export function ServerLogin() {
     );
   }
 
+  const isRegister = mode === 'register';
+  const visibleError = formError || error;
+
   return (
     <main className="login-page">
       <section className="login-intro" aria-label="平台介绍">
@@ -45,21 +98,54 @@ export function ServerLogin() {
         <div className="login-brand-mark" aria-hidden="true">龙</div>
         <div className="login-heading">
           <span>LONGDAO COMMERCE</span>
-          <h2 id="login-title">登录龙道智能带货平台</h2>
-          <p>登录后进入智能带货工作台</p>
+          <h2 id="login-title">{isRegister ? '注册龙道智能带货平台' : '登录龙道智能带货平台'}</h2>
+          <p>{isRegister ? '创建账号后即可进入智能带货工作台' : '登录后进入智能带货工作台'}</p>
+        </div>
+
+        <div className="login-mode-switch" role="tablist" aria-label="登录方式">
+          <button type="button" className={!isRegister ? 'active' : ''} role="tab" aria-selected={!isRegister} onClick={() => switchMode('login')}>登录</button>
+          <button type="button" className={isRegister ? 'active' : ''} role="tab" aria-selected={isRegister} onClick={() => switchMode('register')}>注册</button>
         </div>
 
         <form className="login-form" onSubmit={submit}>
+          {isRegister && (
+            <>
+              <label>
+                <span>显示名称</span>
+                <input
+                  type="text"
+                  value={displayName}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                  placeholder="请输入姓名或团队名称"
+                  autoComplete="name"
+                  maxLength={80}
+                  data-testid="register.displayName"
+                />
+              </label>
+              <label>
+                <span>工作空间名称 <em>（可选）</em></span>
+                <input
+                  type="text"
+                  value={workspaceName}
+                  onChange={(event) => setWorkspaceName(event.target.value)}
+                  placeholder="例如：我的带货团队"
+                  autoComplete="organization"
+                  maxLength={120}
+                  data-testid="register.workspaceName"
+                />
+              </label>
+            </>
+          )}
           <label>
             <span>邮箱</span>
             <input
               type="email"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="请输入管理员邮箱"
-              autoComplete="username"
+              placeholder="请输入邮箱地址"
+              autoComplete={isRegister ? 'email' : 'username'}
               required
-              data-testid="login.email"
+              data-testid={isRegister ? 'register.email' : 'login.email'}
             />
           </label>
           <label>
@@ -69,10 +155,10 @@ export function ServerLogin() {
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                placeholder="请输入登录密码"
-                autoComplete="current-password"
+                placeholder={isRegister ? '至少 8 位密码' : '请输入登录密码'}
+                autoComplete={isRegister ? 'new-password' : 'current-password'}
                 required
-                data-testid="login.password"
+                data-testid={isRegister ? 'register.password' : 'login.password'}
               />
               <button
                 className="password-toggle"
@@ -99,9 +185,23 @@ export function ServerLogin() {
               </button>
             </span>
           </label>
-          {error && <div className="login-error" role="alert">{error}</div>}
-          <button className="btn primary login-submit" type="submit" disabled={submitting} data-testid="login.submit">
-            {submitting ? '登录中…' : '登录'}
+          {isRegister && (
+            <label>
+              <span>确认密码</span>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                placeholder="请再次输入密码"
+                autoComplete="new-password"
+                required
+                data-testid="register.confirmPassword"
+              />
+            </label>
+          )}
+          {visibleError && <div className="login-error" role="alert">{visibleError}</div>}
+          <button className="btn primary login-submit" type="submit" disabled={submitting} data-testid={isRegister ? 'register.submit' : 'login.submit'}>
+            {submitting ? (isRegister ? '注册中…' : '登录中…') : (isRegister ? '注册并进入平台' : '登录')}
           </button>
         </form>
 
@@ -111,4 +211,3 @@ export function ServerLogin() {
     </main>
   );
 }
-

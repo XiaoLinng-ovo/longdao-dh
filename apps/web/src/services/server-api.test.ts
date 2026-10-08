@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createServerApi, createServerAuth } from './server-api';
+import { productSelectionSourceOverride } from './api-config';
 
 function jsonResponse(body: unknown, status = 200, headers?: HeadersInit): Response {
   return {
@@ -22,6 +23,22 @@ describe('createServerAuth', () => {
       id: 'u1', email: 'admin@longdao.local', displayName: 'Admin', workspaceId: 'ws-1', role: 'platform_admin',
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers an account and maps the created workspace session', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
+      data: { user: { id: 'u3', email: 'new@longdao.local', displayName: '新团队', role: 'brand_operator' }, workspaceId: 'ws-10' },
+      error: null,
+    }, 200, { 'x-csrf-token': 'csrf-register' }));
+    const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+
+    await expect(auth.register({ email: 'new@longdao.local', password: 'password123', displayName: '新团队', workspaceName: '新团队空间' })).resolves.toEqual({
+      id: 'u3', email: 'new@longdao.local', displayName: '新团队', workspaceId: 'ws-10', role: 'brand_operator',
+    });
+    expect(fetchMock).toHaveBeenCalledWith('https://api.longdao.test/api/auth/register', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ email: 'new@longdao.local', password: 'password123', displayName: '新团队', workspaceName: '新团队空间' }),
+    }));
   });
 
   it('uses login workspace and role returned by the login response', async () => {
@@ -188,7 +205,7 @@ describe('createServerApi product selection mapping', () => {
       score: 88,
     });
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.longdao.test/api/v1/product-selection/products?industry=%E5%8A%9E%E5%85%AC&categoryPath=%E5%8A%9E%E5%85%AC%2C%E5%8A%9E%E5%85%AC%E8%AE%BE%E5%A4%87%2C%E6%8A%95%E5%BD%B1%E6%9C%BA%E7%B1%BB%2C%E6%8A%95%E5%BD%B1%E6%9C%BA&period=7d&page=1&pageSize=20',
+      `https://api.longdao.test/api/v1/product-selection/products?industry=%E5%8A%9E%E5%85%AC&categoryPath=%E5%8A%9E%E5%85%AC%2C%E5%8A%9E%E5%85%AC%E8%AE%BE%E5%A4%87%2C%E6%8A%95%E5%BD%B1%E6%9C%BA%E7%B1%BB%2C%E6%8A%95%E5%BD%B1%E6%9C%BA&period=7d${productSelectionSourceOverride ? `&source=${encodeURIComponent(productSelectionSourceOverride)}` : ''}&page=1&pageSize=20`,
       { credentials: 'include' },
     );
   });

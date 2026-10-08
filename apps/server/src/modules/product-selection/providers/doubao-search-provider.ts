@@ -12,6 +12,7 @@ import type {
 } from '../types.js';
 import type { DoubaoSearchRuntimeConfig } from '../../settings/api-credentials.js';
 import { computeProductSelectionScore } from '../scoring.js';
+import { importedCategories, importedCount, importedFilterOptions, searchImportedProducts } from './imported-product-store.js';
 
 const now = () => new Date().toISOString();
 type JsonObject = Record<string, unknown>;
@@ -133,7 +134,11 @@ export class DoubaoSearchProductDataProvider implements ProductDataProvider {
     }
   }
 
-  getSyncStatus(): ProductSelectionSyncStatus {
+  async getSyncStatus(input?: { workspaceId?: string }): Promise<ProductSelectionSyncStatus> {
+    const imported = await importedCount(input?.workspaceId ?? '20000000-0000-0000-0000-000000000001');
+    if (imported.itemCount > 0) {
+      return { provider: this.name, configured: true, status: 'ready', itemCount: imported.itemCount, categoryCount: imported.categoryCount, lastSyncedAt: this.lastSyncedAt, message: `已读取豆包浏览器采集数据，共 ${imported.itemCount} 条商品` };
+    }
     const configured = process.env.DOUBAO_SEARCH_ENABLED?.trim().toLowerCase() === 'true'
       && Boolean(process.env.DOUBAO_SEARCH_BASE_URL?.trim() && process.env.DOUBAO_SEARCH_API_KEY?.trim() && process.env.DOUBAO_SEARCH_MODEL?.trim());
     return {
@@ -148,6 +153,11 @@ export class DoubaoSearchProductDataProvider implements ProductDataProvider {
   }
 
   async getCategories(input: { workspaceId: string; parentId?: string; industry?: string }): Promise<ProductSelectionCategory[]> {
+    const imported = await importedCategories(input.workspaceId);
+    if (imported) {
+      if (input.parentId) return [];
+      return input.industry ? imported.filter((item) => item.name === input.industry) : imported;
+    }
     const result = await this.ask(input.workspaceId, 'categories', { industry: input.industry, parentId: input.parentId });
     const items = arrayFrom(result.data);
     this.lastCategoryCount = items.length;
@@ -159,6 +169,8 @@ export class DoubaoSearchProductDataProvider implements ProductDataProvider {
   }
 
   async getFilterOptions(input: { workspaceId: string; industry?: string; categoryPath?: string[] }): Promise<ProductSelectionFilterOptions> {
+    const imported = await importedFilterOptions(input.workspaceId);
+    if (imported) return imported;
     const result = await this.ask(input.workspaceId, 'filter_options', input);
     const object = asObject(result.data);
     const options = (key: string, level?: ProductSelectionCategoryLevel): ProductSelectionFilterOption[] => arrayFrom(object[key]).map((item, index) => {
@@ -169,6 +181,12 @@ export class DoubaoSearchProductDataProvider implements ProductDataProvider {
   }
 
   async searchProducts(input: ProductSelectionFilters): Promise<ProductSelectionSearchResult> {
+    const imported = await searchImportedProducts(input);
+    if (imported) {
+      this.lastItemCount = imported.items.length;
+      this.lastSyncedAt = imported.syncedAt;
+      return imported;
+    }
     const result = await this.ask(input.workspaceId, 'products', input);
     const items = arrayFrom(result.data).map((item, index) => this.mapProduct(asObject(item), input.workspaceId, index, result));
     const pageValue = asNumber(asObject(result.data).page);
@@ -183,6 +201,13 @@ export class DoubaoSearchProductDataProvider implements ProductDataProvider {
   }
 
   async syncProducts(input: { workspaceId: string }): Promise<ProductSelectionSyncResult> {
+    const imported = await importedCount(input.workspaceId);
+    if (imported.itemCount > 0) {
+      this.lastItemCount = imported.itemCount;
+      this.lastCategoryCount = imported.categoryCount;
+      this.lastSyncedAt = now();
+      return { provider: this.name, status: 'completed', itemCount: imported.itemCount, categoryCount: imported.categoryCount, syncedAt: this.lastSyncedAt, message: `已使用已导入的豆包采集数据，共 ${imported.itemCount} 条商品` };
+    }
     const result = await this.ask(input.workspaceId, 'sync', { page: 1, pageSize: 100 });
     const items = arrayFrom(result.data);
     this.lastItemCount = items.length;
@@ -199,14 +224,15 @@ export class DoubaoSearchProductDataProvider implements ProductDataProvider {
     const categorySettlement = asNumber(first(item.categorySettlementWan, item.category_settlement_wan, item.settlement));
     const playCountK = asNumber(first(item.totalPlayCountK, item.total_play_count_k, item.playCountK, item.viewsK));
     const categoryRank = asNumber(first(item.categoryRank, item.category_rank, item.rank));
-    const scoring = computeProductSelectionScore({ recentMonthSettlementWan: recentMonth, recentWeekSettlementWan: recentWeek, categorySettlementWan: categorySettlement, totalPlayCountK: playCountK, categoryRank });
+    const categoryEfficiencyRank = asNumber(first(item.categoryEfficiencyRank, item.category_efficiency_rank));
+    const scoring = computeProductSelectionScore({ recentMonthSettlementWan: recentMonth, recentWeekSettlementWan: recentWeek, categorySettlementWan: categorySettlement, totalPlayCountK: playCountK, categoryEfficiencyRank });
     const missingFields = [...new Set([...(scoring.missingFields), ...(!sourceUrl ? ['sourceUrl'] : [])])];
     const dataQuality = missingFields.length ? 'partial' : 'complete';
     return {
       id: asString(first(item.id, item.productId, item.itemId), `doubao-${index + 1}`), workspaceId,
       title: asString(first(item.title, item.name, item.productName), '未命名商品'), categoryPath,
       categoryIds: Array.isArray(item.categoryIds ?? item.category_ids) ? ((item.categoryIds ?? item.category_ids) as unknown[]).map(String) : [], industry: asString(first(item.industry, categoryPath[0])),
-      price: asNumber(first(item.price, item.salePrice)), gmv: asNumber(first(item.gmv, item.transactionAmount)), sales: asNumber(first(item.sales, item.salesCount)), commissionRate: asNumber(first(item.commissionRate, item.commission_rate)), settlement: asNumber(first(item.settlement, item.settlementAmount)), conversionRate: asNumber(first(item.conversionRate, item.conversion_rate)), growth: asNumber(item.growth), roi: asNumber(item.roi), score: scoring.total, imageUrl: asString(first(item.imageUrl, item.image, item.cover)) || null, source: this.name, rank: categoryRank, tags: Array.isArray(item.tags) ? item.tags.map(String) : [], metrics: { ...asObject(item.metrics), recentMonthSettlementWan: recentMonth, recentWeekSettlementWan: recentWeek, categorySettlementWan: categorySettlement, totalPlayCountK: playCountK, categoryRank, score: scoring.total }, metadata: { ...metadata, source: this.name, sourceUrl, sourceUrls: sourceUrl ? [sourceUrl] : [], collectedAt: result.collectedAt, dataQuality, missingFields, scoring, rawResponse: result.rawResponse },
+      price: asNumber(first(item.price, item.salePrice)), gmv: asNumber(first(item.gmv, item.transactionAmount)), sales: asNumber(first(item.sales, item.salesCount)), commissionRate: asNumber(first(item.commissionRate, item.commission_rate)), settlement: asNumber(first(item.settlement, item.settlementAmount)), conversionRate: asNumber(first(item.conversionRate, item.conversion_rate)), growth: asNumber(item.growth), roi: asNumber(item.roi), score: scoring.total, imageUrl: asString(first(item.imageUrl, item.image, item.cover)) || null, source: this.name, rank: categoryRank, tags: Array.isArray(item.tags) ? item.tags.map(String) : [], metrics: { ...asObject(item.metrics), recentMonthSettlementWan: recentMonth, recentWeekSettlementWan: recentWeek, categorySettlementWan: categorySettlement, totalPlayCountK: playCountK, categoryRank, categoryEfficiencyRank: scoring.categoryEfficiencyRank, categorySettlementPerThousandPlays: scoring.categorySettlementPerThousandPlays, score: scoring.total }, metadata: { ...metadata, source: this.name, sourceUrl, sourceUrls: sourceUrl ? [sourceUrl] : [], collectedAt: result.collectedAt, dataQuality, missingFields, scoring, rawResponse: result.rawResponse },
     };
   }
 
@@ -214,7 +240,7 @@ export class DoubaoSearchProductDataProvider implements ProductDataProvider {
     const config = await this.runtimeConfig(workspaceId);
     this.ensureConfigured(config);
     const collectedAt = now();
-    const prompt = `你是联网商品数据采集器。请仅返回严格 JSON，不要 Markdown，不要解释。任务类型：${kind}。请求参数：${JSON.stringify(input)}。\n商品任务必须返回 items 数组，每条商品必须包含 title、sourceUrl（http/https，必须来自搜索结果）、imageUrl（没有就留空）、recentMonthSettlementWan、recentWeekSettlementWan、categorySettlementWan、totalPlayCountK、categoryRank，以及 price、gmv、sales、commissionRate、settlement、conversionRate、growth、roi、categoryPath、categoryIds、tags。只返回能从联网搜索结果和公开网页核验的数据，不要估算、不要编造；未知数字写 null。`;
+    const prompt = `你是联网商品数据采集器。请仅返回严格 JSON，不要 Markdown，不要解释。任务类型：${kind}。请求参数：${JSON.stringify(input)}。\n商品任务必须返回 items 数组，每条商品必须包含 title、sourceUrl（http/https，必须来自搜索结果）、imageUrl（没有就留空）、recentMonthSettlementWan、recentWeekSettlementWan、categorySettlementWan、totalPlayCountK，以及按类目结算金额/千次播放量计算出的 categoryEfficiencyRank（如能根据完整类目数据计算）；不要把视频榜单 rank 当成效率排名。另请返回 videoSettlementYuan 和 creatorFollowers（可核验时）。price、gmv、sales、commissionRate、settlement、conversionRate、growth、roi、categoryPath、categoryIds、tags。只返回能从联网搜索结果和公开网页核验的数据，不要估算、不要编造；未知数字写 null。`;
     const isResponsesApi = /(?:^|\/)responses(?:\?|$)/i.test(config.endpoint);
     const body = isResponsesApi
       ? { model: config.model, tools: [{ type: 'web_search', max_keyword: 2 }], input: [{ role: 'user', content: [{ type: 'input_text', text: `${prompt}\n请在最终 JSON 中为每条商品保留对应的 sourceUrl。` }] }] }

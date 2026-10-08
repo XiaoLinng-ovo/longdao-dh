@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDatabaseConfigured, withTransaction } from '../../infrastructure/postgres.js';
 import type { PoolClient } from 'pg';
 import { insertOutboxEvent } from '../../infrastructure/outbox/index.js';
@@ -184,7 +185,7 @@ export async function materializeSelectionProducts(
           'selection.materialized',
           workspaceId,
           new Date().toISOString().slice(0, 13),
-          [...productIds].sort().join(','),
+          createHash('sha256').update([...productIds].sort().join(','), 'utf8').digest('hex'),
         ),
         payload: {
           source: items[0]?.source ?? 'unknown',
