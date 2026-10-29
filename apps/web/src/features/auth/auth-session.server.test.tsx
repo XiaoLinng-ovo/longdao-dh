@@ -32,6 +32,10 @@ vi.mock('../../services/api-client', () => ({
     },
   },
 }));
+vi.mock('../../services/api-config', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../services/api-config')>(),
+  apiMode: 'server',
+}));
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -352,6 +356,8 @@ describe('ServerLogin', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
 
+    fireEvent.change(screen.getByTestId('login.email'), { target: { value: 'person@example.test' } });
+    fireEvent.change(screen.getByTestId('login.password'), { target: { value: 'incorrect-password' } });
     fireEvent.click(screen.getByTestId('login.submit'));
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('邮箱或密码错误。'));

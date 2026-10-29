@@ -50,15 +50,15 @@ export function DashboardPage({ Stat, getDashboard = apiClient.dashboard.get }: 
 
   const metrics: Array<[string, string, string, string]> = snapshot
     ? [
-        ['累计 GMV', money(snapshot.gmv), '实时累计', 'red'],
-        ['广告消耗', money(snapshot.spend), '实时累计', 'orange'],
-        ['整体 ROI', roi(snapshot.roi), 'GMV ÷ 消耗', 'green'],
-        ['有效商品', String(snapshot.productCount), snapshot.activeCampaignCount ? `${snapshot.activeCampaignCount} 个计划投放中` : '实时', 'blue'],
+        ['累计 GMV', money(snapshot.gmv), '', 'red'],
+        ['广告消耗', money(snapshot.spend), '', 'orange'],
+        ['整体 ROI', roi(snapshot.roi), '', 'green'],
+        ['有效商品', String(snapshot.productCount), snapshot.activeCampaignCount ? `${snapshot.activeCampaignCount} 个计划投放中` : '', 'blue'],
       ]
     : staticMetrics;
 
   return <>
-    <PageHeader eyebrow="经营总览" title="品牌增长驾驶舱" description="围绕商品、内容、投流和营销分析的一站式工作台" actions={<button className="btn primary" onClick={() => navigate('/product-selection')}>开始新流程 ↗</button>} />
+    <PageHeader eyebrow="经营总览" title="品牌增长驾驶舱"  actions={<button className="btn primary" onClick={() => navigate('/product-selection')}>开始新流程 ↗</button>} />
     <div className="stat-grid">{metrics.map(([label, value, trend, tone]) => <Stat key={label} label={label} value={value} trend={trend} tone={tone} />)}</div>
     {loading && <div className="empty" role="status">正在加载经营数据...</div>}
     {error && !loading && <div className="empty error" role="alert">{error}</div>}

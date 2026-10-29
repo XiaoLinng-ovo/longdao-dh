@@ -10,12 +10,20 @@ import { sweepOutboxEvents } from '../infrastructure/jobs/outbox.js';
 import { retryTimedOutGenerationTasks } from '../modules/generation-timeout.js';
 import { refreshExpiringPlatformCredentials } from '../modules/platform-credential-refresh.js';
 import { cleanupExpiredAuditLogs } from '../modules/settings/security.js';
-import { isDatabaseConfigured } from '../infrastructure/postgres.js';
+import { isDatabaseConfigured, query } from '../infrastructure/postgres.js';
+import { dispatchFissionBatches } from '../modules/fission-batches.js';
 
 const workers: Worker[] = [];
 let outboxSweepTimer: NodeJS.Timeout | undefined;
 let generationTimeoutTimer: NodeJS.Timeout | undefined;
 let credentialRefreshTimer: NodeJS.Timeout | undefined;
+let batchTimer: NodeJS.Timeout | undefined;
+let auditRetentionBoot: NodeJS.Timeout | undefined;
+const scheduledWork = new Set<Promise<unknown>>();
+function trackScheduledWork(work: Promise<unknown>) {
+  scheduledWork.add(work);
+  void work.finally(() => scheduledWork.delete(work)).catch(() => undefined);
+}
 
 /**
  * 生成任务超时补偿。
@@ -28,13 +36,13 @@ let credentialRefreshTimer: NodeJS.Timeout | undefined;
 function scheduleGenerationTimeoutSweep() {
   if (!isDatabaseConfigured()) return;
   const timeoutSweep = () => {
-    retryTimedOutGenerationTasks().then((result) => {
+    trackScheduledWork(retryTimedOutGenerationTasks().then((result) => {
       if (result.scanned > 0) {
         console.info(`[generation-timeout] scanned ${result.scanned}, retried ${result.retried}, failed ${result.failed}, requeued ${result.requeued + result.inlineProcessed}`);
       }
     }).catch((error) => {
       console.error('[generation-timeout] sweep failed', error);
-    });
+    }));
   };
   timeoutSweep();
   generationTimeoutTimer = setInterval(timeoutSweep, 15_000);
@@ -51,13 +59,13 @@ function scheduleGenerationTimeoutSweep() {
 function scheduleCredentialRefresh() {
   if (!isDatabaseConfigured()) return;
   const sweep = () => {
-    refreshExpiringPlatformCredentials().then((result) => {
+    trackScheduledWork(refreshExpiringPlatformCredentials().then((result) => {
       if (result.scanned > 0) {
         console.info(`[credential-refresh] scanned ${result.scanned}, refreshed ${result.refreshed}, failed ${result.failed}`);
       }
     }).catch((error) => {
       console.error('[credential-refresh] sweep failed', error);
-    });
+    }));
   };
   sweep();
   credentialRefreshTimer = setInterval(sweep, 10 * 60_000);
@@ -68,25 +76,25 @@ let auditRetentionTimer: NodeJS.Timeout | undefined;
 
 function scheduleAuditRetentionCleanup() {
   const sweep = () => {
-    void cleanupExpiredAuditLogs()
+    trackScheduledWork(cleanupExpiredAuditLogs()
       .then((result) => {
         if (result.deleted > 0) console.info(`[audit-retention] deleted ${result.deleted} expired audit logs`);
       })
-      .catch((error) => console.error('[audit-retention] sweep failed', error));
+      .catch((error) => console.error('[audit-retention] sweep failed', error)));
   };
-  const boot = setTimeout(sweep, 120_000);
-  boot.unref?.();
+  auditRetentionBoot = setTimeout(sweep, 120_000);
+  auditRetentionBoot.unref?.();
   auditRetentionTimer = setInterval(sweep, 24 * 60 * 60_000);
   auditRetentionTimer.unref?.();
 }
 
 function scheduleOutboxSweep() {
   const sweep = () => {
-    sweepOutboxEvents().then((result) => {
+    trackScheduledWork(sweepOutboxEvents().then((result) => {
       if (result.queued > 0) console.info(`[outbox] swept ${result.scanned} events, queued ${result.queued}`);
     }).catch((error) => {
       console.error('[outbox] sweep failed', error);
-    });
+    }));
   };
   sweep();
   outboxSweepTimer = setInterval(sweep, 30_000);
@@ -94,6 +102,21 @@ function scheduleOutboxSweep() {
 }
 
 export function registerWorkers() {
+  if (isDatabaseConfigured()) {
+    let working=false;
+    const dispatch = () => {
+      if(working)return;working=true;
+      trackScheduledWork((async()=>{
+        await dispatchFissionBatches();
+        if(!isRedisConfigured()) {
+          const tasks=(await query<{id:string;workspaceId:string;type:string}>(`SELECT g.id,g.workspace_id AS "workspaceId",g.task_type AS type FROM generation_tasks g
+            JOIN fission_batch_tasks bt ON bt.task_id=g.id WHERE bt.dispatched AND g.status='queued' ORDER BY g.created_at LIMIT 1`))?.rows??[];
+          for(const t of tasks)await processGenerationJob({data:{taskId:t.id,workspaceId:t.workspaceId,jobType:t.type},log:async()=>undefined,updateProgress:async()=>undefined} as never);
+        }
+      })().catch(error=>console.error('[fission-batches] dispatch failed',error)).finally(()=>{working=false;}));
+    };
+    dispatch(); batchTimer = setInterval(dispatch, 5000); batchTimer.unref?.();
+  }
   scheduleGenerationTimeoutSweep();
   scheduleCredentialRefresh();
   scheduleAuditRetentionCleanup();
@@ -154,6 +177,8 @@ export function registerWorkers() {
 }
 
 export function stopWorkers() {
+  if (auditRetentionBoot) { clearTimeout(auditRetentionBoot); auditRetentionBoot = undefined; }
+  if (batchTimer) { clearInterval(batchTimer); batchTimer = undefined; }
   if (outboxSweepTimer) {
     clearInterval(outboxSweepTimer);
     outboxSweepTimer = undefined;
@@ -170,6 +195,7 @@ export function stopWorkers() {
     clearInterval(auditRetentionTimer);
     auditRetentionTimer = undefined;
   }
+  return Promise.allSettled([...scheduledWork]);
 }
 
 export function getRegisteredWorkers() {

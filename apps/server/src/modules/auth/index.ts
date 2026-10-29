@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { hashPassword, verifyPassword } from '../../infrastructure/password.js';
+import { HttpError } from '../../infrastructure/http.js';
 import { createSession, getSessionUser, revokeSession, issueCsrfToken, SESSION_COOKIE, CSRF_COOKIE } from '../../infrastructure/session.js';
 import { query, withTransaction } from '../../infrastructure/postgres.js';
 import { uuidSchema } from '../../infrastructure/http.js';
@@ -12,14 +13,6 @@ type RegisterBody = { email?: string; password?: string; displayName?: string; w
 type ChangePasswordBody = { currentPassword?: string; newPassword?: string };
 
 const REGISTER_PASSWORD_MIN_LENGTH = 8;
-
-function validPassword(password: string, stored: string | null) {
-  if (!stored) return false;
-  const [algorithm, expected] = stored.split('$', 2);
-  if (algorithm !== 'sha256' || !expected) return false;
-  const actual = createHash('sha256').update(password).digest('hex');
-  return expected.length === actual.length && timingSafeEqual(Buffer.from(expected), Buffer.from(actual));
-}
 
 function sessionCookie(token: string) {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
@@ -68,7 +61,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     }
     if (!displayName) return fail(request, reply, 400, 'INVALID_DISPLAY_NAME', '请输入显示名称');
 
-    const passwordHash = `sha256$${createHash('sha256').update(password).digest('hex')}`;
+    const passwordHash = await hashPassword(password);
     let created: { userId: string; workspaceId: string };
     try {
       created = await withTransaction(async (client) => {
@@ -97,6 +90,9 @@ export async function registerAuthRoutes(app: FastifyInstance) {
           `INSERT INTO memberships (user_id, workspace_id, role) VALUES ($1, $2, 'brand_operator')`,
           [user.rows[0].id, workspace.rows[0].id],
         );
+        await client.query(`INSERT INTO user_access_policies (user_id,video_generation_limit) VALUES ($1,3) ON CONFLICT (user_id) DO NOTHING`, [user.rows[0].id]);
+        await client.query(`INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until)
+          VALUES($1,$2,'trial',now())`, [organization.rows[0].id, user.rows[0].id]);
         return { userId: user.rows[0].id, workspaceId: workspace.rows[0].id };
       });
     } catch (error) {
@@ -120,13 +116,19 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
   app.post<{ Body: LoginBody }>('/api/auth/login', { schema: { body: { type: 'object', required: ['email', 'password'], additionalProperties: false, properties: { email: { type: 'string', minLength: 1, maxLength: 254 }, password: { type: 'string', minLength: 1, maxLength: 1024 }, workspaceId: uuidSchema } } } }, async (request, reply) => {
     if (!request.body?.email || !request.body.password) return fail(request, reply, 400, 'INVALID_LOGIN', 'email and password are required');
-    const result = await query<{ id: string; email: string; displayName: string; passwordHash: string | null; workspaceId: string | null; role: string | null }>(
+    const result = await query<{ id: string; email: string; displayName: string; passwordHash: string | null; workspaceId: string | null; role: string | null; status: string; canUsePlatform: boolean }>(
       `SELECT u.id, u.email, u.display_name AS "displayName", u.password_hash AS "passwordHash",
               (SELECT m.workspace_id FROM memberships m WHERE m.user_id = u.id ORDER BY m.created_at LIMIT 1) AS "workspaceId",
-              (SELECT m.role FROM memberships m WHERE m.user_id = u.id ORDER BY m.created_at LIMIT 1) AS "role"
-         FROM users u WHERE lower(u.email) = lower($1) LIMIT 1`, [request.body.email.trim()]);
+              (SELECT m.role FROM memberships m WHERE m.user_id = u.id ORDER BY m.created_at LIMIT 1) AS "role",
+              COALESCE(p.status, 'active') AS status, COALESCE(p.can_use_platform, true) AS "canUsePlatform"
+         FROM users u LEFT JOIN user_access_policies p ON p.user_id=u.id
+        WHERE lower(u.email) = lower($1) LIMIT 1`, [request.body.email.trim()]);
     const user = result?.rows[0];
-    if (!user || !validPassword(request.body.password, user.passwordHash)) return fail(request, reply, 401, 'INVALID_CREDENTIALS', 'Invalid email or password');
+    if (!user || !await verifyPassword(request.body.password, user.passwordHash)) return fail(request, reply, 401, 'INVALID_CREDENTIALS', 'Invalid email or password');
+    if (user.status !== 'active' || !user.canUsePlatform) return fail(request, reply, 403, 'PLATFORM_ACCESS_DENIED', '当前账号已被管理员暂停使用');
+    if (user.passwordHash?.startsWith('sha256$')) {
+      await query('UPDATE users SET password_hash=$2 WHERE id=$1 AND password_hash=$3', [user.id, await hashPassword(request.body.password), user.passwordHash]);
+    }
     const workspaceId = request.body.workspaceId ?? user.workspaceId;
     if (workspaceId) {
       const membership = await query('SELECT 1 FROM memberships WHERE user_id=$1 AND workspace_id=$2', [user.id, workspaceId]);
@@ -185,11 +187,11 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       'SELECT password_hash AS "passwordHash" FROM users WHERE id=$1',
       [sessionUser.id],
     );
-    if (!current?.rows[0] || !validPassword(request.body.currentPassword ?? '', current.rows[0].passwordHash)) {
+    if (!current?.rows[0] || !await verifyPassword(request.body.currentPassword ?? '', current.rows[0].passwordHash)) {
       return fail(request, reply, 400, 'INVALID_CURRENT_PASSWORD', '当前密码不正确');
     }
 
-    const passwordHash = `sha256$${createHash('sha256').update(newPassword).digest('hex')}`;
+    const passwordHash = await hashPassword(newPassword);
     await withTransaction(async (client) => {
       await client.query('UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1', [sessionUser.id, passwordHash]);
       await audit(client, workspaceId, sessionUser.id, 'auth.password.change', 'user', sessionUser.id, request.requestId);

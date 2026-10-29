@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { navigationItems } from './navigation';
+import { findNavigationItem, navigationItems } from './navigation';
+import { isHiddenModulePath } from '../../app/module-visibility';
 
 describe('平台导航与单超级管理员入口', () => {
+  it('任务与成本入口不再显示视频审批名称', () => {
+    expect(findNavigationItem('/review-center')?.label).toBe('任务与成本');
+  });
+
+  it('任务与成本入口仅向平台管理员开放', () => {
+    expect(findNavigationItem('/review-center')?.roles).toEqual(['platform_admin']);
+  });
+
   it('不暴露工作空间、成员管理或站内角色切换入口', () => {
     const paths = navigationItems.map((item) => item.path);
     expect(paths).not.toContain('/workspaces');
@@ -9,24 +18,56 @@ describe('平台导航与单超级管理员入口', () => {
     expect(navigationItems.some((item) => item.label.includes('角色切换'))).toBe(false);
   });
 
-  it('仅保留平台管理员可见的模型配置入口', () => {
-    expect(navigationItems).toContainEqual(expect.objectContaining({ path: '/model-config', label: '模型配置', roles: ['platform_admin'] }));
+  it('设置中已有的功能不在主导航重复展示', () => {
+    const paths = navigationItems.map((item) => item.path);
+    expect(paths).not.toContain('/model-config');
+    expect(paths).not.toContain('/platform-connections');
+    expect(paths).not.toContain('/audit');
+    expect(paths.filter(path => path === '/settings')).toHaveLength(1);
   });
-  it('按工作流顺序排列运营模块，生成任务在计划绩效之前', () => {
+
+  it('隐藏投流相关的独立管理入口', () => {
+    const paths = navigationItems.map((item) => item.path);
+    for (const path of ['/brand-access', '/brands', '/ad-accounts', '/platform-connections']) {
+      expect(paths).not.toContain(path);
+      expect(findNavigationItem(path)).toBeUndefined();
+    }
+  });
+
+  it('设置及其独立配置页面统一归属设置导航', () => {
+    for (const path of ['/settings', '/settings/ai', '/model-config', '/audit', '/audit/detail']) {
+      expect(findNavigationItem(path)?.path).toBe('/settings');
+    }
+    expect(findNavigationItem('/audit-other')).toBeUndefined();
+  });
+
+  it('只保留三个主流程步骤和创作工具', () => {
     const orderedPaths = navigationItems.map((item) => item.path);
-    expect(orderedPaths.slice(0, 11)).toEqual([
+    expect(orderedPaths).toEqual([
       '/product-selection',
       '/video-materials',
       '/content-fission',
-      '/adflow',
-      '/analytics',
       '/prompts',
       '/generation-tasks',
-      '/campaign-performance',
-      '/workflow-center',
+      '/billing',
       '/review-center',
       '/resource-center',
+      '/platform-admin',
+      '/settings',
     ]);
-    expect(orderedPaths.indexOf('/generation-tasks')).toBeLessThan(orderedPaths.indexOf('/campaign-performance'));
+    expect(navigationItems.filter(item => item.step).map(item => item.step)).toEqual(['product', 'video', 'fission']);
+  });
+
+  it('拦截隐藏模块及子路径，不误伤同前缀路径', () => {
+    expect(isHiddenModulePath('/adflow')).toBe(true);
+    expect(isHiddenModulePath('/dashboard/legacy')).toBe(true);
+    expect(isHiddenModulePath('/settings/platforms')).toBe(true);
+    expect(isHiddenModulePath('/adflow-other')).toBe(false);
+    expect(isHiddenModulePath('/settings/ai')).toBe(false);
+  });
+
+  it('平台管理入口仅向管理员开放', () => {
+    expect(findNavigationItem('/platform-admin')?.roles).toEqual(['platform_admin']);
+    expect(isHiddenModulePath('/platform-admin')).toBe(false);
   });
 });

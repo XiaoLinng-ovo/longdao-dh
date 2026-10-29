@@ -19,8 +19,17 @@
     "dev:api": "npm run dev --workspace @longdao/api",
     "build": "npm run build:web && npm run build:api && npm run build:server",
     "build:web": "npm run build --workspace @longdao/web",
+    "build:public-web": "node scripts/build-public-web.mjs",
+    "start:public-web": "node scripts/serve-public-web.mjs",
+    "test-site:start": "node scripts/public-test-site.mjs start",
+    "test-site:update": "node scripts/public-test-site.mjs update",
+    "test-site:reconnect": "node scripts/public-test-site.mjs reconnect",
+    "test-site:status": "node scripts/public-test-site.mjs status",
+    "test-site:stop": "node scripts/public-test-site.mjs stop",
     "build:api": "npm run build --workspace @longdao/api",
     "dev:server": "npm run dev --workspace @longdao/server",
+    "dev:redis": "node scripts/ensure-local-redis.mjs",
+    "dev:storage": "node scripts/ensure-local-minio.mjs",
     "build:server": "npm run build --workspace @longdao/server",
     "start:server": "npm run start --workspace @longdao/server",
     "typecheck": "npm run typecheck --workspaces --if-present",
@@ -62,9 +71,28 @@
     "test:product-selection-materialization": "node --env-file=.env --import tsx --test tests/product-selection-materialization.test.mts",
     "test:campaign-launch-payload": "node --env-file=.env --import tsx --test tests/campaign-launch-payload.test.mts",
     "test:workspace-settings": "node --env-file=.env --import tsx --test tests/workspace-settings.test.mts",
-    "import:product-selection": "node --env-file=.env --import tsx scripts/import-product-selection-json.mjs"
+    "import:product-selection": "node --env-file=.env --import tsx scripts/import-product-selection-json.mjs",
+    "downloads:setup": "node scripts/setup-video-resolver.mjs",
+    "dysync:start": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dysync.ps1 start",
+    "dysync:stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dysync.ps1 stop",
+    "dysync:status": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dysync.ps1 status",
+    "videos:bulk": "node --env-file=.env --import tsx scripts/bulk-product-videos.mts",
+    "videos:verify": "node --env-file=.env --import tsx scripts/verify-bulk-product-videos.mts",
+    "videos:archive": "node --env-file=.env --import tsx scripts/sync-product-videos.mts",
+    "videos:douyin": "node --env-file=.env --import tsx scripts/import-douyin-downloads.mts",
+    "downloads:agent": "node --env-file=.env --import tsx scripts/video-download-agent.mts",
+    "downloads:browser": "node --env-file=.env --import tsx scripts/video-download-agent.mts --launch",
+    "test:video-downloads": "node --env-file=.env scripts/test-video-downloads.mjs",
+    "downloads:check": "node --env-file=.env --import tsx scripts/video-download-agent.mts --check",
+    "speech:setup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/speech-gateway.ps1 setup",
+    "speech:start": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/speech-gateway.ps1 start",
+    "speech:stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/speech-gateway.ps1 stop",
+    "speech:status": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/speech-gateway.ps1 status",
+    "speech:configure": "node scripts/configure-local-speech.mjs",
+    "speech:verify": "node --import tsx scripts/verify-local-speech.mts"
   },
   "devDependencies": {
-    "mysql2": "^3.24.3"
+    "mysql2": "^3.24.3",
+    "playwright": "^1.55.0"
   }
 }

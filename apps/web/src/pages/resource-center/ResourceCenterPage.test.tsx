@@ -16,6 +16,7 @@ const budget: Budget = { id: 'budget-1', workspaceId: 'ws-1', campaignId: 'campa
 
 function createClient(): PlatformDataClient & { orders: { list: ReturnType<typeof vi.fn>; refund: ReturnType<typeof vi.fn> } } {
   return {
+    products: { list: vi.fn().mockResolvedValue([{ id: 'p1', name: '测试商品' }]) },
     assets: { list: vi.fn().mockResolvedValue([asset]), uploadUrl: vi.fn().mockResolvedValue({ uploadUrl: 'https://up.test/put', expiresInSeconds: 3600, objectKey: 'assets/input/x.mp4', method: 'PUT' }), updateStatus: vi.fn().mockResolvedValue({ ...asset, status: 'ready' }) },
     categories: { list: vi.fn().mockResolvedValue([category]) },
     channels: { list: vi.fn().mockResolvedValue([channel]) },
@@ -39,29 +40,21 @@ describe('ResourceCenterPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '素材资产' }));
     expect(await screen.findByText('asset-1')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '渠道' }));
-    await screen.findByText('渠道资源');
-    expect(screen.getByText('抖音')).toBeInTheDocument();
-
     fireEvent.click(screen.getByRole('button', { name: '达人' }));
     await screen.findByText('达人资源');
     expect(screen.getByText('小敏')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '订单' }));
-    await screen.findByText('dy-order-1');
-    expect(screen.getByText('订单资源')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: '预算' }));
-    await screen.findByText('预算资源');
-    expect(screen.getByText('¥50,000.00')).toBeInTheDocument();
   });
 
-  it('refunds a paid order and refreshes the order list', async () => {
+  it('hides advertising resource tabs and does not fetch their data', async () => {
     const { client } = renderPage();
-    fireEvent.click(screen.getByRole('button', { name: '订单' }));
-    const refundButton = await screen.findByRole('button', { name: '全额退款' });
-    fireEvent.click(refundButton);
-    await waitFor(() => expect(client.orders.refund).toHaveBeenCalledWith('order-1', { status: 'refunded' }));
+    await screen.findByText('美妆');
+    for (const name of ['渠道', '订单', '预算']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    }
+    expect(client.channels.list).not.toHaveBeenCalled();
+    expect(client.orders.list).not.toHaveBeenCalled();
+    expect(client.budgets.list).not.toHaveBeenCalled();
   });
 
   it('renders empty category resources', async () => {

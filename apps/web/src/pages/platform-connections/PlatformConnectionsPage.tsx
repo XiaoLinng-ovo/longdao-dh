@@ -157,7 +157,7 @@ export function PlatformConnectionsPage() {
       {listQuery.isLoading && <div className="state-page" role="status">正在加载平台连接...</div>}
       {listQuery.isError && !listQuery.isLoading && <div className="state-page error" role="alert">平台连接暂时无法加载，请稍后重试。</div>}
       {!listQuery.isLoading && !listQuery.isError && connections.length === 0 && (
-        <div className="state-page">暂无平台连接，请先创建连接。</div>
+        <div className="state-page">暂无平台连接</div>
       )}
 
       {connections.length > 0 && (

@@ -37,11 +37,15 @@ export interface ProductSelectionProduct {
 }
 
 export interface ProductSelectionFilters {
+  selectionMode?: 'creator' | 'merchant';
   workspaceId: string;
   page: number;
   pageSize: number;
   industry?: string;
   categoryPath?: string[];
+  category?: string;
+  subcategory?: string;
+  leafCategory?: string;
   keyword?: string;
   leaderboard?: string;
   period?: string;

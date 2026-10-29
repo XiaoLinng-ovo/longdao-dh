@@ -1,0 +1,9 @@
+{
+  "name": "抖音文案提取（代码版）",
+  "installedAt": 1791791252794,
+  "source": "local",
+  "version": "1.0.0",
+  "description_zh": "抖音口播文案本地全自动提取的代码实现：真浏览器过风控 + 本地 Whisper 转写 + 违禁词扫描 + Markdown 报告，默认全程本地处理。",
+  "description_en": "Local, fully automated Douyin video copy-text extraction pipeline: real-browser anti-crawl bypass, local faster-whisper ASR, compliance scan, Markdown report.",
+  "iconLocalPath": "/Users/mac/.workbuddy/skills/douyin-text-extract/_icon.png"
+}

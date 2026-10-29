@@ -65,16 +65,16 @@ export function BrandsPage() {
       <PageHeader
         eyebrow="品牌目录"
         title="品牌资产"
-        description="维护当前工作空间拥有的品牌目录，作为选品、授权和投流的品牌基础数据。"
+        
       />
 
       <section className="card">
-        <div className="card-header"><div><h3>新增品牌</h3><span>品牌会自动关联到当前工作空间，并可用于跨空间授权</span></div></div>
+        <div className="card-header"><div><h3>新增品牌</h3></div></div>
         <div className="card-body">
           <form className="toolbar" onSubmit={handleSubmit}>
             <label>
               品牌名称
-              <input aria-label="品牌名称" required value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：龙道美妆旗舰店" />
+              <input aria-label="品牌名称" required value={name} onChange={(event) => setName(event.target.value)} />
             </label>
             <label>
               元数据(JSON, 可选)

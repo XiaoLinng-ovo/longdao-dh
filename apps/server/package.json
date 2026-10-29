@@ -16,9 +16,11 @@
     "@aws-sdk/s3-request-presigner": "^3.1129.0",
     "@types/pg": "^8.23.1",
     "bullmq": "^6.3.5",
+    "csv-parse": "^7.0.3",
     "fastify": "^5.12.3",
     "ioredis": "^6.0.0",
-    "pg": "^8.23.0"
+    "pg": "^8.23.0",
+    "subtitle": "^4.2.2"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

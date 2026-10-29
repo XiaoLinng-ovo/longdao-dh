@@ -102,4 +102,18 @@ describe('WorkflowCenterPage', () => {
     renderPage(client);
     await screen.findByText('暂无工作流任务。');
   });
+  it('keeps the created draft visible and reports a start failure', async () => {
+    const client = createClient();
+    vi.mocked(client.workflows.start).mockRejectedValue(new Error('unavailable'));
+    renderPage(client);
+    fireEvent.click(screen.getByRole('button', { name: '新建核心链路工作流' }));
+    fireEvent.click(screen.getByRole('button', { name: '创建并启动' }));
+    await screen.findByText('工作流草稿已创建，但启动失败。请在详情中重试启动。');
+    expect(client.workflows.create).toHaveBeenCalledOnce();
+  });
+
+  it('links a running step to the module where work is performed', async () => {
+    renderPage();
+    expect(await screen.findByRole('link', { name: '前往当前步骤模块' })).toHaveAttribute('href', '/adflow');
+  });
 });

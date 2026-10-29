@@ -29,6 +29,9 @@ export function toFilters(
   return {
     // “全部行业”是 UI 占位值，不能作为真实行业传给后端。
     industry: normalizeSelectionValue(industry),
+    category: normalizeSelectionValue(category),
+    subcategory: normalizeSelectionValue(subcategory),
+    leafCategory: normalizeSelectionValue(leafCategory),
     categoryPath,
     leaderboard,
     period: period === '近30天' ? '30d' : '7d',

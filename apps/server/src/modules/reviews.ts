@@ -7,24 +7,17 @@ type ReviewQuery = { type?: 'video' | 'campaign' | 'generation' };
 type CountRow = { count: string };
 
 async function pendingCount(workspaceId: string, type: Exclude<ReviewQuery['type'], undefined>) {
-  const sql = type === 'video'
-    ? `SELECT count(*)::text AS count FROM video_materials WHERE workspace_id = $1 AND review_status = 'pending'`
-    : type === 'campaign'
-      ? `SELECT count(*)::text AS count FROM campaigns WHERE workspace_id = $1 AND status = 'pending_review'`
-      : `SELECT count(*)::text AS count FROM generation_tasks WHERE workspace_id = $1 AND status = 'queued'`;
+  if (type !== 'campaign') return 0;
+  const sql = `SELECT count(*)::text AS count FROM campaigns WHERE workspace_id = $1 AND status = 'pending_review'`;
   const result = await query<CountRow>(sql, [workspaceId]);
   return Number(result?.rows[0]?.count ?? 0);
 }
 
 async function reviewSummary(workspaceId: string) {
-  const [video, campaign, generation] = await Promise.all([
-    pendingCount(workspaceId, 'video'),
-    pendingCount(workspaceId, 'campaign'),
-    pendingCount(workspaceId, 'generation'),
-  ]);
+  const campaign = await pendingCount(workspaceId, 'campaign');
   return {
-    pending: { video, campaign, generation },
-    total: video + campaign + generation,
+    pending: { video: 0, campaign, generation: 0 },
+    total: campaign,
   };
 }
 
@@ -43,11 +36,7 @@ export async function registerReviewRoutes(app: FastifyInstance) {
     if (type) return ok(request, { type, count: await pendingCount(user.workspaceId, type) });
     const summary = await reviewSummary(user.workspaceId);
     return ok(request, {
-      categories: [
-        { type: 'video' as const, count: summary.pending.video },
-        { type: 'campaign' as const, count: summary.pending.campaign },
-        { type: 'generation' as const, count: summary.pending.generation },
-      ],
+      categories: [{ type: 'campaign' as const, count: summary.pending.campaign }],
       total: summary.total,
     });
   });

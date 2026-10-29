@@ -10,6 +10,9 @@ coverage/
 test-results/
 playwright-report/
 *.tsbuildinfo
+artifacts/
+**/__pycache__/
+*.py[cod]
 
 # Environment and local secrets
 .env
@@ -86,6 +89,15 @@ $null
 
 # Local screenshots and scratch artifacts
 .tmp*
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+/*.docx
+/*.zip
+
+# Local tool output
+/douyin-text-extract/outputs/
 
 
 # Local collection exports and imported platform data

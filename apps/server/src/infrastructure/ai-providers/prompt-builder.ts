@@ -1,4 +1,5 @@
 import type { AiGenerateInput } from './types.js';
+import { originalPrompt } from '../original-plan.js';
 
 export type GenerationPromptInput = {
   taskType: string;
@@ -122,14 +123,31 @@ export function summarizeVideoContext(video?: Record<string, unknown> | null) {
  * 该函数不访问数据库，保证可独立做契约测试。
  */
 export function buildGenerationPrompt(input: GenerationPromptInput): GenerationPrompt {
+  if (input.parameters.renderMode === 'ai-original' && ['storyboard','product-video','batch-fission'].includes(input.taskType)) return originalPrompt(input.taskType,input.parameters);
   const taskLabel = TASK_LABELS[input.taskType] ?? `AI 生成任务：${input.taskType}`;
-  const schema = JSON_SCHEMAS[input.taskType] ?? FALLBACK_SCHEMA;
+  let schema = JSON_SCHEMAS[input.taskType] ?? FALLBACK_SCHEMA;
   const analysis = isRecord(input.parameters.analysis) ? input.parameters.analysis : null;
   const upstreamAnalysis = isRecord(input.parameters.upstreamAnalysis) ? input.parameters.upstreamAnalysis : null;
   const count = typeof input.parameters.count === 'number' ? input.parameters.count : null;
   const frameIndex = typeof input.parameters.frameIndex === 'number' ? input.parameters.frameIndex : null;
   const style = typeof input.parameters.style === 'string' ? input.parameters.style : null;
   const reviewRequirement = typeof input.parameters.reviewRequirement === 'string' ? input.parameters.reviewRequirement : null;
+  const evidence = isRecord(input.parameters.analysisEvidence) ? input.parameters.analysisEvidence : null;
+  const visual = input.taskType === 'frame-analysis' && evidence?.analysisBasis === 'video-frames' && Array.isArray(input.parameters.visualFrames) && input.parameters.visualFrames.length > 0;
+  const transcript = evidence?.audioAnalyzed === true || evidence?.transcriptReviewRequired === true ? evidence.transcript : null;
+  const sourceEvidence = isRecord(input.parameters.sourceEvidence) ? input.parameters.sourceEvidence : null;
+  const remix = input.parameters.renderMode === 'source-remix';
+
+  if (input.taskType === 'frame-analysis') {
+    const shape = JSON.parse(schema) as Record<string, unknown>;
+    if (transcript) shape.shots = [{ index: 1, sourceStartSeconds: 0, sourceEndSeconds: Math.min(3, Number(evidence?.durationSeconds) || 3),
+      sellingPoint: '可观察的商品特征；无法确认的性能须说明不确定', visual: '仅描述实际采样帧，不臆测未观察到的画面', voiceover: '原音轨无相关口播时留空，不使用画面文字替代', subtitle: '字幕建议' }];
+    else if (!visual) shape.shots = [];
+    if (input.parameters.renderMode === 'ai-original') shape.creativeMethod = { hookPattern: '开头吸引方法', pacing: '节奏与证据局限', demonstration: '演示方式', conversion: '行动引导', reusableTechniques: ['抽象表现方法'], avoidCopying: ['原人物和标志性场景'] };
+    shape.logicSteps = visual || transcript ? [{ title: '叙事阶段', timeRange: '有证据的原片时间段', description: '结合转写与采样画面的结构作用、钩子和卖点承接；明确证据局限' }] : [];
+    if (visual || transcript) shape.shots = (shape.shots as Record<string, unknown>[]).map(shot => ({ ...shot, logicStage: '叙事阶段', analysis: '该段表达作用、用户心理与卖点承接，区分原口播主张和已核实事实' }));
+    schema = JSON.stringify(shape, null, 2);
+  }
 
   const systemPrompt = [
     '你是中国抖音电商领域的顶级短视频操盘手与内容编导，擅长把商品卖点转化为高转化、可拍摄、可审核的带货内容。',
@@ -139,6 +157,29 @@ export function buildGenerationPrompt(input: GenerationPromptInput): GenerationP
     '3. 不得编造商品参数、功效、销量、价格、认证等无法从输入中确认的事实；不确定时只使用输入中的信息。',
     '4. 不得使用医疗功效、绝对化用语、虚假承诺等违反《广告法》与平台审核规则的表达。',
     '5. 口播文案要口语化，按镜头节奏可直接录制；发布文案要包含可用的标签建议。',
+    ...(input.taskType === 'frame-analysis' ? [
+      '先输出 logicSteps 按原片内容顺序拆解叙事逻辑，每项含 title、timeRange、description；再以 shots 对应各时段的 logicStage、analysis、visual 与口播。不得强行套用黄金钩子、痛点反转等固定结构；只能根据实际转写和采样画面提炼，无音轨时不能推断原口播逻辑。logicSteps 是内容结构分析，不是完整动态分镜已被观察的证明；明确未采样画面、节奏和效果主张的证据局限。纯元数据输入 logicSteps 必须为空数组。'
+    ] : []),
+    ...(input.taskType === 'frame-analysis' && input.parameters.renderMode === 'ai-original' ? [
+      '额外输出 creativeMethod 对象：hookPattern（开头吸引方法）、pacing（节奏与证据局限）、demonstration（演示方式）、conversion（行动引导方法）、reusableTechniques（可借鉴抽象方法字符串数组）、avoidCopying（原人物、场景、标志性构图与台词等不应照搬的元素字符串数组）。仅提炼抽象表现方法，不在该对象逐字引用原口播。不根据4张采样帧臆测未观察到的动态或整片镜头切换。',
+    ] : []),
+    ...(input.taskType === 'frame-analysis' && visual ? [
+      '6. 输入包含从原视频按时间顺序解码的关键帧图片。仅根据这些真实图片描述 scene、person、product、mood；不能从画面确认的信息请写明无法确认。',
+      '7. 将画面观察与 hook、audience、direction、reason 等创作建议区分；shots 仅描述已采样画面，不得编造未看到的镜头或完整镜头节奏。',
+      transcript ? '8. 提供了带时间戳的语音转写草稿，仅来自原视频音轨的语音识别，尚待人工核查。不要使用字幕或画面文字替代口播。结合采样画面匹配镜头和卖点，不得将画面文字当作口播或擅自改写参考文字。原口播主张不是已核实商品事实；不要声称分析过背景音乐、语气或完整运动。shots 每项必须含 sourceStartSeconds、sourceEndSeconds、sellingPoint、voiceover 和 visual，时间必须落在原视频范围，未采样画面须写明未确认。'
+        : '8. 未提供音频或语音转写，不得声称听到了原口播或背景音乐。',
+    ] : input.taskType === 'frame-analysis' ? [
+      '6. 当前输入仅包含素材元数据，没有原视频、关键帧图片或原口播。不得声称看过视频或识别了画面。',
+      '7. scene、person、product、mood 必须返回空字符串，shots 必须返回空数组；hook、audience、direction、reason 仅给出基于标题和商品信息的创作建议，不得把建议描述为原视频事实。',
+    ] : []),
+    ...(remix ? [
+      '这是原素材混剪，不是重新拍摄或凭空生成画面。只能选取 sourceEvidence 中原视频时长范围内的片段。',
+      input.parameters.durationSeconds === 5
+        ? '成片仅 5 秒：shots 包含 1 至 3 个镜头，所有 voiceover 合计不超过 20 个汉字，正常语速可在 5 秒内说完。每项必须含 sourceStartSeconds、sourceEndSeconds（秒数数值）、sellingPoint、voiceover 和 visual。只突出一个真实卖点，不使用长口播。'
+        : '为每个成片输出 shots 数组，包含 2 至 8 个镜头；每项必须含 sourceStartSeconds、sourceEndSeconds（秒数数值）、sellingPoint（对应卖点）、voiceover（该段新的配音文本，15至50字）和 visual（画面依据与不确定性）。',
+      '每段选取至少 1 秒且不超过 15 秒。避免原人物对口型镜头；未采样的画面不得描述为已确认。新口播只使用已核实商品信息，禁止把原口播中的效果、价格或承诺直接当事实。',
+      'spokenScript 必须为 shots 中 voiceover 的合并；各版须改变开头、镜头次序或表达角度，不得只替换标题。不要输出没有 shots 的变体。',
+    ] : []),
   ].join('\n');
 
   const context = {
@@ -146,10 +187,13 @@ export function buildGenerationPrompt(input: GenerationPromptInput): GenerationP
     taskLabel,
     promptVersion: input.promptVersion ?? null,
     product: summarizeProductContext(input.product),
-    sourceVideo: summarizeVideoContext(input.video),
+    sourceVideo: summarizeVideoContext(input.video ?? (isRecord(input.parameters.sourceVideo) ? input.parameters.sourceVideo : null)),
     frameIndex,
+    ...(input.taskType === 'frame-analysis' ? { analysisBasis: visual ? 'video-frames' : 'metadata-only', visualInputAvailable: visual, analysisEvidence: evidence } : {}),
     analysis,
     upstreamAnalysis,
+    ...(sourceEvidence ? { sourceEvidence } : {}),
+    ...(remix && isRecord(input.parameters.confirmedStoryboard) ? { confirmedStoryboard: input.parameters.confirmedStoryboard } : {}),
     style,
     reviewRequirement,
     requestedVariantCount: count,
@@ -161,6 +205,7 @@ export function buildGenerationPrompt(input: GenerationPromptInput): GenerationP
     '',
     '必须严格输出的 JSON 结构如下：',
     schema,
+    ...(transcript || remix ? ['额外结构要求：每个 shots 项须提供 {"sourceStartSeconds":0,"sourceEndSeconds":3,"sellingPoint":"可验证卖点或不确定性","voiceover":"该段口播","visual":"有依据的画面描述"}。批量任务的 shots 位于每个 variants 项中。'] : []),
     input.taskType === 'batch-fission'
       ? `请输出 ${count ?? '指定数量'} 个明显不同的变体，每个变体使用不同的钩子角度与表达方式。`
       : '只输出一个完整结果对象。',
@@ -183,7 +228,7 @@ export function buildPromptParameters(
 
   return {
     ...parameters,
-    systemPrompt: customSystemPrompt ?? prompt.systemPrompt,
+    systemPrompt: customSystemPrompt ? `${prompt.systemPrompt}\n\n额外要求：\n${customSystemPrompt}` : prompt.systemPrompt,
     userPrompt: customUserPrompt ? `${prompt.userPrompt}\n\n额外要求：\n${customUserPrompt}` : prompt.userPrompt,
     expectJson: parameters.expectJson ?? prompt.expectJson,
   };

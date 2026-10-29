@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import { billingTestDatabase } from './billing-test-database.mts';
+import { query } from '../apps/server/src/infrastructure/postgres.ts';
+import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
+import { originalShot } from '../apps/server/src/modules/original-shot-service.ts';
+
+test('shot checkpoints submit exact five seconds, reuse caches and resume legacy paid eight-second jobs', { skip: !process.env.DATABASE_URL, timeout: 120000 }, async () => {
+  const restoreDatabase = await billingTestDatabase();
+  const workspaceId = randomUUID(), organizationId = randomUUID(), taskId = randomUUID();
+  const storage = getObjectStorage();
+  const clips = new Map([5, 8].map(seconds => [seconds, execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=green:s=64x64:r=24:d=' + seconds,
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'], { windowsHide: true, timeout: 30000, maxBuffer: 1024 * 1024 })]));
+  const jobs = new Map<string, number>([['legacy-paid', 8]]);
+  let creates = 0, wrongMedia = false;
+  let handlerError: unknown;
+  const submittedSeconds: string[] = [];
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.method === 'POST') {
+        creates++;
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const form = await new Request('http://fixture', { method: 'POST', headers: { 'content-type': req.headers['content-type']! }, body: Buffer.concat(chunks) }).formData();
+        const seconds = String(form.get('seconds'));
+        submittedSeconds.push(seconds);
+        const id = 'exact-' + creates;
+        jobs.set(id, Number(seconds));
+        res.end(JSON.stringify({ id, status: 'completed', seconds }));
+      } else {
+        req.resume();
+        const id = req.url!.split('/')[3];
+        const seconds = jobs.get(id)!;
+        if (req.url!.endsWith('/content')) res.end(clips.get(wrongMedia ? 8 : seconds));
+        else res.end(JSON.stringify({ id, status: 'completed', seconds }));
+      }
+    } catch (error) { handlerError = error; res.statusCode = 500; res.end('fixture failure'); }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    await query('INSERT INTO organizations(id,name) VALUES($1,$2)', [organizationId, 'Duration fixture']);
+    await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspaceId, organizationId, 'Duration fixture']);
+    await query("INSERT INTO generation_tasks(id,workspace_id,task_type,status,idempotency_key) VALUES($1,$2,'product-video','running',$3)", [taskId, workspaceId, randomUUID()]);
+    await storage.ensureBucket();
+    const shot = { index: 1, durationSeconds: 5, visual: 'A white cup', videoPrompt: 'A cup on a desk', voiceover: 'A cup', sellingPoint: '500ml', factIds: [1] };
+    const brief = { name: 'Cup', facts: ['500ml'], appearance: 'White cup', prohibitedClaims: '', imageAssetIds: [randomUUID()] };
+    const config = { configId: randomUUID(), model: 'minimax-h3', size: '720x1280' as const, durationSeconds: 5,
+      baseUrl: 'http://127.0.0.1:' + (server.address() as { port: number }).port, apiKey: 'fixture-secret' };
+    const input = { workspaceId, taskId, variantIndex: 1, shot, brief, config, reference: Buffer.from('fixture-product-image'), onProgress: async () => undefined };
+    const first = await originalShot(input);
+    assert.equal(first.generatedSeconds, 5);
+    assert.deepEqual(submittedSeconds, ['5']);
+    assert.equal((await originalShot(input)).generatedAssetId, first.generatedAssetId);
+    assert.equal(creates, 1, 'cached exact shot must not be submitted again');
+    const metadata = (await query<{ metadata: Record<string, unknown> }>('SELECT metadata FROM assets WHERE id=$1', [first.generatedAssetId]))!.rows[0].metadata;
+    assert.equal(metadata.requestedSeconds, 5);
+    assert.equal(metadata.durationPolicy, 'exact-v1');
+
+    const legacyHash = createHash('sha256').update(JSON.stringify({ shot, brief, model: config.model, configId: config.configId, size: config.size })).digest('hex');
+    await query('INSERT INTO fission_original_shots(workspace_id,task_id,variant_index,shot_index,plan_hash,provider_job_id) VALUES($1,$2,2,1,$3,$4)', [workspaceId, taskId, legacyHash, 'legacy-paid']);
+    const legacy = await originalShot({ ...input, variantIndex: 2 });
+    assert.equal(legacy.providerJobId, 'legacy-paid');
+    assert.equal(legacy.generatedSeconds, 8);
+    assert.equal((await originalShot({ ...input, variantIndex: 2 })).generatedAssetId, legacy.generatedAssetId);
+    assert.equal(creates, 1, 'old paid eight-second job resumes and caches without a new POST');
+
+    wrongMedia = true;
+    await assert.rejects(() => originalShot({ ...input, variantIndex: 3 }), /请求 5 秒，实际 8 秒/);
+    const state = (await query<{ provider_job_id: string; asset_id: string | null }>('SELECT provider_job_id,asset_id FROM fission_original_shots WHERE task_id=$1 AND variant_index=3', [taskId]))!.rows[0];
+    assert.ok(state.provider_job_id);
+    assert.equal(state.asset_id, null, 'wrong-length media is not cached as a ready shot');
+    await assert.rejects(() => originalShot({ ...input, variantIndex: 3 }), /请求 5 秒，实际 8 秒/);
+    assert.equal(creates, 2, 'retry reads the saved job instead of paying for another shot');
+    assert.deepEqual(submittedSeconds, ['5', '5']);
+    assert.equal(handlerError, undefined);
+  } finally {
+    const objects = await query<{ bucket: string; object_key: string }>('SELECT bucket,object_key FROM assets WHERE workspace_id=$1', [workspaceId]);
+    for (const object of objects?.rows ?? []) await storage.deleteObject(object.bucket, object.object_key);
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await restoreDatabase();
+  }
+});

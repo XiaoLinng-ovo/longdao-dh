@@ -14,6 +14,7 @@ import { completeWorkflowStepForRef } from './workflows.js';
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { publishOutboxEvent } from '../infrastructure/jobs/outbox.js';
 import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
+import { assertVideoMaterialAvailable } from './material-availability.js';
 
 const fields = `id, workspace_id AS "workspaceId", name, status, sync_status AS "syncStatus", budget AS "dailyBudget",
   total_budget AS "totalBudget", target_roi AS "targetRoi", start_at AS "startAt", end_at AS "endAt",
@@ -81,8 +82,7 @@ export async function registerCampaignRoutes(app: FastifyInstance) {
       const product = await client.query("SELECT 1 FROM products WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, body.productId]);
       if (!product.rowCount) throw new HttpError(404, 'PRODUCT_NOT_FOUND');
       if (body.videoId) {
-        const video = await client.query("SELECT 1 FROM video_materials WHERE workspace_id=$1 AND id=$2 AND review_status='approved' FOR SHARE", [user.workspaceId, body.videoId]);
-        if (!video.rowCount) throw new HttpError(404, 'VIDEO_NOT_AVAILABLE');
+        await assertVideoMaterialAvailable(client, user.workspaceId, body.videoId, body.productId);
       }
       if (body.startAt && body.endAt && body.endAt < body.startAt) throw new HttpError(400, 'INVALID_DATE_RANGE', 'endAt must not be before startAt');
       let accountPlatform: string | null = null;
@@ -159,11 +159,16 @@ export async function registerCampaignRoutes(app: FastifyInstance) {
       const current = found.rows[0];
       if (!current) throw new HttpError(404, 'CAMPAIGN_NOT_FOUND');
       if (current.status !== 'draft') throw new HttpError(409, 'CAMPAIGN_NOT_EDITABLE', 'Only draft campaigns can be edited');
-      if (body.videoId) {
-        const video = await client.query("SELECT 1 FROM video_materials WHERE workspace_id=$1 AND id=$2 AND review_status='approved' FOR SHARE", [user.workspaceId, body.videoId]);
-        if (!video.rowCount) throw new HttpError(404, 'VIDEO_NOT_AVAILABLE');
+      const productId = body.productId ?? current.productId;
+      const videoId = body.videoId === undefined ? current.videoId : body.videoId;
+      const product = await client.query("SELECT 1 FROM products WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, productId]);
+      if (!product.rowCount) throw new HttpError(404, 'PRODUCT_NOT_FOUND');
+      if (videoId) {
+        await assertVideoMaterialAvailable(client, user.workspaceId, videoId, productId);
       }
-      if (body.startAt && body.endAt && body.endAt < body.startAt) throw new HttpError(400, 'INVALID_DATE_RANGE', 'endAt must not be before startAt');
+      const startAt = body.startAt ?? current.startAt;
+      const endAt = body.endAt ?? current.endAt;
+      if (startAt && endAt && new Date(endAt) < new Date(startAt)) throw new HttpError(400, 'INVALID_DATE_RANGE', 'endAt must not be before startAt');
       if (body.adAccountId) {
         const account = await client.query("SELECT 1 FROM ad_accounts WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, body.adAccountId]);
         if (!account.rowCount) throw new HttpError(404, 'AD_ACCOUNT_NOT_AVAILABLE');
@@ -172,7 +177,7 @@ export async function registerCampaignRoutes(app: FastifyInstance) {
       const nextMetadata = body.rules ? { ...existingMetadata, rules: body.rules } : existingMetadata;
       const updated = await client.query(`UPDATE campaigns SET
           product_id=COALESCE($3::uuid, product_id),
-          video_id=COALESCE($4::uuid, video_id),
+          video_id=$4::uuid,
           name=COALESCE($5, name),
           budget=COALESCE($6, budget),
           total_budget=COALESCE($7, total_budget),
@@ -185,8 +190,8 @@ export async function registerCampaignRoutes(app: FastifyInstance) {
           metadata=$14::jsonb,
           updated_at=now()
         WHERE id=$1 AND workspace_id=$2 RETURNING ${fields}`,
-        [current.id, user.workspaceId, body.productId ?? null, body.videoId ?? null, body.name?.trim() ?? null, body.dailyBudget ?? null, body.totalBudget ?? null, body.targetRoi ?? null, body.startAt ?? null, body.endAt ?? null, body.adAccountId ?? null, body.platformCode?.trim() || null, body.sourcePlatformId ?? null, JSON.stringify(nextMetadata)]);
-      await client.query(`INSERT INTO campaign_events(campaign_id,actor_user_id,action,details) VALUES($1,$2,'draft.updated',$3::jsonb)`, [current.id, user.id, JSON.stringify(body)]);
+        [current.id, user.workspaceId, body.productId ?? null, videoId, body.name?.trim() ?? null, body.dailyBudget ?? null, body.totalBudget ?? null, body.targetRoi ?? null, body.startAt ?? null, body.endAt ?? null, body.adAccountId ?? null, body.platformCode?.trim() || null, body.sourcePlatformId ?? null, JSON.stringify(nextMetadata)]);
+      await client.query(`INSERT INTO campaign_events(campaign_id,actor_user_id,action,from_status,to_status,details) VALUES($1,$2,'draft.updated','draft','draft',$3::jsonb)`, [current.id, user.id, JSON.stringify(body)]);
       await audit(client, user.workspaceId, user.id, 'campaign.update', 'campaign', current.id, request.requestId);
       return updated.rows[0];
     });
@@ -228,7 +233,7 @@ export async function registerCampaignRoutes(app: FastifyInstance) {
         : {};
       const nextRules = { ...existingRules, ...request.body.rules };
       const updated = await client.query(`UPDATE campaigns SET metadata=$3::jsonb, updated_at=now() WHERE id=$1 AND workspace_id=$2 RETURNING ${fields}`, [current.id, user.workspaceId, JSON.stringify({ ...existing, rules: nextRules })]);
-      await client.query(`INSERT INTO campaign_events(campaign_id,actor_user_id,action,details) VALUES($1,$2,'rules.updated',$3::jsonb)`, [current.id, user.id, JSON.stringify({ rules: nextRules })]);
+      await client.query(`INSERT INTO campaign_events(campaign_id,actor_user_id,action,from_status,to_status,details) VALUES($1,$2,'rules.updated',$3,$3,$4::jsonb)`, [current.id, user.id, current.status, JSON.stringify({ rules: nextRules })]);
       await audit(client, user.workspaceId, user.id, 'campaign.rules_update', 'campaign', current.id, request.requestId);
       return updated.rows[0];
     });

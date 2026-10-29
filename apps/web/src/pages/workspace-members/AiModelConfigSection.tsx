@@ -42,6 +42,7 @@ export function AiModelConfigSection() {
 
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [models, setModels] = useState<AiModelListResult[]>([]);
+  const [manualModel, setManualModel] = useState(false);
   const [message, setMessage] = useState('');
   const [isError, setIsError] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -105,6 +106,7 @@ export function AiModelConfigSection() {
   function resetForm() {
     setForm(EMPTY_FORM);
     setModels([]);
+    setManualModel(false);
   }
 
   function startEdit(config: AiModelConfig) {
@@ -118,6 +120,7 @@ export function AiModelConfigSection() {
       isDefault: config.isDefault,
     });
     setModels([]);
+    setManualModel(false);
   }
 
   async function handleTestModels() {
@@ -139,6 +142,7 @@ export function AiModelConfigSection() {
       const result = await client.aiModels.testModels({ baseUrl, apiKey });
       const list = result.models ?? [];
       setModels(list);
+      setManualModel(false);
       if (list.length === 0) {
         notify('接口已连通，但没有返回可用模型。');
       } else if (!form.model) {
@@ -160,30 +164,50 @@ export function AiModelConfigSection() {
       <div className="card-header">
         <div>
           <h3>AI 大模型配置</h3>
-          <span>使用 OpenAI 兼容协议接入模型，配置后可真正驱动选品、素材与投流内容生成。</span>
+          
         </div>
       </div>
       <div className="card-body">
         <form className="toolbar" onSubmit={(event) => { event.preventDefault(); saveMutation.mutate(); }}>
           <label>
             配置名称
-            <input aria-label="配置名称" value={form.name} onChange={(event) => setForm((c) => ({ ...c, name: event.target.value }))} placeholder="例如：DeepSeek 主力模型" />
+            <input aria-label="配置名称" value={form.name} onChange={(event) => setForm((c) => ({ ...c, name: event.target.value }))} />
           </label>
           <label>
             Base URL
-            <input aria-label="Base URL" value={form.baseUrl} onChange={(event) => setForm((c) => ({ ...c, baseUrl: event.target.value }))} placeholder="https://api.deepseek.com/v1" />
+            <input aria-label="Base URL" value={form.baseUrl} onChange={(event) => setForm((c) => ({ ...c, baseUrl: event.target.value }))} />
           </label>
           <label>
             API Key
-            <input aria-label="API Key" type="password" value={form.apiKey} onChange={(event) => setForm((c) => ({ ...c, apiKey: event.target.value }))} placeholder={form.id ? '留空则不修改' : 'sk-...'} />
+            <input aria-label="API Key" type="password" value={form.apiKey} onChange={(event) => setForm((c) => ({ ...c, apiKey: event.target.value }))} />
           </label>
           <label>
             模型
-            <input aria-label="模型" list="ai-model-options" value={form.model} onChange={(event) => setForm((c) => ({ ...c, model: event.target.value }))} placeholder="选择或输入模型 ID" />
-            <datalist id="ai-model-options">
-              {models.map((item) => <option key={item.id} value={item.id} />)}
-            </datalist>
+            {models.length > 0 && !manualModel ? (
+              <select
+                aria-label="模型"
+                value={form.model}
+                onChange={(event) => {
+                  if (event.target.value === '') {
+                    setManualModel(true);
+                  } else {
+                    setForm((current) => ({ ...current, model: event.target.value }));
+                  }
+                }}
+              >
+                {form.model && !models.some((item) => item.id === form.model) && (
+                  <option value={form.model}>{form.model}（当前模型）</option>
+                )}
+                {models.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
+                <option value="">手动输入模型 ID…</option>
+              </select>
+            ) : (
+              <input aria-label="模型" value={form.model} onChange={(event) => setForm((current) => ({ ...current, model: event.target.value }))} />
+            )}
           </label>
+          {models.length > 0 && manualModel && (
+            <button className="btn outline" type="button" onClick={() => setManualModel(false)}>从已拉取模型中选择</button>
+          )}
           <button className="btn outline" type="button" onClick={handleTestModels} disabled={testing}>
             {testing ? '拉取中...' : '测试拉取模型'}
           </button>
@@ -203,7 +227,7 @@ export function AiModelConfigSection() {
 
         {models.length > 0 && (
           <div className="model-hint" role="status">
-            已拉取模型，可直接从上方“模型”输入框下拉选择：{models.slice(0, 6).map((item) => item.id).join('、')}
+            已拉取模型：{models.slice(0, 6).map((item) => item.id).join('、')}
             {models.length > 6 ? ` 等 ${models.length} 个` : ''}
           </div>
         )}
@@ -213,7 +237,7 @@ export function AiModelConfigSection() {
 
       {aiModelsQuery.isLoading && <div className="state-page" role="status">正在加载模型配置...</div>}
       {aiModelsQuery.isError && !aiModelsQuery.isLoading && <div className="state-page error" role="alert">模型配置暂时无法加载，请稍后重试。</div>}
-      {!aiModelsQuery.isLoading && !aiModelsQuery.isError && configs.length === 0 && <div className="state-page">暂无模型配置，请先新增并测试拉取模型。</div>}
+      {!aiModelsQuery.isLoading && !aiModelsQuery.isError && configs.length === 0 && <div className="state-page">暂无模型配置</div>}
 
       {!aiModelsQuery.isLoading && !aiModelsQuery.isError && configs.length > 0 && (
         <div className="table-panel">

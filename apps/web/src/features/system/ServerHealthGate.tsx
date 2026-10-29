@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type PropsWithChildren } from 'react';
-import { apiBaseUrl, apiMode } from '../../services/api-client';
+import { apiBaseUrl, apiMode } from '../../services/api-config';
 import { checkServerHealth, type ServerHealth } from './server-health';
 
 type GateStatus = 'checking' | 'healthy' | 'blocked';

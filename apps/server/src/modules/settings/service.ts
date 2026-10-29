@@ -184,8 +184,8 @@ export function normalizeSettingsSection(section: string, values: unknown): Sett
 
 export async function getWorkspaceSettings(workspaceId: string): Promise<SettingsValuesMap> {
   const result = await query<{ section: SettingsSection; values: unknown }>(
-    `SELECT section, values FROM workspace_settings WHERE workspace_id=$1`,
-    [workspaceId],
+    `SELECT section, values FROM workspace_settings WHERE workspace_id=$1 AND section=ANY($2::text[])`,
+    [workspaceId, settingsSections],
   );
   const merged = structuredClone(defaultSettings);
   for (const row of result?.rows ?? []) {

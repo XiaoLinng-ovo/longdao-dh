@@ -1,7 +1,18 @@
 import type { WorkflowStep } from '@longdao/contracts';
+import { restoreProductSelectionDraft, restoreVideoMaterialsDraft, type ProductSelectionDraft, type VideoMaterialsDraft } from './workflow-drafts';
 
 export type AnalysisDraft = { scene: string; person: string; product: string; mood: string; hook: string; audience: string; direction: string; reason: string };
 export type PersistedFission = {
+  sourceVideoId?: string;
+  sourceProductId?: string;
+  analysisTaskId?: string;
+  transcriptTaskId?: string;
+  transcriptPending?: boolean;
+  storyboardTaskId?: string;
+  productVideoTaskId?: string;
+  renderMode?: 'source-remix' | 'ai-original';
+  batchTaskId?: string;
+  storyboardOutput?: Record<string, unknown>;
   frameIndex: number;
   analysisByFrame: Record<string, AnalysisDraft>;
   storyboard: boolean;
@@ -39,6 +50,8 @@ export type PersistedWorkflow = {
   version: 1;
   selectedProductIds: string[];
   selectedVideoIds: string[];
+  productSelection?: ProductSelectionDraft;
+  videoMaterials?: VideoMaterialsDraft;
   currentStep: WorkflowStep;
   approved: boolean;
   count: number;
@@ -109,11 +122,23 @@ function migrateWorkflow(input: unknown): PersistedWorkflow | null {
     version: 1,
     selectedProductIds: stringArray(input.selectedProductIds),
     selectedVideoIds: stringArray(input.selectedVideoIds),
+    productSelection: restoreProductSelectionDraft(input.productSelection),
+    videoMaterials: restoreVideoMaterialsDraft(input.videoMaterials),
     currentStep: ['product', 'video', 'fission', 'adflow', 'analysis'].includes(String(input.currentStep)) ? input.currentStep as WorkflowStep : 'product',
     approved: typeof input.approved === 'boolean' ? input.approved : typeof fissionInput.approved === 'boolean' ? fissionInput.approved : false,
-    count: finiteInt(input.count ?? fissionInput.count, 5, 1, 20),
+    count: finiteInt(input.count ?? fissionInput.count, 5, 1, Number.MAX_SAFE_INTEGER),
     campaigns,
     fission: {
+      sourceVideoId: typeof fissionInput.sourceVideoId === 'string' ? fissionInput.sourceVideoId : undefined,
+      sourceProductId: typeof fissionInput.sourceProductId === 'string' ? fissionInput.sourceProductId : undefined,
+      analysisTaskId: typeof fissionInput.analysisTaskId === 'string' ? fissionInput.analysisTaskId : undefined,
+      transcriptTaskId: typeof fissionInput.transcriptTaskId === 'string' ? fissionInput.transcriptTaskId : undefined,
+      transcriptPending: typeof fissionInput.transcriptPending === 'boolean' ? fissionInput.transcriptPending : undefined,
+      storyboardTaskId: typeof fissionInput.storyboardTaskId === 'string' ? fissionInput.storyboardTaskId : undefined,
+      productVideoTaskId: typeof fissionInput.productVideoTaskId === 'string' ? fissionInput.productVideoTaskId : undefined,
+      renderMode: fissionInput.renderMode === 'source-remix' || fissionInput.renderMode === 'ai-original' ? fissionInput.renderMode : undefined,
+      batchTaskId: typeof fissionInput.batchTaskId === 'string' ? fissionInput.batchTaskId : undefined,
+      storyboardOutput: isRecord(fissionInput.storyboardOutput) ? fissionInput.storyboardOutput : undefined,
       frameIndex: finiteInt(fissionInput.frameIndex, 0, 0, 3), analysisByFrame,
       storyboard: typeof fissionInput.storyboard === 'boolean' ? fissionInput.storyboard : fissionInput.storyboardStatus === 'succeeded',
       storyboardVersion: finiteInt(fissionInput.storyboardVersion, 0, 0, 999),
@@ -134,11 +159,15 @@ export function loadPersistedWorkflow(): PersistedWorkflow {
     if (!migrated) throw new Error('invalid workflow');
     return migrated;
   } catch {
-    window.localStorage.removeItem(WORKFLOW_STORAGE_KEY);
+    try { window.localStorage.removeItem(WORKFLOW_STORAGE_KEY); } catch { /* Storage may be disabled. */ }
     return defaultPersistedWorkflow;
   }
 }
 
 export function savePersistedWorkflow(state: PersistedWorkflow): void {
-  window.localStorage.setItem(WORKFLOW_STORAGE_KEY, JSON.stringify(migrateWorkflow(state) ?? defaultPersistedWorkflow));
+  try {
+    window.localStorage.setItem(WORKFLOW_STORAGE_KEY, JSON.stringify(migrateWorkflow(state) ?? defaultPersistedWorkflow));
+  } catch {
+    // Keep in-memory navigation usable when browser storage is unavailable.
+  }
 }

@@ -1,10 +1,18 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ContentFissionPage } from './ContentFissionPage';
 
 describe('ContentFissionPage', () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   it('keeps the content production workflow and guards generation prerequisites', async () => {
+    const createUrl = vi.fn().mockReturnValue('blob:manifest');
+    class DownloadURL extends URL {
+      static createObjectURL = createUrl;
+      static revokeObjectURL = vi.fn();
+    }
+    vi.stubGlobal('URL', DownloadURL);
+    const downloadClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     const notify = vi.fn();
     const onStateChange = vi.fn();
     function Harness() {
@@ -20,26 +28,33 @@ describe('ContentFissionPage', () => {
     }
 
     render(<Harness />);
-    expect(screen.getByTestId('content.fission.generate')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('content.fission.generate'));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('请先生成并确认原创分镜脚本');
+    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
 
-    fireEvent.click(screen.getAllByTestId('content.frame.switch')[1]);
-    expect(screen.getByText('画面 2')).toBeInTheDocument();
+    expect(screen.queryByTestId('content.frame.switch')).not.toBeInTheDocument();
+    expect(screen.getByText('待抽取原视频关键帧')).toBeInTheDocument();
     fireEvent.change(screen.getByTestId('content.analysis.edit'), { target: { value: '新的文案钩子' } });
     expect(screen.getByDisplayValue('新的文案钩子')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '保存微调' }));
     expect(notify).toHaveBeenCalledWith('分析结果已保存');
 
     fireEvent.click(screen.getByTestId('content.storyboard.generate'));
-    fireEvent.click(screen.getByTestId('content.video.generate'));
+    expect(screen.queryByTestId('content.video.generate')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('content.fission.generate')).toBeEnabled());
     fireEvent.click(screen.getByTestId('content.fission.generate'));
     expect(screen.getByText('正在生成...')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('裂变视频 5')).toBeInTheDocument());
 
     fireEvent.click(screen.getByLabelText('增加裂变数量'));
     expect(onStateChange).toHaveBeenLastCalledWith({ count: 6 });
-    fireEvent.click(screen.getByTestId('content.fission.approve'));
+    expect(screen.queryByTestId('content.fission.approve')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('content.export'));
-    expect(notify).toHaveBeenCalledWith('已批量导出 5 条视频');
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('Excel 素材表已导出'), { timeout: 5000 });
+    expect(createUrl).toHaveBeenCalledOnce();
+    expect(downloadClick).toHaveBeenCalledOnce();
+    downloadClick.mockRestore();
+    vi.unstubAllGlobals();
   });
 
   it('surfaces generation failures and retries from the persisted analysis fields', async () => {
@@ -54,17 +69,19 @@ describe('ContentFissionPage', () => {
 
     fireEvent.change(screen.getByTestId('content.analysis.scene'), { target: { value: '户外场景' } });
     fireEvent.click(screen.getByTestId('content.storyboard.generate'));
-    fireEvent.click(screen.getByTestId('content.video.generate'));
+    await waitFor(() => expect(screen.getByTestId('content.fission.generate')).toBeEnabled());
     fireEvent.click(screen.getByTestId('content.fission.generate'));
     await waitFor(() => expect(screen.getByTestId('content.fission.retry')).toBeInTheDocument());
-    expect(screen.getByRole('alert')).toHaveTextContent('服务暂时不可用');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('服务暂时不可用');
+    expect(notify).not.toHaveBeenCalledWith('服务暂时不可用');
+    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
 
     fireEvent.click(screen.getByTestId('content.fission.retry'));
     await waitFor(() => expect(screen.getByText('重试成功素材')).toBeInTheDocument());
     expect(generate).toHaveBeenCalledTimes(2);
   });
 
-  it('clamps fission count and requires approval before pushing to adflow', async () => {
+  it('requires no fission review and hides pushing to the separate advertising system', async () => {
     const notify = vi.fn();
     const onPushToAdflow = vi.fn();
     function Harness() {
@@ -75,16 +92,15 @@ describe('ContentFissionPage', () => {
 
     render(<Harness />);
     fireEvent.click(screen.getByLabelText('增加裂变数量'));
-    expect(screen.getByText('20')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: '裂变配置数量' })).toHaveValue(21);
     fireEvent.click(screen.getByTestId('content.storyboard.generate'));
-    fireEvent.click(screen.getByTestId('content.video.generate'));
+    await waitFor(() => expect(screen.getByTestId('content.fission.generate')).toBeEnabled());
     fireEvent.click(screen.getByTestId('content.fission.generate'));
-    await waitFor(() => expect(screen.getByText('裂变视频 20')).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId('content.push.adflow'));
-    expect(notify).toHaveBeenCalledWith('请先审核通过');
-    fireEvent.click(screen.getByTestId('content.fission.approve'));
-    fireEvent.click(screen.getByTestId('content.push.adflow'));
-    expect(onPushToAdflow).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.getByText('裂变视频 21')).toBeInTheDocument());
+    expect(screen.queryByTestId('content.push.adflow')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('content.fission.approve')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('content.push.adflow')).not.toBeInTheDocument();
+    expect(onPushToAdflow).not.toHaveBeenCalled();
   });
 
 });

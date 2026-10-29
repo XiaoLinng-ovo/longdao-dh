@@ -111,7 +111,7 @@ function reasonFor(video: VideoContext | null, product: ProductContext): string[
   if (video) basis.push(`源视频转化率 ${video.conversionRate.toFixed(1)}%`);
   if (video && video.views > 0) basis.push(`源视频播放 ${Math.round(video.views).toLocaleString('zh-CN')}`);
   if (category) basis.push(`商品类目 ${category}`);
-  return basis.length ? basis : ['已选商品与审核通过素材'];
+  return basis.length ? basis : ['已选商品与可用素材'];
 }
 
 const ALLOCATION_COLORS = ['#fe2c55', '#ff8a00', '#2563eb', '#00b853'];
@@ -167,17 +167,18 @@ type AiIntelligenceSuggestion = {
   rationale?: string[];
 };
 
-function normalizeAiIntelligence(value: Record<string, unknown>): AiIntelligenceSuggestion {
+export function normalizeAiIntelligence(value: Record<string, unknown>): AiIntelligenceSuggestion {
   const audience = isRecord(value.audience) ? value.audience : {};
   const rawBudget = asNumber(value.suggestedDailyBudget ?? value.dailyBudget);
   const rawRoi = asNumber(value.suggestedTargetRoi ?? value.targetRoi);
-  const rawGenderRatio = asNumber(audience.genderRatio ?? audience.femaleRatio);
+  const genderValue = audience.genderRatio ?? audience.femaleRatio;
+  const rawGenderRatio = genderValue === undefined || genderValue === null || genderValue === '' ? NaN : Number(genderValue);
   return {
     suggestedDailyBudget: rawBudget > 0 ? Math.round(rawBudget) : undefined,
     suggestedTargetRoi: rawRoi > 0 ? Number(rawRoi.toFixed(2)) : undefined,
     audience: {
-      primaryAudience: typeof audience.primaryAudience === 'string' ? audience.primaryAudience : undefined,
-      genderRatio: rawGenderRatio > 0 ? clamp(rawGenderRatio, 1, 100) : undefined,
+      ...(typeof audience.primaryAudience === 'string' && audience.primaryAudience.trim() ? { primaryAudience: audience.primaryAudience.trim() } : {}),
+      ...(Number.isFinite(rawGenderRatio) ? { genderRatio: clamp(rawGenderRatio, 0, 100) } : {}),
       coreInterests: asStringArray(audience.coreInterests),
       activeHours: asStringArray(audience.activeHours),
     },
@@ -228,7 +229,7 @@ async function generateAiIntelligence(params: {
         systemPrompt: '你是直播电商智能投流顾问。请严格输出 JSON，不要输出 Markdown。字段包括 suggestedDailyBudget、suggestedTargetRoi、audience、allocation、rationale。',
         userPrompt: JSON.stringify({
           商品: params.product,
-          已审核素材: params.video,
+          可用素材: params.video,
           历史ROI: params.historyRoi,
           历史计划数: params.campaignCount,
           默认日预算: params.suggestedDailyBudget,
@@ -290,12 +291,12 @@ export async function registerAdflowIntelligenceRoutes(app: FastifyInstance) {
         `SELECT title, views, conversion_rate::float AS "conversionRate", duration_seconds AS "durationSeconds",
                 source_platform AS platform, metadata
            FROM video_materials
-          WHERE workspace_id = $1 AND id = $2 AND product_id = $3 AND review_status = 'approved'`,
+          WHERE workspace_id = $1 AND id = $2 AND product_id = $3`,
         [user.workspaceId, videoId, productId],
       );
       const videoRow = videoResult?.rows[0];
       if (!videoRow) {
-        return fail(request, reply, 404, 'VIDEO_NOT_FOUND', 'Video is not an approved material for the selected product');
+        return fail(request, reply, 404, 'VIDEO_NOT_FOUND', 'Video is not available for the selected product');
       }
       video = {
         title: videoRow.title,

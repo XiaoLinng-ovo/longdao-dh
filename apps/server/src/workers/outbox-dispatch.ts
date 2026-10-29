@@ -6,6 +6,8 @@ import {
   markOutboxEventPublished,
 } from '../infrastructure/outbox/index.js';
 import type { OutboxEvent } from '../infrastructure/outbox/index.js';
+import { query } from '../infrastructure/postgres.js';
+import { enqueueGenerationTask } from '../infrastructure/jobs/generation.js';
 
 export type OutboxDispatchPayload = {
   eventId?: unknown;
@@ -21,6 +23,15 @@ export type OutboxHandler = (event: OutboxEvent) => Promise<void>;
  * 后续接入分析、通知、归因等服务时再注册对应处理器即可，不影响主链路。
  */
 const handlers = new Map<string, OutboxHandler>();
+handlers.set('generation-tasks:generation.requested', async event => {
+  const taskId = event.payload?.taskId;
+  if (typeof taskId !== 'string') throw new Error('Generation outbox taskId required');
+  const task = (await query<{ id: string; workspaceId: string; type: string; retryCount: number; provider: string | null; model: string | null; promptVersion: string | null }>(
+    `SELECT id,workspace_id AS "workspaceId",task_type AS type,retry_count AS "retryCount",provider,model,prompt_version AS "promptVersion"
+     FROM generation_tasks WHERE id=$1 AND workspace_id=$2 AND status='queued'
+       AND NOT EXISTS(SELECT 1 FROM fission_batch_tasks bt WHERE bt.task_id=generation_tasks.id AND NOT bt.dispatched)`, [taskId, event.workspaceId]))?.rows[0];
+  if (task) await enqueueGenerationTask(task);
+});
 
 export function registerOutboxHandler(topic: string, eventType: string, handler: OutboxHandler): void {
   handlers.set(`${topic}:${eventType}`, handler);

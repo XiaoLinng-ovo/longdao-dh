@@ -1,3 +1,6 @@
+import { buyinHotVideos } from './buyin-hot-videos';
+import { fetchApiJson } from './api-json';
+import { associateVideosWithSelection, videoMatchesSelectedProducts, type SelectionVideoContext } from './product-video-matching';
 import type {
   AnalyticsQuery,
   AnalyticsReport,
@@ -54,6 +57,7 @@ import type {
   ProductSelectionQuery,
   ProductSelectionOption,
   VideoFilters,
+  VideoListOptions,
   VideoMaterial,
   WorkspaceSummary,
   RbacRole,
@@ -76,6 +80,12 @@ import type {
   AdAccountListInput,
   AdflowIntelligence,
   AdflowIntelligenceInput,
+  PlatformAdminUser,
+  PlatformAdminUserUpdateInput,
+  PlatformAiConfig,
+  PlatformAiCapability,
+  PlatformAiCapabilityConfig,
+  PlatformAiCapabilityInput,
 } from '../features/workspace/types';
 import type {
   Budget,
@@ -89,10 +99,25 @@ import type {
 } from '@longdao/contracts';
 import type { MockApi, MockRequestOptions } from './mock-api';
 import { apiBaseUrl, productSelectionSourceOverride } from './api-config';
+import { confirmCreditQuote, type CreditQuote } from '../features/billing/quote-confirmation';
 
 type ServerApi = Omit<MockApi, 'productSelection'> & {
   productSelection: MockApi['productSelection'] & {
     filterOptions(input?: MockRequestOptions & { industry?: string; categoryPath?: string[] }): Promise<ProductSelectionFilterOptions>;
+  };
+  admin: {
+    users: {
+      list(): Promise<PlatformAdminUser[]>;
+      update(userId: string, input: PlatformAdminUserUpdateInput): Promise<PlatformAdminUser>;
+    };
+    aiConfig: {
+      get(): Promise<PlatformAiConfig>;
+      save(input: { baseUrl: string; apiKey?: string; model: string; enabled: boolean }): Promise<{ saved: boolean }>;
+    };
+    aiCapabilities: {
+      list(): Promise<PlatformAiCapabilityConfig[]>;
+      save(capability: PlatformAiCapability, input: PlatformAiCapabilityInput): Promise<{ saved: boolean; config: PlatformAiCapabilityConfig }>;
+    };
   };
 };
 
@@ -190,7 +215,9 @@ type ServerVideoMaterial = {
   id: string;
   workspaceId: string;
   productId: string | null;
-  assetId: string;
+  assetId: string | null;
+  previewUrl?: string;
+  coverUrl?: string;
   title: string;
   creatorName: string | null;
   platform: string | null;
@@ -201,6 +228,7 @@ type ServerVideoMaterial = {
   score?: number | string | null;
   copyrightStatus?: 'safe' | 'review' | 'risk' | 'unknown' | string | null;
   copyrightHint?: string | null;
+  sourceUrl?: string | null;
   metadata: unknown;
   createdAt: string;
   updatedAt: string;
@@ -242,6 +270,7 @@ type ServerAsset = {
   durationSeconds: number | string | null;
   status: string;
   sourceAssetId: string | null;
+  metadata?: Record<string, unknown> | null;
 };
 
 type ServerGenerationVersion = {
@@ -349,7 +378,8 @@ type ServerCampaignPerformance = {
 };
 
 type ServerReviewSummary = {
-  categories: Array<{ type: 'video' | 'campaign' | 'generation'; count: number | string }> | undefined;
+  categories?: Array<{ type: 'video' | 'campaign' | 'generation'; count: number | string }>;
+  pending?: Record<'video' | 'campaign' | 'generation', number | string>;
   total: number | string | undefined;
   generatedAt?: string;
 } | Array<{ type: 'video' | 'campaign' | 'generation'; count: number | string }>;
@@ -682,7 +712,7 @@ function mapProductSelection(record: ServerProductSelectionRecord): Product {
     score: metric('score'),
     imageUrl: record.imageUrl ?? (typeof metadata.imageUrl === 'string' ? metadata.imageUrl : null),
     source: record.source ?? (typeof metadata.source === 'string' ? metadata.source : undefined),
-    metadata,
+    metadata: { ...metadata, ...(asNullableNumber(record.rank) !== null ? { rank: asNullableNumber(record.rank) } : {}) },
   };
 }
 
@@ -718,22 +748,52 @@ function mapVideo(record: ServerVideoMaterial): VideoMaterial {
     : undefined;
   const metadata = record.metadata && typeof record.metadata === "object" ? record.metadata as Record<string, unknown> : {};
   const scriptHooks = Array.isArray(metadata.scriptHooks) ? metadata.scriptHooks.filter((item): item is string => typeof item === "string") : undefined;
+  const scoring = (metadata.scoring ?? {}) as Record<string, unknown>;
+  const rule = (metadata.selectionRule ?? {}) as Record<string, unknown>;
+  const conversionBounds = metadata.conversionBounds as { low?: number } | null | undefined;
   return {
     id: record.id,
+    assetId: record.assetId ?? undefined,
+    originalSourceUrl: typeof metadata.originalSourceUrl === 'string' ? metadata.originalSourceUrl : typeof metadata.sourceUrl === 'string' ? metadata.sourceUrl : undefined,
+    previewUrl: record.previewUrl,
+    mediaValidated: metadata.mediaValidated === true,
+
     productId: record.productId ?? "",
     title: record.title,
     creatorName: record.creatorName ?? "未知达人",
     platform: record.platform ?? "未知平台",
     reviewStatus,
-    score: typeof record.score === "number" ? record.score : asNumber(record.score),
+    generationTaskId: typeof metadata.generationTaskId === 'string' ? metadata.generationTaskId : undefined,
+    mediaRendered: typeof metadata.mediaRendered === 'boolean' ? metadata.mediaRendered : undefined,
+    score: record.score === null || record.score === undefined ? undefined : asNumber(record.score),
+    scoreEstimated: Array.isArray(scoring.estimatedFields) && scoring.estimatedFields.length > 0,
+    scoreMissingFields: Array.isArray(scoring.missingFields) ? scoring.missingFields.map(String) : [],
+    settlementPerThousandPlays: typeof scoring.settlementPerThousandPlays === 'number' ? scoring.settlementPerThousandPlays : null,
+    creatorFollowersScore: typeof scoring.creatorFollowersScore === 'number' ? scoring.creatorFollowersScore : null,
+    settlementPerThousandPlaysScore: typeof scoring.settlementPerThousandPlaysScore === 'number' ? scoring.settlementPerThousandPlaysScore : null,
+    conversionSortValue: metadata.collectionFormat === 'buyin-csv-v1' ? conversionBounds?.low ?? null : asNumber(record.conversionRate),
+    selectionRuleStatus: typeof rule.status === 'string' ? rule.status : undefined,
+    selectionRulePending: Array.isArray(rule.pending) ? rule.pending.map(String) : [],
+    topFiveQualified: rule.topFiveQualified === true,
     copyrightStatus,
     copyrightHint: typeof record.copyrightHint === "string" && record.copyrightHint.trim() ? record.copyrightHint : undefined,
+    sourceUrl: typeof record.sourceUrl === 'string' && record.sourceUrl.trim()
+      ? record.sourceUrl
+      : typeof metadata.sourceUrl === 'string' && metadata.sourceUrl.trim() ? metadata.sourceUrl : undefined,
     scriptHooks,
     spokenScript: typeof metadata.spokenScript === "string" && metadata.spokenScript.trim() ? metadata.spokenScript : undefined,
     publishCopy: typeof metadata.publishCopy === "string" && metadata.publishCopy.trim() ? metadata.publishCopy : undefined,
+    categoryPath: typeof metadata.categoryPath === 'string' ? metadata.categoryPath : undefined,
+    productName: typeof metadata.productName === 'string' ? metadata.productName : undefined,
+    productUrl: typeof metadata.productUrl === 'string' ? metadata.productUrl : undefined,
+    videoRank: typeof metadata.videoRank === 'number' ? metadata.videoRank : undefined,
+    collectionMethod: typeof metadata.collectionMethod === 'string' ? metadata.collectionMethod : undefined,
+    downloadStatus: metadata.downloadStatus === 'link_only' || metadata.downloadStatus === 'downloaded' || metadata.downloadStatus === 'failed' ? metadata.downloadStatus : undefined,
     views: asNumber(record.views),
     conversionRate: asNumber(record.conversionRate),
     durationSeconds: asNumber(record.durationSeconds),
+    coverUrl: record.coverUrl || (typeof metadata.coverUrl === 'string' ? metadata.coverUrl : undefined),
+    conversionRateRaw: typeof metadata.conversionRateRaw === 'string' ? metadata.conversionRateRaw : undefined,
   };
 }
 
@@ -822,6 +882,7 @@ function mapCampaign(campaign: ServerCampaign, accountId = ''): Campaign {
 }
 
 function mapAsset(record: ServerAsset): PlatformAsset {
+  const metadata = record.metadata ?? {};
   return {
     id: record.id,
     assetType: (record.assetType ?? 'video') as PlatformAsset['assetType'],
@@ -830,6 +891,8 @@ function mapAsset(record: ServerAsset): PlatformAsset {
     durationSeconds: asNumber(record.durationSeconds),
     status: record.status ?? 'ready',
     sourceAssetId: record.sourceAssetId ?? '',
+    resourceCenterSaved: metadata.resourceCenterSaved === true,
+    resourceCenterTitle: typeof metadata.resourceCenterTitle === 'string' ? metadata.resourceCenterTitle : undefined,
   };
 }
 
@@ -941,20 +1004,36 @@ function newIdempotencyKey(): string {
 
 export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: ServerApiOptions): ServerApi {
   const root = baseUrl.replace(/\/$/, '');
+  const mediaUrl = (url?: string | null) => url?.startsWith('/api/') ? root + url : url;
+  const mapMaterial = (record: ServerVideoMaterial) => {
+    const metadata = record.metadata && typeof record.metadata === 'object' ? record.metadata as Record<string, unknown> : {};
+    const storedCoverId = metadata.coverAssetId;
+    const cover = record.coverUrl || (typeof storedCoverId === 'string' && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(storedCoverId)
+      ? '/api/v1/video-materials/' + encodeURIComponent(record.id) + '/cover'
+      : metadata.coverUrl);
+    return mapVideo({ ...record, sourceUrl: mediaUrl(record.sourceUrl), previewUrl: mediaUrl(record.previewUrl) ?? undefined,
+      coverUrl: typeof cover === 'string' ? mediaUrl(cover) ?? undefined : undefined });
+  };
   const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
     const workspaceId = getWorkspaceId?.();
     const headers = new Headers(init?.headers);
     if (workspaceId && !headers.has("x-workspace-id")) headers.set("x-workspace-id", workspaceId);
     const requestInit: RequestInit = workspaceId ? { ...init, headers } : init ?? {};
-    const response = await fetchImpl(`${root}${path}`, { credentials: "include", ...requestInit });
-    let body: ApiEnvelope<T>;
-    try {
-      body = await response.json() as ApiEnvelope<T>;
-    } catch {
-      throw new Error(`API returned invalid JSON (${response.status})`);
-    }
+    const { response, body } = await fetchApiJson<ApiEnvelope<T>>(`${root}${path}`, { credentials: "include", ...requestInit }, fetchImpl);
     if (!response.ok || body.error) throw new ServerApiError(body.error?.message ?? `API request failed (${response.status})`, body.error?.code, response.status);
     return body.data;
+  };
+
+  const listAll = async <T>(path: string): Promise<T[]> => {
+    const items: T[] = [];
+    for (let page = 1; ; page += 1) {
+      const data = await request<{ items: T[]; total?: number; pageInfo?: { hasNextPage?: boolean } } | T[]>(
+        `${path}${path.includes('?') ? '&' : '?'}page=${page}&pageSize=100`,
+      );
+      const batch = Array.isArray(data) ? data : data.items;
+      items.push(...batch);
+      if (Array.isArray(data) || !batch.length || !(data.pageInfo?.hasNextPage ?? (items.length < (data.total ?? items.length)))) return items;
+    }
   };
 
   const post = <T>(path: string, body: unknown): Promise<T> =>
@@ -970,6 +1049,17 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body ?? {}),
     });
+
+  const createBilledGeneration = async (body: Record<string, unknown>): Promise<ServerGenerationTask> => {
+    try { return await post<ServerGenerationTask>('/api/v1/generation-tasks', body); }
+    catch (error) {
+      if (!(error instanceof ServerApiError) || error.code !== 'BILLING_QUOTE_REQUIRED') throw error;
+      const { type, parameters, productId, videoId, inputAssetId, provider, model, promptVersion } = body;
+      const quote = await post<CreditQuote>('/api/v1/billing/quotes', { type, parameters, productId, videoId, inputAssetId, provider, model, promptVersion });
+      if (!await confirmCreditQuote(quote)) throw new ServerApiError('已取消本次生成', 'BILLING_QUOTE_CANCELLED');
+      return post<ServerGenerationTask>('/api/v1/generation-tasks', { ...body, quoteId: quote.id });
+    }
+  };
 
   const patch = <T>(path: string, body: unknown): Promise<T> =>
     request<T>(path, {
@@ -1079,17 +1169,24 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     products: {
       list: async (filters: ProductFilters & MockRequestOptions & { page?: number; pageSize?: number }) => {
-        const data = await request<{ items: ServerProduct[] } | ServerProduct[]>(`/api/v1/products${toQueryString({
+        let page = filters.page ?? 1;
+        const products: Product[] = [];
+        do {
+        const data = await request<{ items: ServerProduct[]; total?: number; pageInfo?: { hasNextPage?: boolean } } | ServerProduct[]>(`/api/v1/products${toQueryString({
           categoryPath: filters.categoryPath,
           leaderboard: filters.leaderboard === 'rank' ? undefined : filters.leaderboard,
           period: filters.period === '全部周期' ? undefined : filters.period,
           keyword: filters.keyword,
           priceRange: filters.priceRange === '全部GMV' ? undefined : filters.priceRange,
-          page: filters.page,
-          pageSize: filters.pageSize,
+          page,
+          pageSize: filters.pageSize ?? 100,
         })}`);
         const items = Array.isArray(data) ? data : data.items;
-        return items.map(mapProduct);
+        products.push(...items.map(mapProduct));
+        if (filters.page !== undefined || Array.isArray(data) || !items.length || !(data.pageInfo?.hasNextPage ?? (products.length < (data.total ?? products.length)))) break;
+        page += 1;
+        } while (true);
+        return products;
       },
     },
     productSelection: {
@@ -1146,9 +1243,13 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
         const industry = input.industry && !input.industry.startsWith('全部') ? input.industry : undefined;
         const categoryPath = input.categoryPath.filter((value) => value && !value.startsWith('全部'));
         const data = await request<ServerProductSelectionResponse | ServerProductSelectionRecord[]>(`/api/v1/product-selection/products${toQueryString({
+          selectionMode: input.selectionMode,
           industry,
+          category: input.category,
+          subcategory: input.subcategory,
+          leafCategory: input.leafCategory,
           categoryPath,
-          leaderboard: input.leaderboard === 'rank' ? undefined : input.leaderboard,
+          leaderboard: input.leaderboard,
           period: input.period === '全部周期' ? undefined : input.period,
           keyword: input.keyword,
           gmvRange: input.priceRange === '全部GMV' ? undefined : input.priceRange,
@@ -1177,24 +1278,95 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
       },
     },
     videos: {
-      list: async (filters: VideoFilters & MockRequestOptions & { page?: number; pageSize?: number }) => {
-        const data = await request<{ items: ServerVideoMaterial[] } | ServerVideoMaterial[]>(
-          `/api/v1/video-materials${toQueryString({
-            keyword: filters.keyword,
-            platform: filters.platform === '全部平台' ? undefined : filters.platform,
-            sort: filters.sort === 'rank' ? undefined : filters.sort,
-            duration: filters.duration === '全部时长' ? undefined : filters.duration,
-            period: filters.period === '近7天' ? undefined : filters.period,
-            creatorLevel: filters.creatorLevel === '全部达人' ? undefined : filters.creatorLevel,
-            reviewStatus: filters.reviewStatus,
-            favoriteOnly: filters.favoriteOnly ? true : undefined,
-            productIds: filters.productIds,
-            page: filters.page,
-            pageSize: filters.pageSize,
-          })}`,
+      getFissionSource: async (videoId, selectedProductIds) => {
+        const imported = buyinHotVideos.find((video) => video.id === videoId);
+        const material = imported ?? (/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(videoId)
+          ? mapMaterial(await request<ServerVideoMaterial>(`/api/v1/video-materials/${videoId}`)) : undefined);
+        if (!material) throw new Error('所选源素材已不存在或无法读取，请重新选择视频');
+        const ids = selectedProductIds.length ? selectedProductIds : [material.productId];
+        const contexts = (await post<{ products: SelectionVideoContext[] }>('/api/v1/video-materials/selection-context', { productIds: ids })).products;
+        const associated = associateVideosWithSelection([material], contexts, [...buyinHotVideos, material])[0];
+        const product = contexts.find((context) => associated?.matchedProductIds?.includes(context.selectedId));
+        if (!associated || !product) throw new Error('源视频与当前选品商品没有可靠关联，请返回短视频筛选重新选择');
+        return { material: associated, productId: product.productId };
+      },
+      list: async (filters: VideoFilters & VideoListOptions & MockRequestOptions & { page?: number; pageSize?: number }) => {
+        filters.signal?.throwIfAborted();
+        const selectedIds = filters.productIds ?? [];
+        // Imported selection IDs are hashes, not the source product IDs used by the manifest.
+        const needsContext = selectedIds.some((id) => id.startsWith('doubao-baiying:') || /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(id));
+        const contexts = needsContext ? (await request<{ products: SelectionVideoContext[] }>(
+          '/api/v1/video-materials/selection-context',
+          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productIds: selectedIds }), signal: filters.signal },
+        )).products : [];
+        if (needsContext && contexts.length !== new Set(selectedIds).size) throw new Error('商品关联信息未完整加载，请重试。');
+        const keyword = (filters.keyword ?? '').trim().toLocaleLowerCase();
+        const relatedImports = needsContext ? associateVideosWithSelection(buyinHotVideos, contexts) :
+          buyinHotVideos.filter((video) => !selectedIds.length || videoMatchesSelectedProducts(video, selectedIds));
+        const importedItems = relatedImports.filter((video) =>
+          (!filters.reviewStatus || video.reviewStatus === filters.reviewStatus) &&
+          (!keyword || `${video.title} ${video.creatorName} ${video.productName ?? ''}`.toLocaleLowerCase().includes(keyword)) &&
+          (!filters.platform || filters.platform === '全部平台' || video.platform === filters.platform) &&
+          (!filters.creatorLevel || filters.creatorLevel === '全部达人' ||
+            (filters.creatorLevel === '头部达人' ? video.views >= 1000000 : filters.creatorLevel === '腰部达人' ? video.views >= 100000 && video.views < 1000000 : video.views < 100000)) &&
+          (!filters.duration || filters.duration === '全部时长')
         );
-        const items = Array.isArray(data) ? data : data.items;
-        return items.map(mapVideo);
+
+        let serverItems: VideoMaterial[] = [];
+        let includeLegacyCatalogue = true;
+        const combine = (items: VideoMaterial[]) => {
+          const combined = new Map<string, VideoMaterial>();
+          for (const video of items) {
+            const key = video.originalSourceUrl || video.sourceUrl || video.id;
+            const previous = combined.get(key);
+            combined.set(key, previous ? { ...previous, matchedProductIds: [...new Set([...(previous.matchedProductIds ?? []), ...(video.matchedProductIds ?? [])])] } : video);
+          }
+          return [...combined.values()].sort((a, b) => {
+            const left = filters.sort === 'views' ? a.views : filters.sort === 'conversion' ? a.conversionSortValue : a.score;
+            const right = filters.sort === 'views' ? b.views : filters.sort === 'conversion' ? b.conversionSortValue : b.score;
+            if (left != null && right != null && left !== right) return right - left;
+            if (left == null && right != null) return 1;
+            if (left != null && right == null) return -1;
+            return a.id.localeCompare(b.id);
+          });
+        };
+        // Require the workspace policy before merging the legacy catalogue.
+        // Bound URL size, and fetch every server page for each group of selected products.
+        const resolvedIds = needsContext ? [...new Set(contexts.map((product) => product.productId))] : selectedIds;
+        const groups = needsContext ? Array.from({ length: Math.ceil(resolvedIds.length / 100) }, (_, index) => resolvedIds.slice(index * 100, index * 100 + 100)) : [resolvedIds];
+        for (const productIds of groups) {
+          let page = filters.page ?? 1;
+          let hasNextPage = false;
+          do {
+            filters.signal?.throwIfAborted();
+            const data = await request<{ items: ServerVideoMaterial[]; includeLegacyCatalogue?: boolean; pageInfo?: { hasNextPage?: boolean; totalPages?: number } } | ServerVideoMaterial[]>(
+              `/api/v1/video-materials${toQueryString({
+                keyword: filters.keyword,
+                platform: filters.platform === '全部平台' ? undefined : filters.platform,
+                sort: filters.sort === 'rank' ? undefined : filters.sort,
+                duration: filters.duration === '全部时长' ? undefined : filters.duration,
+                period: filters.period === '全部周期' ? undefined : filters.period,
+                creatorLevel: filters.creatorLevel === '全部达人' ? undefined : filters.creatorLevel,
+                reviewStatus: filters.reviewStatus,
+                productIds: productIds.length ? productIds : undefined,
+                page,
+                pageSize: filters.pageSize ?? 100,
+              })}`,
+              { signal: filters.signal },
+            );
+            filters.signal?.throwIfAborted();
+            const items = (Array.isArray(data) ? data : data.items).map(mapMaterial);
+            if (!Array.isArray(data) && data.includeLegacyCatalogue === false) includeLegacyCatalogue = false;
+            serverItems.push(...(needsContext ? associateVideosWithSelection(items, contexts, buyinHotVideos) : items));
+            filters.onProgress?.(combine(serverItems));
+            hasNextPage = !filters.page && !Array.isArray(data) && Boolean(data.pageInfo?.hasNextPage);
+            if (hasNextPage && items.length === 0) throw new Error('视频分页信息异常，请重试。');
+            page += 1;
+          } while (hasNextPage);
+        }
+
+        return combine([...serverItems, ...(includeLegacyCatalogue ? importedItems : [])]);
+
       },
     },
     selectionSnapshots: {
@@ -1227,12 +1399,12 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     content: {
       generate: async (input: FissionInput & MockRequestOptions) => {
-        const task = await post<ServerGenerationTask>('/api/v1/generation-tasks', {
+        const task = await createBilledGeneration({
           type: 'batch-fission',
           idempotencyKey: newIdempotencyKey(),
           productId: input.productId || undefined,
           videoId: input.videoId || undefined,
-          parameters: { count: input.count, analysis: input.analysis },
+          parameters: { count: input.count, analysis: input.analysis, ...(input.renderMode ? { renderMode: input.renderMode, analysisTaskId: input.analysisTaskId, storyboardTaskId: input.storyboardTaskId } : {}) },
           async: true,
         });
         if (input.empty) return [];
@@ -1350,7 +1522,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
         return mapCampaign(next);
       },
       list: async (options?: MockRequestOptions & { status?: string; page?: number; pageSize?: number }) => {
-        const data = await request<{ items: ServerCampaign[] } | ServerCampaign[]>(
+        const data = options?.page === undefined ? await listAll<ServerCampaign>(`/api/v1/campaigns${toQueryString({ status: options?.status })}`) : await request<{ items: ServerCampaign[] } | ServerCampaign[]>(
           `/api/v1/campaigns${toQueryString({
             status: options?.status,
             page: options?.page,
@@ -1364,6 +1536,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
           const campaign = mapCampaign(item, item.adAccountId ?? '');
           return {
             id: item.id,
+            name: item.name,
             productId: item.productId,
             videoId: item.videoId ?? '',
             status: campaign.status,
@@ -1385,15 +1558,13 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
         });
       },
       orders: async (id: string, options?: MockRequestOptions) => {
-        const data = await request<ServerResourcePage<ServerOrder>>(`/api/v1/campaigns/${id}/orders`);
-        const items = toResourceItems(data);
+        const items = await listAll<ServerOrder>(`/api/v1/campaigns/${id}/orders`);
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items.map(mapOrder);
       },
       attributions: async (id: string, options?: MockRequestOptions) => {
-        const data = await request<ServerResourcePage<AttributionRecord>>(`/api/v1/campaigns/${id}/attributions`);
-        const items = toResourceItems(data);
+        const items = await listAll<AttributionRecord>(`/api/v1/campaigns/${id}/attributions`);
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items;
@@ -1401,25 +1572,41 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     assets: {
       list: async (options?: MockRequestOptions) => {
-        const data = await request<{ items: ServerAsset[] } | ServerAsset[]>('/api/v1/assets');
-        const items = Array.isArray(data) ? data : data.items;
+        const items = await listAll<ServerAsset>('/api/v1/assets');
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items.map(mapAsset);
       },
       uploadUrl: async (input) => {
-        const record = await post<PlatformAssetUploadUrl & { signedUrl?: string }>('/api/v1/assets/upload-url', {
+        const record = await post<PlatformAssetUploadUrl & { signedUrl?: string; url?: string; expiresAt?: string }>('/api/v1/assets/upload-url', {
           assetType: input.assetType,
           mimeType: input.mimeType,
           objectKey: input.objectKey,
         });
         return {
-          uploadUrl: record.signedUrl ?? record.uploadUrl,
-          expiresInSeconds: record.expiresInSeconds ?? 3600,
+          uploadUrl: record.url ?? record.signedUrl ?? record.uploadUrl,
+          expiresInSeconds: record.expiresAt ? Math.max(0, Math.floor((Date.parse(record.expiresAt) - Date.now()) / 1000)) : record.expiresInSeconds ?? 900,
           objectKey: record.objectKey,
           method: record.method ?? 'PUT',
           headers: record.headers,
         };
+      },
+      uploadVideo: async (file, productId, title) => {
+        if (!file.size || file.type !== 'video/mp4') throw new Error('请选择非空 MP4 视频文件');
+        if (!productId || !title.trim()) throw new Error('请选择关联商品并填写素材标题');
+        const signed = await post<{ url: string; provider: string; bucket: string; objectKey: string }>('/api/v1/assets/upload-url', {
+          assetType: 'video', mimeType: file.type, objectKey: `uploads/${crypto.randomUUID()}.mp4`,
+        });
+        const uploaded = await fetchImpl(signed.url, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file });
+        if (!uploaded.ok) throw new Error(`文件上传失败 (${uploaded.status})，尚未创建素材`);
+        const asset = await post<ServerAsset>('/api/v1/assets', {
+          storageProvider: signed.provider, bucket: signed.bucket, objectKey: signed.objectKey,
+          assetType: 'video', mimeType: file.type, byteSize: file.size,
+        });
+        const material = await post<ServerVideoMaterial>('/api/v1/video-materials', {
+          assetId: asset.id, productId, title: title.trim(), sourcePlatform: '本地上传',
+        });
+        return mapMaterial(material);
       },
       updateStatus: async (id, input) => {
         const record = await patch<ServerAsset>('/api/v1/assets/' + id + '/status', { status: input.status });
@@ -1428,7 +1615,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     generationTasks: {
       create: async (input: GenerationTaskCreateInput & MockRequestOptions) => {
-        const record = await post<ServerGenerationTask>('/api/v1/generation-tasks', {
+        const record = await createBilledGeneration({
           type: input.type,
           idempotencyKey: newIdempotencyKey(),
           productId: input.productId || undefined,
@@ -1478,7 +1665,21 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
         const items = Array.isArray(data) ? data : (data.items ?? []);
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
-        return items.map(mapGenerationVersion);
+        return items.map(record => {
+          const version = mapGenerationVersion(record);
+          const evidence = version.parameters.analysisEvidence;
+          if (evidence && typeof evidence === 'object' && !Array.isArray(evidence)) {
+            const details = evidence as Record<string, unknown>;
+            if (Array.isArray(details.frames)) version.parameters = { ...version.parameters, analysisEvidence: {
+              ...details, frames: details.frames.map(frame => {
+                if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return frame;
+                const item = frame as Record<string, unknown>;
+                return { ...item, url: typeof item.url === 'string' ? mediaUrl(item.url) : item.url };
+              }),
+            } };
+          }
+          return version;
+        });
       },
       createVersion: async (id: string, input: GenerationVersionCreateInput) => {
         const record = await post<ServerGenerationVersion>(`/api/v1/generation-tasks/${id}/versions`, input);
@@ -1652,10 +1853,11 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
           suggestions: report.suggestions ?? [],
         };
       },
-      export: async (period: string, options?: MockRequestOptions) => {
+      export: async (period: string, options?: MockRequestOptions & { productId?: string }) => {
         if (options?.fail) throw new Error('Server API request failed');
         const days = period === '30d' ? '30d' : '7d';
-        const response = await fetchImpl(`${root}/api/v1/analytics/export?period=${days}`, { credentials: 'include' });
+        const workspaceId = getWorkspaceId?.();
+        const response = await fetchImpl(`${root}/api/v1/analytics/export${toQueryString({ period: days, productId: options?.productId })}`, { credentials: 'include', ...(workspaceId ? { headers: { 'x-workspace-id': workspaceId } } : {}) });
         if (!response.ok) throw new Error(`API request failed (${response.status})`);
         const text = await response.text();
         if (options?.empty) return '';
@@ -1687,10 +1889,17 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
           return mapAnalyticsView(record);
         },
         save: async (input: AnalyticsViewCreateInput & MockRequestOptions) => {
+          let config = input.config;
+          if (typeof config.productId === 'string' && config.productId) {
+            const resolved = await post<{ products: SelectionVideoContext[] }>('/api/v1/video-materials/selection-context', { productIds: [config.productId] });
+            const productId = resolved.products[0]?.productId;
+            if (!productId) throw new Error('保存视图的商品关联失败');
+            config = { ...config, productId };
+          }
           const record = await post<ServerAnalyticsView>('/api/v1/analytics/views', {
             name: input.name,
             viewType: input.viewType,
-            config: input.config,
+            config,
           });
           if (input.fail) throw new Error('Server API request failed');
           return mapAnalyticsView(record);
@@ -1718,17 +1927,15 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     dashboard: {
       get: async (options?: MockRequestOptions) => {
-        const [overview, productPage, campaignPage, pendingPage] = await Promise.all([
+        const [overview, productPage, campaignPage] = await Promise.all([
           request<ServerAnalyticsOverview>('/api/v1/analytics/overview'),
           request<ServerProductPage>('/api/v1/products?page=1&pageSize=1'),
           request<ServerCampaignPage>('/api/v1/campaigns?page=1&pageSize=100'),
-          request<ServerVideoMaterialPage>('/api/v1/video-materials?reviewStatus=pending&page=1&pageSize=1'),
         ]);
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return { gmv: 0, orders: 0, spend: 0, roi: 0, refundRate: 0, productCount: 0, activeCampaignCount: 0, pendingMaterialCount: 0 };
         const campaignItems = Array.isArray(campaignPage) ? campaignPage : (campaignPage.items ?? []);
         const productItems = Array.isArray(productPage) ? productPage : (productPage.items ?? []);
-        const pendingItems = Array.isArray(pendingPage) ? pendingPage : (pendingPage.items ?? []);
         return {
           gmv: asNumber(overview.metrics?.gmv?.value),
           orders: 0,
@@ -1737,7 +1944,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
           refundRate: 0,
           productCount: Number(Array.isArray(productPage) ? productPage.length : (productPage.total ?? productItems.length)),
           activeCampaignCount: campaignItems.filter((item) => item.status === 'active').length,
-          pendingMaterialCount: Number(Array.isArray(pendingPage) ? pendingPage.length : (pendingPage.total ?? pendingItems.length)),
+          pendingMaterialCount: 0,
         };
       },
     },
@@ -1767,8 +1974,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     workflows: {
       list: async (options?: MockRequestOptions) => {
-        const data = await request<ServerResourcePage<Workflow>>('/api/v1/workflows');
-        const items = toResourceItems(data);
+        const items = await listAll<Workflow>('/api/v1/workflows');
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items;
@@ -1820,32 +2026,30 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return { categories: [], total: 0, generatedAt: new Date().toISOString() };
         if (Array.isArray(record)) {
-          const categories = record.map((item) => ({ type: item.type, count: Number(item.count) }));
+          const categories = record.filter((item) => item.type === 'campaign').map((item) => ({ type: item.type, count: Number(item.count) }));
           return { categories, total: categories.reduce((sum, item) => sum + item.count, 0), generatedAt: new Date().toISOString() };
         }
-        const categories = (record.categories ?? []).map((item) => ({ type: item.type, count: Number(item.count) }));
-        return { categories, total: Number(record.total ?? categories.reduce((sum, item) => sum + item.count, 0)), generatedAt: record.generatedAt ?? new Date().toISOString() };
+        const categories = (record.categories ?? (record.pending
+          ? (['video', 'campaign', 'generation'] as const).map((type) => ({ type, count: record.pending![type] }))
+          : [])).filter((item) => item.type === 'campaign').map((item) => ({ type: item.type, count: Number(item.count) }));
+        return { categories, total: categories.reduce((sum, item) => sum + item.count, 0), generatedAt: record.generatedAt ?? new Date().toISOString() };
       },
       listVideos: async (options?: MockRequestOptions) => {
-        const data = await request<{ items: ServerVideoMaterial[] } | ServerVideoMaterial[]>('/api/v1/video-materials?reviewStatus=pending');
-        const items = Array.isArray(data) ? data : data.items;
         if (options?.fail) throw new Error('Server API request failed');
-        if (options?.empty) return [];
-        return items.map(mapVideo);
+        return [];
       },
       approveVideo: async (id: string, options?: MockRequestOptions) => {
         const record = await post<ServerVideoMaterial>('/api/v1/video-materials/' + id + '/approve', {});
         if (options?.fail) throw new Error('Server API request failed');
-        return mapVideo(record);
+        return mapMaterial(record);
       },
       rejectVideo: async (id: string, reason: string, options?: MockRequestOptions) => {
         const record = await post<ServerVideoMaterial>('/api/v1/video-materials/' + id + '/reject', { reason });
         if (options?.fail) throw new Error('Server API request failed');
-        return mapVideo(record);
+        return mapMaterial(record);
       },
       listCampaigns: async (options?: MockRequestOptions) => {
-        const data = await request<{ items: ServerCampaign[] } | ServerCampaign[]>('/api/v1/campaigns');
-        const items = Array.isArray(data) ? data : data.items;
+        const items = await listAll<ServerCampaign>('/api/v1/campaigns?status=pending_review');
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items.filter((item) => item.status === 'pending_review').map((item): CampaignSummary => ({
@@ -1867,8 +2071,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
         return { id: record.id, productId: record.productId, videoId: record.videoId ?? '', status: record.status, budget: asNumber(record.dailyBudget) };
       },
       listGenerations: async (options?: MockRequestOptions) => {
-        const data = await request<{ items: ServerGenerationTask[] } | ServerGenerationTask[]>('/api/v1/generation-tasks?statuses=queued,running,failed&page=1&pageSize=50');
-        const items = Array.isArray(data) ? data : data.items;
+        const items = await listAll<ServerGenerationTask>('/api/v1/generation-tasks?statuses=queued,running,failed');
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items.map(mapGenerationTask);
@@ -1876,8 +2079,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     categories: {
       list: async (options?: MockRequestOptions) => {
-        const data = await request<ServerResourcePage<Category>>('/api/v1/categories');
-        const items = toResourceItems(data);
+        const items = await listAll<Category>('/api/v1/categories');
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items;
@@ -1885,8 +2087,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     channels: {
       list: async (options?: MockRequestOptions) => {
-        const data = await request<ServerResourcePage<Channel>>('/api/v1/channels');
-        const items = toResourceItems(data);
+        const items = await listAll<Channel>('/api/v1/channels');
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items;
@@ -1894,8 +2095,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     creators: {
       list: async (options?: MockRequestOptions) => {
-        const data = await request<ServerResourcePage<Creator>>('/api/v1/creators');
-        const items = toResourceItems(data);
+        const items = await listAll<Creator>('/api/v1/creators');
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items;
@@ -1903,8 +2103,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     orders: {
       list: async (options?: MockRequestOptions) => {
-        const data = await request<ServerResourcePage<ServerOrder>>('/api/v1/orders');
-        const items = toResourceItems(data);
+        const items = await listAll<ServerOrder>('/api/v1/orders');
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items.map(mapOrder);
@@ -1920,8 +2119,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     budgets: {
       list: async (options?: MockRequestOptions) => {
-        const data = await request<ServerResourcePage<ServerCampaign>>('/api/v1/campaigns');
-        const items = toResourceItems(data);
+        const items = await listAll<ServerCampaign>('/api/v1/campaigns');
         if (options?.fail) throw new Error('Server API request failed');
         if (options?.empty) return [];
         return items.map(mapBudgetFromCampaign);
@@ -2032,6 +2230,23 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
         return mapAdAccount(record);
       },
     },
+    admin: {
+      users: {
+        list: async () => {
+          const data = await request<{ items: PlatformAdminUser[] }>('/api/v1/admin/users');
+          return data.items ?? [];
+        },
+        update: (userId, input) => patch<PlatformAdminUser>(`/api/v1/admin/users/${userId}`, input),
+      },
+      aiConfig: {
+        get: () => request<PlatformAiConfig>('/api/v1/admin/ai-config'),
+        save: (input) => put<{ saved: boolean }>('/api/v1/admin/ai-config', input),
+      },
+      aiCapabilities: {
+        list: async () => (await request<{ items: PlatformAiCapabilityConfig[] }>('/api/v1/admin/ai-capabilities')).items,
+        save: (capability, input) => put<{ saved: boolean; config: PlatformAiCapabilityConfig }>(`/api/v1/admin/ai-capabilities/${capability}`, input),
+      },
+    },
     rbac: {
       roles: {
         list: async (options?: MockRequestOptions) => {
@@ -2105,98 +2320,5 @@ export const serverApi = createServerApi({
   baseUrl: apiBaseUrl,
 });
 
-import type { AppRole } from '@longdao/contracts';
-
-export interface SessionState {
-  id: string;
-  email: string;
-  displayName: string;
-  workspaceId: string | null;
-  role: AppRole | null;
-}
-
-export interface ServerAuth {
-  login(email: string, password: string): Promise<SessionState>;
-  register(input: { email: string; password: string; displayName?: string; workspaceName?: string }): Promise<SessionState>;
-  logout(): Promise<void>;
-  me(): Promise<SessionState | null>;
-}
-
-type AuthUserPayload = { id: string; email: string; displayName: string; workspaceId?: string | null; role?: string | null };
-
-function toAppRole(input: unknown): AppRole | null {
-  return input === 'brand_operator' || input === 'creator' || input === 'agency_operator' || input === 'platform_admin'
-    ? input
-    : null;
-}
-
-export function createServerAuth({ baseUrl, fetchImpl = fetch }: ServerApiOptions): ServerAuth {
-  const root = baseUrl.replace(/\/$/, '');
-  let csrfToken: string | null = null;
-  const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
-    const requestInit: RequestInit = { credentials: 'include', ...init };
-    const method = (init?.method ?? 'GET').toUpperCase();
-    if (csrfToken && !['GET', 'HEAD', 'OPTIONS'].includes(method)) {
-      const headers = new Headers(init?.headers);
-      if (!headers.has('x-csrf-token')) headers.set('x-csrf-token', csrfToken);
-      requestInit.headers = headers;
-    }
-    const response = await fetchImpl(`${root}${path}`, requestInit);
-    const responseCsrfToken = response.headers?.get?.('x-csrf-token');
-    if (responseCsrfToken) csrfToken = responseCsrfToken;
-    let body: ApiEnvelope<T>;
-    try {
-      body = await response.json() as ApiEnvelope<T>;
-    } catch {
-      throw new Error(`API returned invalid JSON (${response.status})`);
-    }
-    if (!response.ok || body.error) throw new Error(body.error?.message ?? `API request failed (${response.status})`);
-    return body.data as T;
-  };
-  const map = (data: AuthUserPayload): SessionState => ({
-    id: data.id,
-    email: data.email,
-    displayName: data.displayName,
-    workspaceId: data.workspaceId ?? null,
-    role: toAppRole(data.role),
-  });
-  return {
-    async login(email, password) {
-      const data = await request<{ user: AuthUserPayload; workspaceId: string | null }>('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-      });
-      // 登录接口已经返回当前用户，直接使用响应中的 user，避免浏览器 cookie 尚未及时写入时被 /me 的 401 阻断登录流程。
-      return map({ ...data.user, workspaceId: data.workspaceId ?? data.user.workspaceId ?? null });
-    },
-    async register(input) {
-      const data = await request<{ user: AuthUserPayload; workspaceId: string | null }>('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
-      });
-      return map({ ...data.user, workspaceId: data.workspaceId ?? data.user.workspaceId ?? null });
-    },
-    async logout() {
-      await request<{ loggedOut: boolean }>('/api/auth/logout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      });
-      csrfToken = null;
-    },
-    async me() {
-      try {
-        const data = await request<AuthUserPayload>('/api/auth/me');
-        return map(data);
-      } catch {
-        return null;
-      }
-    },
-  };
-}
-
-export const serverAuth = createServerAuth({
-  baseUrl: apiBaseUrl,
-});
+export { createServerAuth, serverAuth } from './server-auth';
+export type { ServerAuth, SessionState } from './server-auth';

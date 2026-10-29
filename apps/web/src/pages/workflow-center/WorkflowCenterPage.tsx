@@ -24,13 +24,15 @@ function formatDate(value: string): string {
   return new Date(value).toLocaleString('zh-CN', { hour12: false });
 }
 
+const stepRoutes: Record<string, string> = { product: '/product-selection', video: '/video-materials', fission: '/content-fission', adflow: '/adflow', analysis: '/analytics' };
+
 const corePipeline = ['product', 'video', 'fission', 'adflow'];
 
 const workflowTypeOptions = [
-  { value: 'core-pipeline', title: '核心链路', description: '选品 → 素材 → 裂变 → 投流' },
-  { value: 'campaign-review', title: '投流审核链路', description: '核心链路 + 数据复盘审核' },
-  { value: 'fission', title: '内容裂变', description: '直接生成多版本内容素材' },
-  { value: 'adflow', title: '智能投流', description: '直接进入投流执行与止损' },
+  { value: 'core-pipeline', title: '核心链路' },
+  { value: 'campaign-review', title: '投流审核链路' },
+  { value: 'fission', title: '内容裂变' },
+  { value: 'adflow', title: '智能投流' },
 ] as const;
 
 
@@ -87,7 +89,7 @@ export function WorkflowCenterPage() {
       try {
         await client.workflows.start(created.id);
       } catch {
-        // 启动失败时保留草稿，仍展示在工作流列表。
+        setError('工作流草稿已创建，但启动失败。请在详情中重试启动。');
       }
       await refresh(created.id);
       setShowCreate(false);
@@ -123,8 +125,8 @@ export function WorkflowCenterPage() {
       <div className="page-header">
         <div>
           <span className="eyebrow">工作流中心</span>
-          <h2>编排任务状态与步骤进度</h2>
-          <p>查看创建者建联、内容生成、审批和投流编排的最新执行状态，并推进或失败当前步骤。</p>
+          <h2>工作流中心</h2>
+          
         </div>
         <div className="page-actions">
           <button className="btn" onClick={() => { setShowCreate(!showCreate); setCreateError(''); }}>{showCreate ? '收起创建面板' : '新建核心链路工作流'}</button>
@@ -134,16 +136,16 @@ export function WorkflowCenterPage() {
       {showCreate && (
         <div className="card" style={{ marginBottom: 16 }}>
           <div className="card-header">
-            <div><h3>新建核心链路工作流</h3><span>选择类型后创建并启动，默认步骤将按核心链路自动生成</span></div>
+            <div><h3>新建核心链路工作流</h3></div>
           </div>
           <div className="card-body">
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
               <label className="selection-module workflow-type-selector" data-testid="workflow.create.type.group">
-                <span className="selection-module-heading"><span>工作流类型</span><small>选择后自动生成步骤</small></span>
+                <span className="selection-module-heading"><span>工作流类型</span></span>
                 <select className="ui-select selection-module-select" aria-label="工作流类型" value={createType} onChange={(event) => setCreateType(event.target.value)} data-testid="workflow.create.type">
                   {workflowTypeOptions.map((option) => <option key={option.value} value={option.value}>{option.title}</option>)}
                 </select>
-                <small className="selection-module-note">{workflowTypeOptions.find((option) => option.value === createType)?.description}</small>
+                
               </label>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
                 商品 ID（可选）
@@ -215,7 +217,9 @@ export function WorkflowCenterPage() {
                 <div><dt>投流计划</dt><dd>{workflow.campaignId ?? '—'}</dd></div>
                 <div><dt>当前步骤</dt><dd>{step ? `${step.stepOrder}. ${step.stepType}` : '—'}</dd></div>
               </dl>
+              
               <div className="page-actions">
+                {actionableStep && stepRoutes[step.stepType] && <a className="btn outline" href={stepRoutes[step.stepType]}>前往当前步骤模块</a>}
                 {workflow.status === 'draft' && <button className="btn" onClick={() => void run('start', workflow.id)} disabled={actingId === workflow.id}>启动工作流</button>}
                 {actionableStep && <button className="btn" onClick={() => void run('complete', workflow.id)} disabled={actingId === workflow.id}>完成当前步骤</button>}
                 {actionableStep && <button className="btn outline" onClick={() => void run('skip', workflow.id)} disabled={actingId === workflow.id}>跳过当前步骤</button>}
@@ -225,7 +229,7 @@ export function WorkflowCenterPage() {
           </section>
 
           <section className="card">
-            <div className="card-header"><div><h3>执行步骤</h3><span>按顺序推进或人工介入</span></div></div>
+            <div className="card-header"><div><h3>执行步骤</h3></div></div>
             <div className="card-body">
               {visibleSteps.length ? visibleSteps.map((item) => (
                 <div key={item.id} className="step-row">
@@ -233,7 +237,7 @@ export function WorkflowCenterPage() {
                   <span className={'status ' + (item.status === 'succeeded' ? 'green' : item.status === 'failed' ? 'red' : item.status === 'running' ? 'cyan' : 'gray')}>{stepStatusLabel[item.status] ?? item.status}</span>
                   {item.errorMessage && <small>{item.errorMessage}</small>}
                 </div>
-              )) : <div className="empty" role="status">暂无可展示步骤，启动工作流后自动生成。</div>}
+              )) : <div className="empty" role="status">暂无可展示步骤。</div>}
             </div>
           </section>
         </div>

@@ -3,8 +3,12 @@ import type { AsyncTaskStatus, WorkflowStep } from '@longdao/contracts';
 export type { WorkflowStep } from '@longdao/contracts';
 
 export interface ProductFilters {
+  selectionMode?: 'creator' | 'merchant';
   industry?: string;
   categoryPath: string[];
+  category?: string;
+  subcategory?: string;
+  leafCategory?: string;
   leaderboard: string;
   period: string;
   keyword: string;
@@ -99,8 +103,17 @@ export interface VideoFilters {
   productIds?: string[];
 }
 
+export interface VideoListOptions {
+  signal?: AbortSignal;
+  onProgress?(items: VideoMaterial[]): void;
+}
+
 export interface VideoMaterial {
   id: string;
+  assetId?: string;
+  originalSourceUrl?: string;
+  previewUrl?: string;
+  mediaValidated?: boolean;
   productId: string;
   title: string;
   creatorName: string;
@@ -109,14 +122,36 @@ export interface VideoMaterial {
   conversionRate: number;
   durationSeconds: number;
   coverUrl?: string;
+  conversionRateRaw?: string;
   sourceUrl?: string;
   reviewStatus?: 'pending' | 'approved' | 'rejected';
+  generationTaskId?: string;
+  mediaRendered?: boolean;
   score?: number;
+  scoreEstimated?: boolean;
+  scoreMissingFields?: string[];
+  settlementPerThousandPlays?: number | null;
+  creatorFollowersScore?: number | null;
+  settlementPerThousandPlaysScore?: number | null;
+  conversionSortValue?: number | null;
+  selectionRuleStatus?: string;
+  selectionRulePending?: string[];
+  topFiveQualified?: boolean;
   copyrightStatus?: 'safe' | 'review' | 'risk' | 'unknown';
   copyrightHint?: string;
   scriptHooks?: string[];
   spokenScript?: string;
   publishCopy?: string;
+  /** Selected platform records linked to this source material; source productId is preserved. */
+  matchedProductIds?: string[];
+  matchBasis?: 'product_id' | 'product_url' | 'exact_title_category';
+  /** Optional fields for imported link-only materials. */
+  categoryPath?: string;
+  productName?: string;
+  productUrl?: string;
+  videoRank?: number;
+  collectionMethod?: string;
+  downloadStatus?: 'downloaded' | 'link_only' | 'failed' | string;
 }
 
 export interface AnalysisFields {
@@ -140,6 +175,9 @@ export interface FissionInput {
   videoId: string;
   count: number;
   analysis: AnalysisFields;
+  analysisTaskId?: string;
+  storyboardTaskId?: string;
+  renderMode?: 'source-remix' | 'ai-original';
 }
 
 export interface FissionState {
@@ -236,6 +274,7 @@ export interface CampaignRuleDecision {
 }
 export interface CampaignSummary {
   id: string;
+  name?: string;
   productId: string;
   videoId: string;
   status: string;
@@ -366,6 +405,8 @@ export interface PlatformAsset {
   durationSeconds: number;
   status: string;
   sourceAssetId: string;
+  resourceCenterSaved?: boolean;
+  resourceCenterTitle?: string;
 }
 
 export interface PlatformAssetUploadInput {
@@ -531,6 +572,63 @@ export interface WorkspaceSummary {
   name: string;
   timezone: string;
   role: string;
+}
+
+export type PlatformUserStatus = 'active' | 'suspended';
+
+export interface PlatformAdminUser {
+  id: string;
+  email: string;
+  displayName: string;
+  createdAt: string;
+  status: PlatformUserStatus;
+  canUsePlatform: boolean;
+  canGenerateVideo: boolean;
+  videoGenerationLimit: number | null;
+  videoGenerationUsed: number;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  role: string;
+}
+
+export interface PlatformAdminUserUpdateInput {
+  status?: PlatformUserStatus;
+  canUsePlatform?: boolean;
+  canGenerateVideo?: boolean;
+  videoGenerationLimit?: number | null;
+  videoGenerationUsed?: number;
+}
+
+export interface PlatformAiConfig {
+  baseUrl: string;
+  model: string | null;
+  enabled: boolean;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+}
+export type PlatformAiCapability = 'storyboard' | 'video_analysis' | 'video_generation' | 'transcription' | 'speech' | 'transcript_proofread';
+export interface PlatformAiModelSource {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  voice: string;
+  hasApiKey: boolean;
+}
+export interface PlatformAiCapabilityConfig extends PlatformAiConfig {
+  capability: PlatformAiCapability;
+  voice: string;
+  configured?: boolean;
+  sources?: PlatformAiModelSource[];
+  suggestedSourceConfigId?: string;
+}
+export interface PlatformAiCapabilityInput {
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  enabled: boolean;
+  voice?: string;
+  sourceConfigId?: string;
 }
 export type AdAccountStatus = 'active' | 'paused' | 'revoked';
 

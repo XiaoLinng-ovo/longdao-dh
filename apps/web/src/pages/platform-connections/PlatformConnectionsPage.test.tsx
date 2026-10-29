@@ -76,7 +76,7 @@ describe('PlatformConnectionsPage', () => {
   it('renders an empty state when no connections exist', async () => {
     const client = createClient({ list: vi.fn().mockResolvedValue([]) });
     renderPage(client);
-    await waitFor(() => expect(screen.getByText('暂无平台连接，请先创建连接。')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('暂无平台连接')).toBeInTheDocument());
   });
 
   it('renders an error state when connections cannot be loaded', async () => {

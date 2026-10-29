@@ -53,13 +53,13 @@ export function WorkspaceSwitcherPage() {
       <PageHeader
         eyebrow="工作空间"
         title="工作空间切换"
-        description="在不同团队空间之间切换，切换后将以对应角色重新加载数据范围。"
+        
       />
       {actionError && <div className="state-page error" role="alert">{actionError}</div>}
       {selectedWorkspace && <div className="metric-card"><span>当前工作空间</span><strong>{selectedWorkspace.name}</strong></div>}
 
       <section className="table-panel">
-        <div className="table-heading"><strong>可选工作空间</strong><span>由当前账号授权决定</span></div>
+        <div className="table-heading"><strong>可选工作空间</strong></div>
         {workspacesQuery.isLoading && <div className="state-page" role="status">正在加载工作空间...</div>}
         {workspacesQuery.isError && !workspacesQuery.isLoading && <div className="state-page error" role="alert">工作空间暂时无法加载，请稍后重试。</div>}
         {!workspacesQuery.isLoading && !workspacesQuery.isError && workspacesQuery.data?.length === 0 && <div className="empty" role="status">暂无可用工作空间</div>}

@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { buildApp } from '../apps/server/src/app.ts';
+import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
+import { createSession } from '../apps/server/src/infrastructure/session.ts';
+import { dispatchFissionBatches } from '../apps/server/src/modules/fission-batches.ts';
+import { grantCredits } from '../apps/server/src/modules/billing/service.ts';
+import { billingTestDatabase } from './billing-test-database.mts';
+
+test('persistent multi-source batches: independent drafts, review gates, atomic quota, serial dispatch and recovery', {
+  skip: !process.env.DATABASE_URL, timeout:120000,
+},async t=>{
+  const dispose=await billingTestDatabase(),redis=process.env.REDIS_URL;
+  delete process.env.REDIS_URL;
+  const app=buildApp();app.log.level='silent';
+  const org=randomUUID(),workspace=randomUUID(),user=randomUUID(),other=randomUUID(),image=randomUUID();
+  const sources=[randomUUID(),randomUUID()],products=[randomUUID(),randomUUID()];
+  let token='',otherToken='',batch:any;
+  const call=async(method:'GET'|'POST'|'PATCH',url:string,payload?:unknown,expected=200,auth=token)=>{
+    const r=await app.inject({method,url,headers:{authorization:'Bearer '+auth},...(payload?{payload}:{})});
+    assert.equal(r.statusCode,expected,r.body);return r.json().data;
+  };
+  try{
+    await withTransaction(async c=>{
+      await c.query('INSERT INTO organizations(id,name) VALUES($1,$2)',[org,'Multi source regression']);
+      for(const w of [workspace,other])await c.query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)',[w,org,'Batch fixture']);
+      await c.query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)',[user,user+'@test.invalid','Ordinary batch user']);
+      for(const w of [workspace,other])await c.query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'brand_operator')",[user,w]);
+      await c.query("INSERT INTO assets(id,workspace_id,bucket,object_key,asset_type,mime_type,byte_size,status) VALUES($1,$2,'fixture','product.png','image','image/png',10,'ready')",[image,workspace]);
+      for(const [i,id] of sources.entries()){
+        const asset=randomUUID();
+        const brief={name:'Product '+i,facts:['Fact '+i],appearance:'White cup',imageAssetIds:[image],revision:'product-revision-'+i};
+        await c.query("INSERT INTO products(id,workspace_id,title,metadata) VALUES($1,$2,$3,$4::jsonb)",[products[i],workspace,'Product '+i,JSON.stringify({fissionProductBrief:brief})]);
+        await c.query("INSERT INTO assets(id,workspace_id,bucket,object_key,asset_type,mime_type,byte_size,status) VALUES($1,$2,'fixture',$3,'video','video/mp4',10,'ready')",[asset,workspace,id+'.mp4']);
+        await c.query("INSERT INTO video_materials(id,workspace_id,product_id,asset_id,title) VALUES($1,$2,$3,$4,$5)",[id,workspace,products[i],asset,'Source '+i]);
+      }
+    });
+    token=(await createSession(user,workspace)).token;otherToken=(await createSession(user,other)).token;
+    batch=await call('POST','/api/v1/fission-batches',{sourceIds:[sources[0],sources[1],sources[0]],requestKey:'restore-key'});
+    assert.equal(batch.items.length,2);assert.deepEqual(batch.items.map((i:any)=>i.sourceVideoId),sources);
+    assert.equal(batch.planned,2);assert.deepEqual(batch.items.map((i:any)=>i.count),[1,1]);
+    const prefix='/api/v1/fission-batches/'+batch.id;
+    await t.test('restore is idempotent, source access stays private, and all methods require authentication',async()=>{
+      assert.equal((await call('POST','/api/v1/fission-batches',{sourceIds:sources,requestKey:'another-key'})).id,batch.id);
+      await call('GET',prefix,undefined,404,otherToken);
+      await call('POST','/api/v1/fission-batches',{sourceIds:sources,requestKey:'foreign'},404,otherToken);
+      const r=await app.inject({method:'GET',url:prefix});assert.equal(r.statusCode,401);
+    });
+    await t.test('per-item drafts and count changes are isolated and revision checked',async()=>{
+      const a=batch.items[0],b=batch.items[1];
+      batch=await call('PATCH',prefix+'/items/'+a.id,{revision:a.revision,draft:{analysisByFrame:{'0':{hook:'A saved draft'}}}});
+      assert.equal(batch.items[0].draft.analysisByFrame['0'].hook,'A saved draft');
+      assert.equal(batch.items[1].revision,b.revision);assert.equal(batch.items[1].draft.analysisByFrame,undefined);
+      await call('PATCH',prefix+'/items/'+a.id,{revision:a.revision,draft:{analysisByFrame:{}}},409);
+      batch=await call('PATCH',prefix+'/items/'+b.id,{revision:b.revision,count:2});
+      assert.equal(batch.planned,3);
+      const denied=await call('POST',prefix+'/plan',{stage:'generate',itemIds:batch.items.map((i:any)=>i.id),requestKey:randomUUID()});
+      assert.equal(denied.specs.length,0);assert.equal(denied.skipped.length,2);
+    });
+    let prepared:any;
+    await t.test('prepare plans do not dispatch until confirmed and commit is idempotent',async()=>{
+      prepared=await call('POST',prefix+'/plan',{stage:'prepare',itemIds:batch.items.map((i:any)=>i.id),requestKey:'prepare'});
+      assert.equal(prepared.specs.length,4);
+      assert.equal((await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n,0);
+      batch=await call('POST',prefix+'/commit',{operationId:prepared.operationId});
+      assert.equal(batch.items.flatMap((i:any)=>i.tasks).length,4);
+      await call('POST',prefix+'/commit',{operationId:prepared.operationId});
+      assert.equal((await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n,4);
+      assert.equal((await query("SELECT count(*)::int AS n FROM outbox_events WHERE event_type='generation.requested'"))!.rows[0].n,0);
+    });
+    await t.test('pause and serial dispatch survive fresh reads and do not launch all children',async()=>{
+      await call('POST',prefix+'/control',{action:'pause'});
+      assert.deepEqual(await dispatchFissionBatches(),[]);
+      await call('POST',prefix+'/control',{action:'resume'});
+      assert.equal((await dispatchFissionBatches()).length,1);
+      assert.deepEqual(await dispatchFissionBatches(),[]);
+      const launched=(await query('SELECT task_id FROM fission_batch_tasks WHERE dispatched'))!.rows[0].task_id;
+      await query("UPDATE generation_tasks SET status='failed',error_code='AI_PROVIDER_HTTP_ERROR',error_message='fixture failure' WHERE id=$1",[launched]);
+      assert.equal((await dispatchFissionBatches()).length,1,'one failure must not block other queued work');
+      await call('POST',prefix+'/control',{action:'retry'},409);
+      const otherTask=(await query("SELECT task_id FROM fission_batch_tasks WHERE dispatched AND task_id<>$1",[launched]))!.rows[0].task_id;
+      await query("UPDATE generation_tasks SET status='failed',error_code='AI_PROVIDER_HTTP_ERROR' WHERE id=$1",[otherTask]);
+      const retryPlan=await call('POST',prefix+'/plan',{stage:'retry',itemIds:batch.items.map((i:any)=>i.id),requestKey:'retry-confirm'});
+      const retry=await call('POST',prefix+'/commit',{operationId:retryPlan.operationId});
+      const saved=retry.items.flatMap((i:any)=>i.tasks).find((j:any)=>j.id===launched);
+      assert.equal(saved.status,'queued');
+      assert.equal((await query('SELECT retry_count FROM generation_tasks WHERE id=$1',[launched]))!.rows[0].retry_count,1);
+      await call('POST','/api/v1/generation-tasks/'+launched+'/retry',{},409);
+    });
+    // Persist minimal truthful analysis evidence and review records without external AI calls.
+    for(const i of batch.items){
+      for(const task of i.tasks){
+        const transcript={model:'fixture',segments:[{start:0,end:1,text:'A fixture speech'}]};
+        const params=task.stage==='analysis'?{aiStructuredOutput:{scene:'Fixture frame'}}:{aiStructuredOutput:{creativeMethod:{hookPattern:'Question'}},analysisEvidence:{audioAnalyzed:true,asrTranscript:transcript,transcript,durationSeconds:2,transcriptReviewRequired:true}};
+        const v=(await query("INSERT INTO generation_versions(workspace_id,task_id,version,parameters) VALUES($1,$2,1,$3::jsonb) RETURNING id",[workspace,task.id,JSON.stringify(params)]))!.rows[0];
+        await query("UPDATE generation_tasks SET status='succeeded' WHERE id=$1",[task.id]);
+        if(task.stage==='transcript')await query('INSERT INTO fission_transcript_reviews(workspace_id,analysis_task_id,analysis_version_id,transcript,confirmed_by) VALUES($1,$2,$3,$4::jsonb,$5)',[workspace,task.id,v.id,JSON.stringify(transcript),user]);
+      }
+    }
+    await t.test('confirmed speech allows storyboard planning, while video generation still requires separate storyboard confirmation',async()=>{
+      const plan=await call('POST',prefix+'/plan',{stage:'storyboard',itemIds:batch.items.map((i:any)=>i.id),requestKey:'boards'});
+      assert.equal(plan.specs.length,2,JSON.stringify(plan.skipped));
+      batch=await call('POST',prefix+'/commit',{operationId:plan.operationId});
+      for(const i of batch.items){
+        const speech=i.tasks.find((j:any)=>j.stage==='transcript'),board=i.tasks.find((j:any)=>j.stage==='storyboard');
+        const review=(await query('SELECT id FROM fission_transcript_reviews WHERE analysis_task_id=$1',[speech.id]))!.rows[0];
+        const params={renderMode:'ai-original',analysisTaskId:speech.id,transcriptRevision:review.id,sourceContext:{videoId:i.sourceVideoId},productBrief:{revision:'product-revision-'+i.position},
+          aiStructuredOutput:{variants:Array.from({length:i.count},(_,index)=>({title:'Version '+index,shots:[{visual:'Fixture '+index}]}))}};
+        await query('INSERT INTO generation_versions(workspace_id,task_id,version,parameters) VALUES($1,$2,1,$3::jsonb)',[workspace,board.id,JSON.stringify(params)]);
+        await query("UPDATE generation_tasks SET status='succeeded' WHERE id=$1",[board.id]);
+      }
+      const denied=await call('POST',prefix+'/plan',{stage:'generate',itemIds:batch.items.map((i:any)=>i.id),requestKey:'unconfirmed'});
+      assert.equal(denied.specs.length,0);assert.equal(denied.skipped.length,2);
+      batch=await call('GET',prefix);
+      for(const i of batch.items)batch=await call('POST',prefix+'/confirm-storyboard',{itemId:i.id,token:i.storyboardToken});
+    });
+    await t.test('A one-version plus B two-version plan reserves exactly three five-second outputs atomically',async()=>{
+      const plan=await call('POST',prefix+'/plan',{stage:'generate',itemIds:batch.items.map((i:any)=>i.id),requestKey:'videos'});
+      assert.equal(plan.total,3);assert.equal(plan.durationSeconds,5);
+      batch=await call('POST',prefix+'/commit',{operationId:plan.operationId});
+      const jobs=(await query("SELECT g.parameters,bt.variant,bt.item_id FROM generation_tasks g JOIN fission_batch_tasks bt ON g.id=bt.task_id WHERE bt.stage='generate' ORDER BY bt.item_id,bt.variant"))!.rows;
+      assert.equal(jobs.length,3);assert.ok(jobs.every(j=>j.parameters.durationSeconds===5&&j.parameters.count===1));
+      assert.deepEqual(jobs.map(j=>j.parameters.storyboardVariantIndex).sort(),[0,0,1]);
+      assert.equal((await query("SELECT sum(units)::int AS n FROM video_generation_reservations WHERE status='reserved'"))!.rows[0].n,3);
+      await call('POST',prefix+'/commit',{operationId:plan.operationId});
+      assert.equal((await query("SELECT count(*)::int AS n FROM fission_batch_tasks WHERE stage='generate'"))!.rows[0].n,3);
+    });
+    await t.test('stop cancels only undispatched work and releases its reserved quota',async()=>{
+      const launched=await dispatchFissionBatches();assert.equal(launched.length,1);
+      await call('POST',prefix+'/control',{action:'stop'});
+      const states=(await query("SELECT g.status,bt.dispatched FROM generation_tasks g JOIN fission_batch_tasks bt ON g.id=bt.task_id WHERE bt.stage='generate'"))!.rows;
+      assert.equal(states.filter(s=>s.status==='cancelled').length,2);assert.equal(states.filter(s=>s.status==='queued').length,1);
+      assert.deepEqual(await dispatchFissionBatches(),[]);
+      await call('POST',prefix+'/control',{action:'resume'},409);
+    });
+    await t.test('paid batches reserve as one serial group and released failures require a new confirmed quote',async()=>{
+      await withTransaction(async c=>{
+        await c.query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'trial',now()+interval '1 month')",[org,user]);
+        await grantCredits(c,{organizationId:org,workspaceId:workspace,actorId:user,credits:500,kind:'gift',key:'batch-test-gift',note:'Local test credits'});
+      });
+      const paid=await call('POST','/api/v1/fission-batches',{sourceIds:[...sources].reverse(),requestKey:'paid-batch'});
+      const path='/api/v1/fission-batches/'+paid.id;
+      const p=await call('POST',path+'/plan',{stage:'prepare',itemIds:paid.items.map((i:any)=>i.id),requestKey:'paid-prepare'});
+      assert.equal(p.maxCredits,40);assert.equal(p.available,500);
+      const submitted=await call('POST',path+'/commit',{operationId:p.operationId});
+      assert.equal(submitted.items.flatMap((i:any)=>i.tasks).length,4,'trial concurrency one allows one serial batch, not four concurrent calls');
+      const reservation=(await query('SELECT sum(reserved)::int AS n FROM billing_grants WHERE organization_id=$1',[org]))!.rows[0];
+      assert.equal(reservation.n,40);
+      const failed=submitted.items[0].tasks.find((j:any)=>j.stage==='analysis');
+      await query("UPDATE generation_tasks SET status='failed',error_code='SOURCE_VIDEO_FILE_REQUIRED' WHERE id=$1",[failed.id]);
+      assert.equal((await query('SELECT status FROM billing_reservations WHERE task_id=$1',[failed.id]))!.rows[0].status,'released');
+      // Finish the other fixture tasks explicitly to permit retry planning for that item.
+      for(const j of submitted.items.flatMap((i:any)=>i.tasks).filter((j:any)=>j.id!==failed.id))await query("UPDATE generation_tasks SET status='cancelled' WHERE id=$1",[j.id]);
+      const retry=await call('POST',path+'/plan',{stage:'retry',itemIds:[submitted.items[0].id],requestKey:'paid-retry'});
+      assert.equal(retry.maxCredits,10);assert.equal(retry.specs.length,1);
+      assert.equal((await query("SELECT count(*)::int AS n FROM fission_batch_tasks WHERE batch_id=$1",[paid.id]))!.rows[0].n,4,'quoting alone cannot submit another task');
+      const resumed=await call('POST',path+'/commit',{operationId:retry.operationId});
+      const newTask=resumed.items[0].tasks.find((j:any)=>j.stage==='analysis');
+      assert.notEqual(newTask.id,failed.id);assert.equal(newTask.status,'queued');
+      const latest=(await query('SELECT status FROM billing_reservations WHERE task_id=$1',[newTask.id]))!.rows[0];assert.equal(latest.status,'reserved');
+      await call('POST',path+'/commit',{operationId:retry.operationId});
+      assert.equal((await query("SELECT count(*)::int AS n FROM fission_batch_tasks WHERE batch_id=$1",[paid.id]))!.rows[0].n,5);
+    });
+    await t.test('new batches are explicit and historical aliases restore without losing ordering',async()=>{
+      await query("UPDATE video_materials SET metadata=metadata||'{\"originalSourceId\":\"legacy-source-a\"}'::jsonb WHERE id=$1",[sources[0]]);
+      const aliased=await call('POST','/api/v1/fission-batches',{sourceIds:['legacy-source-a',sources[1]],requestKey:'alias-restoration'});
+      assert.equal(aliased.id,batch.id);assert.deepEqual(aliased.items.map((i:any)=>i.sourceVideoId),sources);
+      const newer=await call('POST','/api/v1/fission-batches',{sourceIds:sources,requestKey:'next-batch',newBatch:true});
+      assert.notEqual(newer.id,batch.id);assert.deepEqual(newer.items.map((i:any)=>i.count),[1,1]);
+      const repeat=await call('POST','/api/v1/fission-batches',{sourceIds:sources,requestKey:'next-batch',newBatch:true});assert.equal(repeat.id,newer.id);
+      const reload=await call('POST','/api/v1/fission-batches',{sourceIds:sources,requestKey:'reload-latest'});assert.equal(reload.id,newer.id);
+    });
+  }finally{
+    await app.close();await dispose();if(redis===undefined)delete process.env.REDIS_URL;else process.env.REDIS_URL=redis;
+  }
+});

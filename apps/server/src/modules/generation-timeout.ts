@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { withTransaction } from '../infrastructure/postgres.js';
-import { getQueue } from '../infrastructure/jobs/queues.js';
+import { enqueueGenerationTask, recordGenerationEnqueueFailure } from '../infrastructure/jobs/generation.js';
 import { isRedisConfigured } from '../infrastructure/redis.js';
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
@@ -21,6 +21,10 @@ type TimeoutRow = {
   retryCount: number;
   maxRetries: number;
   status: string;
+  provider: string | null;
+  model: string | null;
+  promptVersion: string | null;
+  billed: boolean;
 };
 
 export type RequeueTarget = {
@@ -28,6 +32,9 @@ export type RequeueTarget = {
   workspaceId: string;
   taskType: string;
   retryCount: number;
+  provider: string | null;
+  model: string | null;
+  promptVersion: string | null;
 };
 
 /**
@@ -49,7 +56,11 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
               task_type AS "taskType",
               retry_count AS "retryCount",
               max_retries AS "maxRetries",
-              status
+              status,
+              provider,
+              model,
+              prompt_version AS "promptVersion",
+              EXISTS(SELECT 1 FROM billing_reservations br WHERE br.task_id=generation_tasks.id) AS billed
          FROM generation_tasks
         WHERE status = 'running'
           AND started_at IS NOT NULL
@@ -63,13 +74,14 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
     const rows = locked.rows ?? [];
     const requeue: RequeueTarget[] = [];
     for (const task of rows) {
-      const canRetry = task.retryCount < task.maxRetries;
+      const canRetry = !task.billed && task.retryCount < task.maxRetries;
       const fromStatus = task.status;
       const toStatus = canRetry ? 'queued' : 'failed';
       const errorCode = 'GENERATION_TIMEOUT';
       const errorMessage = canRetry
         ? `生成任务执行超时，已自动重新排队（第 ${task.retryCount + 1} 次重试，上限 ${task.maxRetries} 次）`
-        : `生成任务执行超时，且已达到最大重试次数 ${task.maxRetries}`;
+        : task.billed ? '收费任务执行超时，结果待核对，未自动重复提交供应商'
+          : `生成任务执行超时，且已达到最大重试次数 ${task.maxRetries}`;
 
       const updated = await client.query(
         `UPDATE generation_tasks
@@ -121,7 +133,15 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
 
       if (canRetry) {
         result.retried += 1;
-        requeue.push({ id: task.id, workspaceId: task.workspaceId, taskType: task.taskType, retryCount: nextRetryCount });
+        requeue.push({
+          id: task.id,
+          workspaceId: task.workspaceId,
+          taskType: task.taskType,
+          retryCount: nextRetryCount,
+          provider: task.provider,
+          model: task.model,
+          promptVersion: task.promptVersion,
+        });
       } else {
         result.failed += 1;
       }
@@ -142,24 +162,12 @@ export async function retryTimedOutGenerationTasks(limit = 50): Promise<TimeoutS
   if (requeue.length === 0) return result;
 
   if (isRedisConfigured()) {
-    const queue = getQueue('generation');
-    if (!queue) return result;
     for (const task of requeue) {
       try {
-        await queue.add(
-          'generation',
-          {
-            taskId: task.id,
-            workspaceId: task.workspaceId,
-            jobType: task.taskType,
-            provider: null,
-            model: null,
-            promptVersion: null,
-          },
-          { jobId: `generation-task:${task.id}:retry:${task.retryCount}` },
-        );
+        await enqueueGenerationTask({ ...task, type: task.taskType });
         result.requeued += 1;
       } catch (error) {
+        await recordGenerationEnqueueFailure(task.id, task.workspaceId);
         console.error('[generation-timeout] failed to requeue task', task.id, error);
       }
     }
@@ -173,9 +181,9 @@ export async function retryTimedOutGenerationTasks(limit = 50): Promise<TimeoutS
           taskId: task.id,
           workspaceId: task.workspaceId,
           jobType: task.taskType,
-          provider: null,
-          model: null,
-          promptVersion: null,
+          provider: task.provider,
+          model: task.model,
+          promptVersion: task.promptVersion,
         },
         log: async () => undefined,
         updateProgress: async () => undefined,

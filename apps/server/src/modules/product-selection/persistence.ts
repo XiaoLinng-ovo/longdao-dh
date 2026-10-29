@@ -65,7 +65,7 @@ function errorCode(error: unknown): { code: string; causeCode?: string } {
   return { code: 'PRODUCT_MATERIALIZATION_FAILED' };
 }
 
-async function upsertProduct(
+export async function upsertProduct(
   client: PoolClient,
   workspaceId: string,
   item: ProductSelectionProduct,
@@ -77,7 +77,7 @@ async function upsertProduct(
     industry: item.industry,
     categoryIds: item.categoryIds,
     imageUrl: item.imageUrl,
-    rank: item.rank,
+    rank: item.metadata.sourceRank ?? item.rank,
     tags: item.tags,
     externalId: item.id,
     price: item.price,
@@ -97,7 +97,9 @@ async function upsertProduct(
      ON CONFLICT (workspace_id, external_platform, external_id)
      DO UPDATE SET title = EXCLUDED.title,
                    category_path = EXCLUDED.category_path,
-                   metadata = products.metadata || EXCLUDED.metadata,
+                   metadata = products.metadata || EXCLUDED.metadata ||
+                     CASE WHEN EXCLUDED.metadata ? 'csvPeriods' THEN jsonb_build_object('csvPeriods',
+                       COALESCE(products.metadata->'csvPeriods','{}'::jsonb) || (EXCLUDED.metadata->'csvPeriods')) ELSE '{}'::jsonb END,
                    status = 'active',
                    updated_at = now()
      RETURNING id`,
@@ -160,7 +162,18 @@ export async function materializeSelectionProducts(
 
   for (const item of items) {
     try {
-      const productId = await runInTransaction((client) => upsertProduct(client, workspaceId, item));
+      const productId = await runInTransaction(async (client) => {
+        // Reading a period snapshot must not overwrite the latest CSV source record.
+        if (item.metadata.collectionFormat === 'buyin-csv-v1' && !item.metadata.sharedCatalogueWorkspaceId) {
+          const existing = await client.query<{ id: string }>(
+            `SELECT id FROM products WHERE workspace_id=$1 AND external_platform=$2 AND external_id=$3
+              AND metadata->>'collectionFormat'='buyin-csv-v1' AND status='active'`,
+            [workspaceId, externalPlatformOf(item), item.id],
+          );
+          if (existing.rows[0]) return existing.rows[0].id;
+        }
+        return upsertProduct(client, workspaceId, item);
+      });
       materialized.push({ ...item, id: productId, workspaceId });
     } catch (error) {
       const { code, causeCode } = errorCode(error);

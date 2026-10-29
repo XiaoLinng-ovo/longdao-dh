@@ -54,7 +54,7 @@ describe('PromptManagementPage', () => {
     mocks.list.mockResolvedValueOnce([promptTemplate]).mockResolvedValueOnce([{ ...promptTemplate, id: 'p2', name: '新模板' }]);
     mocks.create.mockResolvedValue({ ...promptTemplate, id: 'p2', name: '新模板' });
     render(<PromptManagementPage />);
-    fireEvent.change(screen.getByPlaceholderText('例如：产品卖点口播'), { target: { value: '新模板' } });
+    fireEvent.change(screen.getByRole('textbox', { name: '模板名称' }), { target: { value: '新模板' } });
     fireEvent.click(screen.getByRole('button', { name: '＋ 新建模板' }));
     await waitFor(() => expect(mocks.create).toHaveBeenCalled());
     expect(screen.getAllByText('新模板').length).toBeGreaterThan(0);
@@ -70,7 +70,7 @@ describe('PromptManagementPage', () => {
   it('creates a new prompt version', async () => {
     render(<PromptManagementPage />);
     await waitFor(() => expect(screen.getAllByText('产品卖点口播').length).toBeGreaterThan(0));
-    fireEvent.change(screen.getByPlaceholderText('创建新版本用户提示词'), { target: { value: '为 {{productName}} 写更强文案' } });
+    fireEvent.change(screen.getAllByRole('textbox', { name: '用户提示词' })[0], { target: { value: '为 {{productName}} 写更强文案' } });
     fireEvent.click(screen.getByRole('button', { name: '创建新版本' }));
     await waitFor(() => expect(mocks.createVersion).toHaveBeenCalledWith('p1', expect.objectContaining({ userPrompt: '为 {{productName}} 写更强文案' })));
   });

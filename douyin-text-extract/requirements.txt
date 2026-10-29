@@ -1,0 +1,5 @@
+# 核心依赖：本地 ASR 引擎
+# 其余为系统 / CLI 依赖（不通过 pip 安装），详见 README.md：
+#   - ffmpeg        音轨提取（macOS: brew install ffmpeg）
+#   - agent-browser JS 风控验证用的真浏览器 CLI
+faster-whisper>=1.0,<2.0

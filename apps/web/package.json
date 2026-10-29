@@ -15,10 +15,13 @@
     "@tanstack/react-query": "^5.102.8",
     "@tanstack/react-table": "^9.2.4",
     "echarts": "^5.6.0",
+    "fflate": "^0.8.3",
+    "lucide-react": "^1.61.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-hook-form": "^7.88.0",
     "react-router-dom": "^7.8.2",
+    "write-excel-file": "^4.1.1",
     "zod": "^4.6.5",
     "zustand": "^5.0.15"
   },

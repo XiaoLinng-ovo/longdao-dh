@@ -12,6 +12,9 @@
 | `react-parity-audit.md` | React 与 Demo 功能对照审查 |
 | `maintenance-log.md` | 开发维护日志 |
 | `database-storage-decision.md` | 数据库存储决策记录 |
+| [bulk-product-video-upload.md](bulk-product-video-upload.md) | 全商品视频下载、归档、上传、进度查看与恢复 |
+| [ai-original-fission.md](ai-original-fission.md) | 爆款方法拆解、真实商品资料、全新分镜、AI 镜头、配音字幕和成片审核 |
+| [source-remix-pipeline.md](source-remix-pipeline.md) | 原视频转写、镜头卖点匹配、脚本改写、新配音、原素材剪辑与成片审核 |
 
 ## 设计资料
 

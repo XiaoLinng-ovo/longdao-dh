@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { advertisingEnabled } from '../../app/module-visibility';
 import { useQueryClient } from '@tanstack/react-query';
 import { PageHeader } from '../../components/PageHeader';
 import {
@@ -11,6 +12,7 @@ import {
   useOrdersQuery,
 } from '../../services/data/query-hooks';
 import { usePlatformDataContext } from '../../services/data/platform-data-provider';
+import type { Product } from '../../features/workspace/types';
 
 const tabLabels = {
   assets: '素材资产',
@@ -22,6 +24,9 @@ const tabLabels = {
 } as const;
 
 type ResourceTab = keyof typeof tabLabels;
+const visibleTabs = (Object.keys(tabLabels) as ResourceTab[]).filter(
+  (tab) => advertisingEnabled || !['channels', 'orders', 'budgets'].includes(tab),
+);
 
 function formatDate(value: string): string {
   return new Date(value).toLocaleString('zh-CN', { hour12: false });
@@ -43,12 +48,39 @@ export function ResourceCenterPage() {
   const [actionError, setActionError] = useState('');
   const [objectKey, setObjectKey] = useState('');
   const [uploadUrl, setUploadUrl] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [title, setTitle] = useState('');
+  const [productId, setProductId] = useState('');
+  const [products, setProducts] = useState<Product[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState('');
   const assetsQuery = useAssetsQuery();
   const categoriesQuery = useCategoriesQuery();
-  const channelsQuery = useChannelsQuery();
+  const channelsQuery = useChannelsQuery({ enabled: advertisingEnabled });
   const creatorsQuery = useCreatorsQuery();
-  const ordersQuery = useOrdersQuery();
-  const budgetsQuery = useBudgetsQuery();
+  const ordersQuery = useOrdersQuery({ enabled: advertisingEnabled });
+  const budgetsQuery = useBudgetsQuery({ enabled: advertisingEnabled });
+
+  useEffect(() => {
+    if (tab !== 'assets') return;
+    let active = true;
+    void client.products.list().then((items) => { if (active) setProducts(items); }).catch(() => { if (active) setActionError('关联商品加载失败，请刷新重试'); });
+    return () => { active = false; };
+  }, [client, tab]);
+
+  const uploadVideo = async () => {
+    if (!file || !productId || !title.trim() || uploading) return;
+    setUploading(true);
+    setActionError('');
+    setUploadStatus('');
+    try {
+      await client.assets.uploadVideo(file, productId, title);
+      await queryClient.invalidateQueries({ queryKey: dataQueryKeys.assets('all') });
+      await queryClient.invalidateQueries({ queryKey: dataQueryKeys.videoMaterials() });
+      setUploadStatus('视频已上传并完成入库，可直接使用');
+    } catch (error) { setActionError(error instanceof Error ? error.message : '视频上传失败'); }
+    finally { setUploading(false); }
+  };
 
   const refundOrder = async (id: string) => {
     setActionError('');
@@ -90,15 +122,14 @@ export function ResourceCenterPage() {
   };
 
   return (
-    <div className="page-card">
+    <div className="page-card resource-center-page">
       <PageHeader
         eyebrow="资源中心"
-        title="运营资源统一查看"
-        description="集中查看类目、渠道、达人、订单和预算资源，保持业务数据口径一致。"
+        title="素材与选品资源"
       />
 
       <div className="tab-bar">
-        {(Object.keys(tabLabels) as ResourceTab[]).map((key) => (
+        {visibleTabs.map((key) => (
           <button key={key} className={'tab ' + (tab === key ? 'on' : '')} onClick={() => setTab(key)}>{tabLabels[key]}</button>
         ))}
       </div>
@@ -106,11 +137,17 @@ export function ResourceCenterPage() {
 
       {tab === 'assets' && (
         <section className="table-panel">
-          <div className="card-header"><div><h3>素材资产</h3><span>视频、图片、文档等对象的处理与可用状态</span></div></div>
+          <div className="card-header"><div><h3>素材资产</h3></div></div>
+          <div className="form-inline">
+            <input type="file" accept="video/mp4" aria-label="上传视频文件" disabled={uploading} onChange={(event) => { const next = event.target.files?.[0] ?? null; setFile(next); setTitle(next?.name.replace(/\.mp4$/i, '') ?? ''); setUploadStatus(''); }} />
+            <input aria-label="上传素材标题" value={title} disabled={uploading} onChange={(event) => setTitle(event.target.value)} />
+            <select aria-label="上传素材关联商品" value={productId} disabled={uploading} onChange={(event) => setProductId(event.target.value)}><option value="">选择关联商品</option>{products.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
+            <button className="btn primary" disabled={uploading || !file || !productId || !title.trim()} onClick={() => void uploadVideo()}>{uploading ? '上传中...' : '上传视频'}</button>
+            {uploadStatus ? <span role="status">{uploadStatus}</span> : null}
+          </div>
           <div className="form-inline">
             <input
               aria-label="素材对象键"
-              placeholder="objectKey，如 assets/input/chunk-1.mp4"
               value={objectKey}
               onChange={(event) => setObjectKey(event.target.value)}
             />
@@ -122,10 +159,10 @@ export function ResourceCenterPage() {
           {!assetsQuery.isLoading && !assetsQuery.isError && assetsQuery.data?.length === 0 && <Empty label="素材资产" />}
           {!assetsQuery.isLoading && !assetsQuery.isError && assetsQuery.data && assetsQuery.data.length > 0 && (
             <table>
-              <thead><tr><th>ID</th><th>类型</th><th>MIME</th><th>大小</th><th>时长(秒)</th><th>状态</th><th>来源</th><th>操作</th></tr></thead>
+              <thead><tr><th>ID</th><th>类型</th><th>MIME</th><th>大小</th><th>时长(秒)</th><th>状态</th><th>资源中心</th><th>来源</th><th>操作</th></tr></thead>
               <tbody>{assetsQuery.data.map((asset) => (
                 <tr key={asset.id}>
-                  <td>{asset.id}</td><td>{asset.assetType}</td><td>{asset.mimeType}</td><td>{asset.byteSize.toLocaleString('zh-CN')}</td><td>{asset.durationSeconds}</td><td>{asset.status}</td><td>{asset.sourceAssetId}</td>
+                  <td>{asset.id}</td><td>{asset.assetType}</td><td>{asset.mimeType}</td><td>{asset.byteSize.toLocaleString('zh-CN')}</td><td>{asset.durationSeconds}</td><td>{asset.status}</td><td>{asset.resourceCenterSaved ? '已保存' : '未保存'}</td><td>{asset.sourceAssetId}</td>
                   <td>
                     {asset.status !== 'ready' && <button className="btn outline" onClick={() => void updateAssetStatus(asset.id, 'ready')}>标记可用</button>}
                     {asset.status !== 'failed' && asset.status !== 'invalid' && <button className="btn outline" onClick={() => void updateAssetStatus(asset.id, 'failed')}>标记失败</button>}
@@ -138,7 +175,7 @@ export function ResourceCenterPage() {
       )}
       {tab === 'categories' && (
         <section className="table-panel">
-          <div className="card-header"><div><h3>类目资源</h3><span>选品与商品目录的基础结构</span></div></div>
+          <div className="card-header"><div><h3>类目资源</h3></div></div>
           {categoriesQuery.isLoading && <div className="empty" role="status">正在加载类目...</div>}
           {categoriesQuery.isError && !categoriesQuery.isLoading && <div className="empty" role="alert">类目暂时无法加载，请稍后重试。</div>}
           {!categoriesQuery.isLoading && !categoriesQuery.isError && categoriesQuery.data?.length === 0 && <Empty label="类目" />}
@@ -157,7 +194,7 @@ export function ResourceCenterPage() {
 
       {tab === 'channels' && (
         <section className="table-panel">
-          <div className="card-header"><div><h3>渠道资源</h3><span>用于广告与素材的渠道口径</span></div></div>
+          <div className="card-header"><div><h3>渠道资源</h3></div></div>
           {channelsQuery.isLoading && <div className="empty" role="status">正在加载渠道...</div>}
           {channelsQuery.isError && !channelsQuery.isLoading && <div className="empty" role="alert">渠道暂时无法加载，请稍后重试。</div>}
           {!channelsQuery.isLoading && !channelsQuery.isError && channelsQuery.data?.length === 0 && <Empty label="渠道" />}
@@ -176,7 +213,7 @@ export function ResourceCenterPage() {
 
       {tab === 'creators' && (
         <section className="table-panel">
-          <div className="card-header"><div><h3>达人资源</h3><span>用于素材筛选和投放合作</span></div></div>
+          <div className="card-header"><div><h3>达人资源</h3></div></div>
           {creatorsQuery.isLoading && <div className="empty" role="status">正在加载达人...</div>}
           {creatorsQuery.isError && !creatorsQuery.isLoading && <div className="empty" role="alert">达人暂时无法加载，请稍后重试。</div>}
           {!creatorsQuery.isLoading && !creatorsQuery.isError && creatorsQuery.data?.length === 0 && <Empty label="达人" />}
@@ -195,7 +232,7 @@ export function ResourceCenterPage() {
 
       {tab === 'orders' && (
         <section className="table-panel">
-          <div className="card-header"><div><h3>订单资源</h3><span>用于归因、退款和财务复盘</span></div></div>
+          <div className="card-header"><div><h3>订单资源</h3></div></div>
           {ordersQuery.isLoading && <div className="empty" role="status">正在加载订单...</div>}
           {ordersQuery.isError && !ordersQuery.isLoading && <div className="empty" role="alert">订单暂时无法加载，请稍后重试。</div>}
           {!ordersQuery.isLoading && !ordersQuery.isError && ordersQuery.data?.length === 0 && <Empty label="订单" />}
@@ -218,7 +255,7 @@ export function ResourceCenterPage() {
 
       {tab === 'budgets' && (
         <section className="table-panel">
-          <div className="card-header"><div><h3>预算资源</h3><span>用于投流计划预算和消耗跟踪</span></div></div>
+          <div className="card-header"><div><h3>预算资源</h3></div></div>
           {budgetsQuery.isLoading && <div className="empty" role="status">正在加载预算...</div>}
           {budgetsQuery.isError && !budgetsQuery.isLoading && <div className="empty" role="alert">预算暂时无法加载，请稍后重试。</div>}
           {!budgetsQuery.isLoading && !budgetsQuery.isError && budgetsQuery.data?.length === 0 && <Empty label="预算" />}

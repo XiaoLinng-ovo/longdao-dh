@@ -7,8 +7,8 @@ export function Card({ title, subtitle, children, className = '' }: { title?: st
   </section>;
 }
 
-export function Stat({ label, value, trend, tone = 'red' }: { label: string; value: string; trend: string; tone?: string }) {
-  return <div className="stat-card"><div className={`stat-mark ${tone}`} /><span className="stat-label">{label}</span><strong>{value}</strong><small>{trend}</small></div>;
+export function Stat({ label, value, trend, tone = 'red' }: { label: string; value: string; trend?: string; tone?: string }) {
+  return <div className="stat-card"><div className={`stat-mark ${tone}`} /><span className="stat-label">{label}</span><strong>{value}</strong>{trend && <small>{trend}</small>}</div>;
 }
 
 export function Status({ children, tone = 'gray' }: { children: ReactNode; tone?: string }) {

@@ -1,28 +1,20 @@
 import type { FastifyInstance } from 'fastify';
 import { query, withTransaction } from '../infrastructure/postgres.js';
+import { createGenerationTaskInTransaction, generationTaskFields as fields, type CreateTask } from './generation-task-create.js';
 import { HttpError, workspaceUser, writerRoles, workerRoles, uuidSchema, idParams, pageProperties, pageResult, audit } from '../infrastructure/http.js';
 import { isRedisConfigured } from '../infrastructure/redis.js';
-import { getQueue } from '../infrastructure/jobs/queues.js';
+import { enqueueGenerationTask, recordGenerationEnqueueFailure } from '../infrastructure/jobs/generation.js';
+import { analysisFramePreviews } from './video-frame-analysis.js';
 import { processGenerationJob } from '../workers/generation.js';
 import { ok } from '../types.js';
 import { generationTaskTypes, taskStatuses, taskTransition, type TaskStatus, type TaskCommand } from './generation-state.js';
-import { clampProgress, normalizeTimeout, normalizeMaxRetries } from './generation-controls.js';
+import { clampProgress } from './generation-controls.js';
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
 import { publishOutboxEvent } from '../infrastructure/jobs/outbox.js';
-import { getGenerationDefaults } from './settings/service.js';
+import { accountForWorkspace, freeGenerationAccess, requireActive } from './billing/service.js';
+import { requireTrialAllowance, videoTrialUsage } from './video-trial.js';
 
-const fields = `id, workspace_id AS "workspaceId", task_type AS type, status, progress,
-  idempotency_key AS "idempotencyKey", product_id AS "productId", video_id AS "videoId",
-  input_asset_id AS "inputAssetId", output_asset_id AS "outputAssetId", parameters,
-  provider, model, prompt_version AS "promptVersion",
-  provider_request_id AS "providerRequestId", provider_result AS "providerResult",
-  cost_amount AS "costAmount", cost_currency AS "costCurrency",
-  created_by AS "createdBy", retry_count AS "retryCount",
-  timeout_seconds AS "timeoutSeconds", max_retries AS "maxRetries",
-  error_code AS "errorCode", error_message AS "errorMessage", created_at AS "createdAt", updated_at AS "updatedAt"`;
-
-type CreateTask = { type: string; inputAssetId?: string; productId?: string; videoId?: string; idempotencyKey: string; parameters?: Record<string, unknown>; async?: boolean; provider?: string; model?: string; promptVersion?: string; timeoutSeconds?: number; maxRetries?: number };
 type ListQuery = { page: number; pageSize: number; status?: string; statuses?: string; type?: string };
 
 const bodySchema = {
@@ -44,58 +36,13 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
   app.post<{ Body: CreateTask }>('/api/v1/generation-tasks', { schema: { body: {
     type: 'object', additionalProperties: false, required: ['type', 'idempotencyKey'], properties: {
       type: { type: 'string', enum: [...generationTaskTypes] }, idempotencyKey: { type: 'string', minLength: 1, maxLength: 128, pattern: '.*\\S.*' },
-      inputAssetId: uuidSchema, productId: uuidSchema, videoId: uuidSchema, parameters: { type: 'object' }, async: { type: 'boolean', default: false }, provider: { type: 'string', maxLength: 120 }, model: { type: 'string', maxLength: 120 }, promptVersion: { type: 'string', maxLength: 120 }, timeoutSeconds: { type: 'integer', minimum: 1, maximum: 86400 }, maxRetries: { type: 'integer', minimum: 0, maximum: 20 },
+      quoteId: uuidSchema, inputAssetId: uuidSchema, productId: uuidSchema, videoId: uuidSchema, parameters: { type: 'object' }, async: { type: 'boolean', default: false }, provider: { type: 'string', maxLength: 120 }, model: { type: 'string', maxLength: 120 }, promptVersion: { type: 'string', maxLength: 120 }, timeoutSeconds: { type: 'integer', minimum: 1, maximum: 86400 }, maxRetries: { type: 'integer', minimum: 0, maximum: 20 },
     },
   } } }, async (request, reply) => {
     const user = await workspaceUser(request, writerRoles);
     const body = request.body;
-    if (body.type === 'batch-fission') {
-      const defaults = await getGenerationDefaults(user.workspaceId);
-      const requested = Number(body.parameters?.count ?? 1);
-      if (Number.isFinite(requested) && requested > defaults.maxFissionCount) {
-        throw new HttpError(
-          400,
-          'FISSION_COUNT_EXCEEDS_LIMIT',
-          `当前设置最多允许 ${defaults.maxFissionCount} 条裂变素材`,
-        );
-      }
-    }
-    const parameters = JSON.stringify(body.parameters ?? {});
-    const timeoutSeconds = normalizeTimeout(body.timeoutSeconds);
-    const maxRetries = normalizeMaxRetries(body.maxRetries);
-    let effectiveProductId = body.productId ?? null;
-    let outcome = await withTransaction(async (client) => {
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [user.workspaceId + ':' + body.idempotencyKey]);
-      const existing = await client.query(`SELECT ${fields}, (task_type=$3 AND input_asset_id IS NOT DISTINCT FROM $4::uuid
-        AND product_id IS NOT DISTINCT FROM $5::uuid AND video_id IS NOT DISTINCT FROM $6::uuid
-        AND parameters=$7::jsonb) AS matches FROM generation_tasks WHERE workspace_id=$1 AND idempotency_key=$2`,
-        [user.workspaceId, body.idempotencyKey, body.type, body.inputAssetId ?? null, body.productId ?? null, body.videoId ?? null, parameters]);
-      if (existing.rows[0]) {
-        const { matches, ...task } = existing.rows[0];
-        if (!matches) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT');
-        return { task, created: false };
-      }
-      if (body.productId && !(await client.query("SELECT 1 FROM products WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, body.productId])).rowCount) throw new HttpError(404, 'PRODUCT_NOT_FOUND');
-      if (body.inputAssetId && !(await client.query("SELECT 1 FROM assets WHERE workspace_id=$1 AND id=$2 AND status='ready' AND deleted_at IS NULL FOR SHARE", [user.workspaceId, body.inputAssetId])).rowCount) throw new HttpError(404, 'ASSET_NOT_FOUND');
-      if (body.videoId) {
-        const video = await client.query(`SELECT v.product_id FROM video_materials v JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id
-          WHERE v.workspace_id=$1 AND v.id=$2 AND v.review_status='approved' AND a.status='ready' AND a.deleted_at IS NULL FOR SHARE OF v,a`, [user.workspaceId, body.videoId]);
-        if (!video.rowCount) throw new HttpError(404, 'VIDEO_NOT_AVAILABLE');
-        if (body.productId && video.rows[0].product_id !== body.productId) {
-          // Recommended fallback materials may come from another catalog item.
-          // Resolve to the source material's product so the generation chain stays consistent.
-          effectiveProductId = video.rows[0].product_id ?? null;
-        }
-      }
-      const result = await client.query(`INSERT INTO generation_tasks(workspace_id,input_asset_id,task_type,product_id,video_id,idempotency_key,parameters,provider,model,prompt_version,timeout_seconds,max_retries,created_by)
-        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13) RETURNING ${fields}`,
-        [user.workspaceId, body.inputAssetId ?? null, body.type, effectiveProductId, body.videoId ?? null, body.idempotencyKey, parameters, body.provider ?? null, body.model ?? null, body.promptVersion ?? null, timeoutSeconds, maxRetries, user.id]);
-      const task = result.rows[0];
-      await client.query("INSERT INTO generation_task_events(task_id,actor_user_id,action,to_status) VALUES($1,$2,'created','queued')", [task.id, user.id]);
-      await audit(client, user.workspaceId, user.id, 'task.create', 'generation_task', task.id, request.requestId);
-      return { task, created: true };
-    });
-    if (body.async === true && outcome.created) {
+    let outcome = await withTransaction(client => createGenerationTaskInTransaction(client, user, body, request.requestId));
+    if (outcome.dispatch && outcome.task.status === 'queued') {
       if (!isRedisConfigured()) {
         await processGenerationJob({
           data: {
@@ -110,14 +57,14 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
           updateProgress: async () => undefined,
         } as never);
         const refreshed = await query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2`, [outcome.task.id, user.workspaceId]);
-        outcome = { task: refreshed?.rows[0] ?? outcome.task, created: outcome.created };
+        outcome = { ...outcome, task: refreshed?.rows[0] ?? outcome.task };
       } else {
-        const queue = getQueue('generation');
-        if (!queue) throw new HttpError(503, 'ASYNC_UNAVAILABLE');
         try {
-          await queue.add('generation', { taskId: outcome.task.id, workspaceId: user.workspaceId, jobType: body.type, provider: body.provider ?? null, model: body.model ?? null, promptVersion: body.promptVersion ?? null }, { jobId: `generation-task:${outcome.task.id}` });
-        } catch {
-          throw new HttpError(503, 'ASYNC_UNAVAILABLE');
+          await enqueueGenerationTask(outcome.task);
+        } catch (error) {
+          request.log.error({ err: error, taskId: outcome.task.id }, 'Generation queue submission failed');
+          await recordGenerationEnqueueFailure(outcome.task.id, user.workspaceId);
+          throw new HttpError(503, 'ASYNC_UNAVAILABLE', '任务提交失败，后台队列暂时不可用，请稍后重试');
         }
       }
     }
@@ -161,7 +108,17 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
       FROM generation_versions
       WHERE task_id=$1 AND workspace_id=$2
       ORDER BY version DESC`, [request.params.id, user.workspaceId]);
-    return ok(request, result?.rows ?? []);
+    const rows = result?.rows ?? [];
+    const visual = rows.filter(row => row.origin !== 'manual-edit' && row.parameters?.analysisEvidence?.analysisBasis === 'video-frames');
+    if (visual.length) {
+      const frames = await analysisFramePreviews(user.workspaceId, request.params.id).catch(error => {
+        request.log.warn({ err: error }, 'Analysis frame previews unavailable');
+        return [];
+      });
+      for (const row of visual) row.parameters = { ...row.parameters,
+        analysisEvidence: { ...row.parameters.analysisEvidence, frames: row.parameters.analysisEvidence.frames.map((frame: { assetId: string }) => ({ ...frame, url: frames.find(item => item.assetId === frame.assetId)?.url })) } };
+    }
+    return ok(request, rows);
   });
 
   app.post<{ Params: { id: string }; Body: { parameters: Record<string, unknown>; provider?: string; model?: string; promptVersion?: string; inputAssetIds?: string[]; outputAssetIds?: string[]; cost?: number } }>('/api/v1/generation-tasks/:id/versions', { schema: { params: idParams, body: {
@@ -223,6 +180,21 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
         const found = await client.query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2 FOR UPDATE`, [request.params.id, user.workspaceId]);
         const current = found.rows[0];
         if (!current) throw new HttpError(404, 'TASK_NOT_FOUND');
+        if (['start','retry','cancel'].includes(command) && (await client.query('SELECT 1 FROM fission_batch_tasks WHERE task_id=$1',[current.id])).rowCount) {
+          throw new HttpError(409,'BATCH_CONTROL_REQUIRED','请在裂变批次中暂停后续任务或重试失败项');
+        }
+        if ((command === 'retry' || command === 'start') && current.type !== 'frame-analysis' && !user.canGenerateVideo) {
+          throw new HttpError(403, 'VIDEO_GENERATION_DISABLED', '管理员已关闭当前账号的视频生成权限');
+        }
+        const billed = Boolean((await client.query('SELECT 1 FROM billing_reservations WHERE task_id=$1', [current.id])).rowCount);
+        if (billed && command !== 'cancel') {
+          throw new HttpError(409, 'BILLING_WORKER_CONTROLLED', '收费任务由后台执行；重试需重新确认报价并创建新任务，待核对额度请联系平台处理');
+        }
+        if (command === 'retry' || command === 'start') {
+          const account = await accountForWorkspace(client, user.workspaceId, true);
+          if (account && !await freeGenerationAccess(client, user, account)) requireActive(account);
+          if (!['product-video', 'batch-fission'].includes(current.type)) requireTrialAllowance(await videoTrialUsage(client, current.createdBy ?? user.id, user.workspaceId));
+        }
         const spec = taskTransition(current.status as TaskStatus, command as TaskCommand);
         if (!spec) throw new HttpError(409, 'INVALID_TRANSITION', `Task cannot move from ${current.status} for ${command}`);
         if (current.status === spec.to) return current;
@@ -243,7 +215,8 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
         const promptVersion = typeof body.promptVersion === 'string' ? body.promptVersion : current.promptVersion;
 
         const updated = await client.query(`UPDATE generation_tasks SET status=$3, updated_at=now(),
-          progress=CASE WHEN $3='succeeded' THEN 100 ELSE progress END,
+          progress=CASE WHEN $3='succeeded' THEN 100 WHEN $3='queued' THEN 0 ELSE progress END,
+          started_at=CASE WHEN $3='queued' THEN NULL ELSE started_at END,
           retry_count=retry_count + CASE WHEN $3='queued' THEN 1 ELSE 0 END,
           output_asset_id=CASE WHEN $3='succeeded' THEN $4::uuid ELSE output_asset_id END,
           provider=$5, model=$6, prompt_version=$7,
@@ -275,7 +248,7 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
                 : command === 'cancel'
                   ? outboxEventTypes.generationCancelled
                   : outboxEventTypes.generationStarted,
-          idempotencyKey: outboxIdempotencyKey('generation.task', current.id, spec.to, String(current.status)),
+          idempotencyKey: outboxIdempotencyKey('generation.task', current.id, spec.to, String(current.status), String(updated.rows[0].retryCount)),
           payload: {
             taskId: current.id,
             taskType: current.type,
@@ -290,6 +263,34 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
         return updated.rows[0];
       });
       if (committedEvent) await publishOutboxEvent(committedEvent);
+      if (command === 'retry' && committedEvent) {
+        const refreshed = await query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2`, [task.id, user.workspaceId]);
+        const latestTask = refreshed?.rows[0] ?? task;
+        if (isRedisConfigured()) {
+          try {
+            await enqueueGenerationTask(latestTask);
+          } catch (error) {
+            request.log.error({ err: error, taskId: latestTask.id }, 'Generation retry submission failed');
+            await recordGenerationEnqueueFailure(latestTask.id, user.workspaceId);
+            throw new HttpError(503, 'ASYNC_UNAVAILABLE', '重试任务未能提交，请稍后重试');
+          }
+        } else {
+          await processGenerationJob({
+            data: {
+              taskId: latestTask.id,
+              workspaceId: latestTask.workspaceId,
+              jobType: latestTask.type,
+              provider: latestTask.provider ?? null,
+              model: latestTask.model ?? null,
+              promptVersion: latestTask.promptVersion ?? null,
+            },
+            log: async () => undefined,
+            updateProgress: async () => undefined,
+          } as never);
+        }
+        const finalTask = await query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2`, [latestTask.id, user.workspaceId]);
+        return ok(request, finalTask?.rows[0] ?? latestTask);
+      }
       return ok(request, task);
     });
   }

@@ -4,6 +4,8 @@ import { HttpError, workspaceUser, writerRoles, uuidSchema, idParams, pageProper
 import { ok } from '../types.js';
 import { buildAnalyticsCsv, type AnalyticsExportMeta } from './analytics-export.js';
 import { executeSavedMetricView, validateSavedMetricViewConfig } from './metric-query.js';
+import { loadSelectionVideoContext } from './video-selection-context.js';
+import { VIDEO_MATERIAL_AVAILABLE_SQL } from './material-availability.js';
 
 const fields = `id, workspace_id AS "workspaceId", name, view_type AS "viewType", config,
   created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`;
@@ -54,6 +56,13 @@ function escapeCsv(value: string | number): string {
   return text;
 }
 
+async function resolveViewConfig(workspaceId: string, config: Record<string, unknown>) {
+  const sourceId = config.productId ?? config.product;
+  if (typeof sourceId !== 'string' || !sourceId.trim()) return config;
+  const [context] = await loadSelectionVideoContext(workspaceId, [sourceId.trim()]);
+  return { ...config, productId: context.productId, ...(config.product !== undefined ? { product: context.productId } : {}) };
+}
+
 export async function registerAnalyticsViewRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>('/api/v1/analytics/views/:id', { schema: { params: idParams } }, async (request) => {
     const user = await workspaceUser(request);
@@ -76,14 +85,15 @@ export async function registerAnalyticsViewRoutes(app: FastifyInstance) {
   app.put<{ Params: { id: string }; Body: UpdateBody }>('/api/v1/analytics/views/:id', { schema: { params: idParams, body: updateSchema } }, async (request) => {
     const user = await workspaceUser(request, writerRoles);
     const body = request.body;
-    if (body.config) validateSavedMetricViewConfig(body.config, body.viewType);
+    const config = body.config ? await resolveViewConfig(user.workspaceId, body.config) : undefined;
+    if (config) validateSavedMetricViewConfig(config, body.viewType);
     const outcome = await withTransaction(async (client) => {
       const updated = await client.query(
         `UPDATE chart_views
             SET name=COALESCE($3,name), view_type=COALESCE($4,view_type), config=COALESCE($5::jsonb,config), updated_at=now()
           WHERE id=$1 AND workspace_id=$2
           RETURNING ${fields}`,
-        [request.params.id, user.workspaceId, body.name?.trim() ?? null, body.viewType ?? null, body.config ? JSON.stringify(body.config) : null],
+        [request.params.id, user.workspaceId, body.name?.trim() ?? null, body.viewType ?? null, config ? JSON.stringify(config) : null],
       );
       if (!updated.rowCount) throw new HttpError(404, 'CHART_VIEW_NOT_FOUND');
       await audit(client, user.workspaceId, user.id, 'analytics_view.update', 'chart_view', request.params.id, request.requestId);
@@ -120,7 +130,8 @@ export async function registerAnalyticsViewRoutes(app: FastifyInstance) {
   app.post<{ Body: CreateBody }>('/api/v1/analytics/views', { schema: { body: createSchema } }, async (request, reply) => {
     const user = await workspaceUser(request, writerRoles);
     const body = request.body;
-    validateSavedMetricViewConfig(body.config, body.viewType);
+    const config = await resolveViewConfig(user.workspaceId, body.config);
+    validateSavedMetricViewConfig(config, body.viewType);
     const outcome = await withTransaction(async (client) => {
       const result = await client.query(
         `INSERT INTO chart_views(workspace_id,name,view_type,config,created_by)
@@ -128,7 +139,7 @@ export async function registerAnalyticsViewRoutes(app: FastifyInstance) {
          ON CONFLICT (workspace_id, name)
          DO UPDATE SET view_type=EXCLUDED.view_type, config=EXCLUDED.config, updated_at=now()
          RETURNING ${fields}`,
-        [user.workspaceId, body.name.trim(), body.viewType, JSON.stringify(body.config), user.id],
+        [user.workspaceId, body.name.trim(), body.viewType, JSON.stringify(config), user.id],
       );
       const row = result.rows[0];
       await audit(client, user.workspaceId, user.id, 'analytics_view.upsert', 'chart_view', row.id, request.requestId);
@@ -149,36 +160,37 @@ export async function registerAnalyticsViewRoutes(app: FastifyInstance) {
     return ok(request, result);
   });
 
-  app.get<{ Querystring: { period?: '7d' | '30d' } }>('/api/v1/analytics/export', {
+  app.get<{ Querystring: { period?: '7d' | '30d'; productId?: string } }>('/api/v1/analytics/export', {
     schema: {
       querystring: {
         type: 'object',
         additionalProperties: false,
-        properties: { period: { type: 'string', enum: ['7d', '30d'] } },
+        properties: { period: { type: 'string', enum: ['7d', '30d'] }, productId: { type: 'string', minLength: 1, maxLength: 256 } },
       },
     },
   }, async (request, reply) => {
     const user = await workspaceUser(request);
     const days = request.query?.period === '30d' ? 30 : 7;
+    const pid = request.query.productId ? (await loadSelectionVideoContext(user.workspaceId, [request.query.productId]))[0].productId : null;
 
     const result = await query<{ id: string; name: string; budget: string; spend: string; gmv: string; status: string; createdAt: string }>(
       `SELECT id, name, budget::text AS budget, spend::text AS spend, gmv::text AS gmv, status, created_at::text AS "createdAt"
          FROM campaigns
-        WHERE workspace_id=$1 AND created_at >= now() - ($2::int || ' days')::interval
+        WHERE workspace_id=$1 AND created_at >= now() - ($2::int || ' days')::interval AND ($3::uuid IS NULL OR product_id=$3)
         ORDER BY created_at DESC`,
-      [user.workspaceId, days],
+      [user.workspaceId, days, pid],
     );
 
     const rows = result?.rows ?? [];
     const metaRow = await query<{ orders: string; clicks: string; budget: string; spend: string; approved: string; tasks: string }>(
       `SELECT
-         (SELECT count(*) FROM orders o WHERE o.workspace_id=$1 AND coalesce(o.ordered_at,o.created_at) >= now() - ($2::int || ' days')::interval)::text AS orders,
-         (SELECT coalesce(sum(coalesce((cm.metrics->>'clicks')::numeric,0)),0) FROM campaign_metrics cm JOIN campaigns c ON c.id=cm.campaign_id AND c.workspace_id=cm.workspace_id WHERE cm.workspace_id=$1 AND cm.created_at >= now() - ($2::int || ' days')::interval)::text AS clicks,
-         (SELECT coalesce(sum(coalesce(nullif(c.total_budget,0),c.budget)),0) FROM campaigns c WHERE c.workspace_id=$1 AND c.created_at >= now() - ($2::int || ' days')::interval)::text AS budget,
-         (SELECT coalesce(sum(c.spend),0) FROM campaigns c WHERE c.workspace_id=$1 AND c.created_at >= now() - ($2::int || ' days')::interval)::text AS spend,
-         (SELECT count(*) FROM video_materials vm WHERE vm.workspace_id=$1 AND vm.review_status='approved' AND vm.created_at >= now() - ($2::int || ' days')::interval)::text AS approved,
-         (SELECT count(*) FROM generation_tasks gt WHERE gt.workspace_id=$1 AND gt.status='succeeded' AND gt.created_at >= now() - ($2::int || ' days')::interval)::text AS tasks`,
-      [user.workspaceId, days],
+         (SELECT count(*) FROM orders o WHERE o.workspace_id=$1 AND ($3::uuid IS NULL OR o.product_id=$3) AND coalesce(o.ordered_at,o.created_at) >= now() - ($2::int || ' days')::interval)::text AS orders,
+         (SELECT coalesce(sum(coalesce((cm.metrics->>'clicks')::numeric,0)),0) FROM campaign_metrics cm JOIN campaigns c ON c.id=cm.campaign_id AND c.workspace_id=cm.workspace_id WHERE cm.workspace_id=$1 AND ($3::uuid IS NULL OR c.product_id=$3) AND cm.period_end >= current_date - $2::int)::text AS clicks,
+         (SELECT coalesce(sum(coalesce(nullif(c.total_budget,0),c.budget)),0) FROM campaigns c WHERE c.workspace_id=$1 AND ($3::uuid IS NULL OR c.product_id=$3) AND c.created_at >= now() - ($2::int || ' days')::interval)::text AS budget,
+         (SELECT coalesce(sum(c.spend),0) FROM campaigns c WHERE c.workspace_id=$1 AND ($3::uuid IS NULL OR c.product_id=$3) AND c.created_at >= now() - ($2::int || ' days')::interval)::text AS spend,
+         (SELECT count(*) FROM video_materials vm JOIN assets a ON a.id=vm.asset_id AND a.workspace_id=vm.workspace_id WHERE vm.workspace_id=$1 AND ($3::uuid IS NULL OR vm.product_id=$3) AND ${VIDEO_MATERIAL_AVAILABLE_SQL} AND vm.created_at >= now() - ($2::int || ' days')::interval)::text AS approved,
+         (SELECT count(*) FROM generation_tasks gt WHERE gt.workspace_id=$1 AND ($3::uuid IS NULL OR gt.product_id=$3) AND gt.status='succeeded' AND gt.created_at >= now() - ($2::int || ' days')::interval)::text AS tasks`,
+      [user.workspaceId, days, pid],
     );
     const metrics = metaRow?.rows[0];
     const toNumber = (value: string | undefined) => Number(value ?? 0) || 0;
@@ -189,8 +201,8 @@ export async function registerAnalyticsViewRoutes(app: FastifyInstance) {
     const approvedCount = toNumber(metrics?.approved);
     const taskCount = toNumber(metrics?.tasks);
     const viewsFallback = await query<{ views: string }>(
-      `SELECT coalesce(sum(vm.views),0)::text AS views FROM video_materials vm WHERE vm.workspace_id=$1 AND vm.review_status='approved' AND vm.created_at >= now() - ($2::int || ' days')::interval`,
-      [user.workspaceId, days],
+      `SELECT coalesce(sum(vm.views),0)::text AS views FROM video_materials vm JOIN assets a ON a.id=vm.asset_id AND a.workspace_id=vm.workspace_id WHERE vm.workspace_id=$1 AND ($3::uuid IS NULL OR vm.product_id=$3) AND ${VIDEO_MATERIAL_AVAILABLE_SQL} AND vm.created_at >= now() - ($2::int || ' days')::interval`,
+      [user.workspaceId, days, pid],
     );
     const views = toNumber(viewsFallback?.rows[0]?.views);
     const conversionBase = clicks > 0 ? clicks : views;

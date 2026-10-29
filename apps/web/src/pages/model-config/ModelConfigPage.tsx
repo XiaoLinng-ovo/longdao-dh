@@ -11,12 +11,11 @@ export function ModelConfigPage() {
       <PageHeader
         eyebrow="平台配置"
         title="AI 大模型配置"
-        description="配置 OpenAI 兼容协议的大模型服务，保存后用于驱动选品、素材、内容裂变与智能投流生成。"
+        
       />
       <section className="card">
-        <div className="card-header"><div><h3>管理员配置范围</h3><span>单超级管理员模式</span></div></div>
+        <div className="card-header"><div><h3>管理员配置范围</h3></div></div>
         <div className="card-body">
-          <p className="state-text">平台当前不提供工作空间、成员邀请或站内角色切换。不同权限账号请退出当前账号后重新登录。</p>
         </div>
       </section>
       <AiModelConfigSection />

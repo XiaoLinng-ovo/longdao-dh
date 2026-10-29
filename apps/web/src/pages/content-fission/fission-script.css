@@ -1,0 +1,61 @@
+.app .fission-logic { margin: 18px 0; min-width: 0; }
+.app .fission-logic h4, .app .fission-production-tips h4 { margin: 0 0 12px; font-size: 15px; line-height: 1.5; color: #26332f; }
+.app .fission-logic ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.app .fission-logic li { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.7; }
+.app .fission-logic-number { display: grid; place-items: center; flex: 0 0 24px; height: 24px; border-radius: 4px; color: #237862; background: #edf6f1; font-variant-numeric: tabular-nums; }
+.app .fission-logic li > div { min-width: 0; overflow-wrap: anywhere; }
+.app .fission-logic time { margin-left: 10px; color: #6c7780; font-size: 12px; }
+.app .fission-logic p { margin: 2px 0 0; white-space: pre-wrap; }
+.app .fission-script-table { min-width: 0; width: 100%; overflow-x: auto; border: 1px solid #dde4e7; border-radius: 4px; margin: 14px 0; }
+.app .fission-script-table:focus-visible { outline: 2px solid #237862; outline-offset: 2px; }
+.app .fission-script-table table { width: 100%; min-width: 780px; table-layout: fixed; border-collapse: collapse; font-size: 13px; line-height: 1.75; }
+.app .fission-script-table .script-time-column { width: 15%; }
+.app .fission-script-table .script-analysis-column { width: 23%; }
+.app .fission-script-table .script-visual-column { width: 32%; }
+.app .fission-script-table .script-voice-column { width: 30%; }
+.app .fission-script-table th { padding: 11px 12px; text-align: left; background: #edf3f1; color: #344b43; font-size: 12px; font-weight: 600; white-space: normal; }
+.app .fission-script-table td { padding: 14px 12px; border-top: 1px solid #e0e5e8; border-right: 1px solid #e8edef; text-align: left; vertical-align: top; overflow-wrap: anywhere; white-space: normal; }
+.app .fission-script-table td:last-child { border-right: 0; }
+.app .fission-script-table tbody tr:nth-child(even) { background: #fafbfc; }
+.app .fission-script-table p { margin: 0 0 7px; white-space: pre-wrap; }
+.app .fission-script-table p:last-child { margin-bottom: 0; }
+.app .fission-script-table time { display: block; color: #237862; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.app .fission-script-index { display: block; margin-bottom: 4px; color: #8b969e; font-size: 11px; }
+.app .fission-script-stage { display: block; margin-top: 6px; color: #526d63; font-size: 12px; }
+.app .fission-script-table figure { margin: 0 0 10px; }
+.app .fission-script-table figure img { display: block; width: 78px; height: 104px; object-fit: contain; background: #eef1f2; border-radius: 3px; }
+.app .fission-script-table figcaption { margin-top: 4px; color: #71818a; font-size: 11px; }
+.app .fission-script-voice { color: #29343b; }
+.app .fission-script-subtitle { color: #237862; font-size: 12px; }
+.app .fission-script-empty { color: #87929a; font-size: 12px; line-height: 1.7; }
+.app .fission-production-tips { padding: 18px 0 0; margin: 18px 0 4px; border-top: 1px solid #dfe6e4; }
+.app .fission-production-tips h4 { display: flex; gap: 7px; align-items: center; color: #237862; }
+.app .fission-production-tips ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 12px; }
+.app .fission-production-tips li { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 12px; line-height: 1.7; font-size: 13px; }
+.app .fission-production-tips li > span { color: #607c70; font-size: 12px; }
+.app .fission-production-tips p { margin: 3px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.app .fission-pipeline-results.is-unified { display: block; }
+.app .fission-pipeline-results.is-unified > .transcript-review { margin-top: 18px; }
+.app .fission-script-table .transcript-review-timing { flex-direction: column; align-items: flex-start; }
+.app .fission-script-table .transcript-review-timing input { width: 90px; }
+.app .fission-script-table textarea { display: block; width: 100%; min-height: 84px; resize: vertical; padding: 8px; font-size: 13px; line-height: 1.7; }
+.app .fission-script-table .transcript-review-time { white-space: normal; text-align: left; color: #237862; }
+.app .fission-script-table .transcript-review-remove { margin-top: 8px; }
+.app .fission-script-table details { font-size: 12px; color: #71818a; }
+.app .fission-script-table summary { cursor: pointer; }
+.app .fission-model-user-status { margin: 10px 0 14px; color: #607c70; font-size: 12px; line-height: 1.7; }
+.app .storyboard-actions { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0 4px; padding-top:14px; border-top:1px solid #e4e9eb; }
+.app .storyboard-edit-panel { display:grid; gap:12px; margin-top:16px; padding:16px; border:1px solid #d8e3df; border-radius:6px; background:#f8fbfa; }
+.app .storyboard-edit-panel label { display:grid; gap:6px; color:#526b76; font-size:12px; }
+.app .storyboard-edit-panel input, .app .storyboard-edit-panel textarea { width:100%; min-width:0; padding:8px 10px; border:1px solid #d5dfe2; border-radius:5px; background:#fff; font:inherit; line-height:1.6; }
+.app .storyboard-edit-panel textarea { min-height:64px; resize:vertical; }
+.app .storyboard-edit-panel fieldset { display:grid; gap:10px; margin:0; padding:12px; border:1px solid #dde6e4; border-radius:5px; background:#fff; }
+.app .storyboard-edit-panel legend { padding:0 5px; color:#237862; font-size:12px; font-weight:600; }
+.app .fission-visual-adjustment { margin-top: 16px; }
+.app .fission-visual-adjustment > summary { padding: 10px 0; font-size: 13px; color: #65727b; cursor: pointer; }
+.app .fission-visual-adjustment > .card { margin-top: 8px; }
+@media (max-width: 600px) {
+  .app .fission-production-tips li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .app .fission-script-table table { min-width: 740px; }
+  .app .fission-script-table td { padding: 10px; }
+}

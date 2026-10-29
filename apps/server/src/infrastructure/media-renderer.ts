@@ -142,6 +142,10 @@ function runFfmpeg(args: string[], cwd: string): Promise<void> {
   });
 }
 
+export async function verifyVideoRenderer(): Promise<void> {
+  await runFfmpeg(['-version'], tmpdir());
+}
+
 /**
  * 真实视频合成：每个场景先用 sharp 渲染成 PNG，再由 ffmpeg 做轻微推镜并拼接，
  * 输出 H.264 + yuv420p，浏览器可直接播放。
@@ -149,6 +153,7 @@ function runFfmpeg(args: string[], cwd: string): Promise<void> {
 export async function renderProductVideo(input: {
   scenes: VideoScene[];
   options: RenderVideoOptions;
+  exactDuration?: boolean;
 }): Promise<RenderedMedia> {
   const width = input.options.width ?? 720;
   const height = input.options.height ?? 1280;
@@ -159,6 +164,10 @@ export async function renderProductVideo(input: {
   try {
     const perSceneSeconds = Math.max(1, seconds / scenes.length);
     const framesPerScene = Math.max(1, Math.round(perSceneSeconds * fps));
+    const targetFrames = Math.round(seconds * fps);
+    const sceneFrames = scenes.map((_, index) => input.exactDuration
+      ? Math.floor(targetFrames / scenes.length) + (index < targetFrames % scenes.length ? 1 : 0)
+      : framesPerScene);
     const scenePaths: string[] = [];
     for (let index = 0; index < scenes.length; index += 1) {
       const rendered = await renderSceneImage({
@@ -175,7 +184,7 @@ export async function renderProductVideo(input: {
     const args = ['-y'];
     for (const scenePath of scenePaths) args.push('-i', scenePath);
     const filters = scenePaths
-      .map((_, index) => `[${index}:v]scale=${width}:${height},zoompan=z='min(zoom+0.0012,1.15)':d=${framesPerScene}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${width}x${height}:fps=${fps},format=yuv420p[v${index}]`)
+      .map((_, index) => `[${index}:v]scale=${width}:${height},zoompan=z='min(zoom+0.0012,1.15)':d=${sceneFrames[index]}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${width}x${height}:fps=${fps},format=yuv420p[v${index}]`)
       .join(';');
     const concatInputs = scenePaths.map((_, index) => `[v${index}]`).join('');
     const filterComplex = `${filters};${concatInputs}concat=n=${scenePaths.length}:v=1:a=0[out]`;
@@ -196,7 +205,7 @@ export async function renderProductVideo(input: {
 
     const buffer = await readFile(outputPath);
     const poster = await renderSceneImage({ scene: scenes[0], seed: `poster-${scenes[0].headline}`, width, height });
-    const totalFrames = framesPerScene * scenePaths.length;
+    const totalFrames = sceneFrames.reduce((sum, frames) => sum + frames, 0);
     return {
       buffer,
       mimeType: 'video/mp4',

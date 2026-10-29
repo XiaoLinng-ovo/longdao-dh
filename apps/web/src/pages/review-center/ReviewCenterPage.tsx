@@ -1,5 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import './review-center.css';
+import { GenerationProgress, GenerationStatus } from '../../components/GenerationStatus';
+import { advertisingEnabled } from '../../app/module-visibility';
 import { apiClient, apiMode } from '../../services/api-client';
 import { useRole } from '../../features/auth/useRole';
 import { can, PERMISSIONS } from '../../features/auth/permissions';
@@ -13,54 +16,43 @@ import {
   useCampaignsQuery,
   useReviewGenerationsQuery,
   useReviewsSummaryQuery,
-  useReviewVideosQuery,
   useAdAccountsQuery,
 } from '../../services/data/query-hooks';
 
 const categoryLabel: Record<string, string> = {
-  video: '视频素材审核',
   campaign: '投流计划审核',
-  generation: '生成任务审核',
 };
 
 export function ReviewCenterPage() {
   const { role } = useRole();
   const { client } = usePlatformDataContext();
   const queryClient = useQueryClient();
-  const summaryQuery = useReviewsSummaryQuery();
+  const summaryQuery = useReviewsSummaryQuery({ enabled: advertisingEnabled });
   const costQuery = useAiCostQuery();
-  const videosQuery = useReviewVideosQuery();
-  const campaignsQuery = useReviewCampaignsQuery();
-  const approvedCampaignsQuery = useCampaignsQuery({ enabled: apiMode === 'server' });
-  const adAccountsQuery = useAdAccountsQuery({ input: { status: 'active' }, enabled: apiMode === 'server' });
+  const campaignsQuery = useReviewCampaignsQuery({ enabled: advertisingEnabled });
+  const approvedCampaignsQuery = useCampaignsQuery({ enabled: advertisingEnabled && apiMode === 'server' });
+  const adAccountsQuery = useAdAccountsQuery({ input: { status: 'active' }, enabled: advertisingEnabled && apiMode === 'server' });
   const generationsQuery = useReviewGenerationsQuery();
-  const approvedVideosQuery = useVideoMaterialsQuery({ filters: { reviewStatus: 'approved' }, enabled: apiMode === 'server' });
-  const campaignProductsQuery = useProductsQuery({ filters: {}, enabled: apiMode === 'server' });
-  const campaignVideosQuery = useVideoMaterialsQuery({ filters: {}, enabled: apiMode === 'server' });
+  const readyVideosQuery = useVideoMaterialsQuery({ filters: {}, enabled: advertisingEnabled && apiMode === 'server' });
+  const campaignProductsQuery = useProductsQuery({ filters: {}, enabled: advertisingEnabled && apiMode === 'server' });
+  const campaignVideosQuery = useVideoMaterialsQuery({ filters: {}, enabled: advertisingEnabled && apiMode === 'server' });
   const [draftMessage, setDraftMessage] = useState('');
   const [creatingCampaignId, setCreatingCampaignId] = useState<string | null>(null);
   const canReview = can(role, PERMISSIONS.settingsManage);
   const summary = summaryQuery.data;
+  const visibleCategories = summary?.categories.filter((item) => advertisingEnabled && item.type === 'campaign') ?? [];
   const productNameMap = new Map((campaignProductsQuery.data ?? []).map((item) => [item.id, item.name]));
   const videoTitleMap = new Map((campaignVideosQuery.data ?? []).map((item) => [item.id, item.title]));
 
   const invalidateReviewData = () => {
     void queryClient.invalidateQueries({ queryKey: ['platform-data', 'reviews-summary'] });
-    void queryClient.invalidateQueries({ queryKey: ['platform-data', 'review-videos'] });
     void queryClient.invalidateQueries({ queryKey: ['platform-data', 'video-materials'] });
+    void queryClient.invalidateQueries({ queryKey: ['platform-data', 'fission-source'] });
     void queryClient.invalidateQueries({ queryKey: ['platform-data', 'review-campaigns'] });
     void queryClient.invalidateQueries({ queryKey: ['platform-data', 'campaigns', 'all'] });
     void queryClient.invalidateQueries({ queryKey: ['platform-data', 'review-generations'] });
   };
 
-  const approveVideoMutation = useMutation({
-    mutationFn: (id: string) => client.reviews.approveVideo(id),
-    onSuccess: invalidateReviewData,
-  });
-  const rejectVideoMutation = useMutation({
-    mutationFn: (input: { id: string; reason: string }) => client.reviews.rejectVideo(input.id, input.reason),
-    onSuccess: invalidateReviewData,
-  });
   const approveCampaignMutation = useMutation({
     mutationFn: (id: string) => client.reviews.approveCampaign(id),
     onSuccess: invalidateReviewData,
@@ -81,13 +73,9 @@ export function ReviewCenterPage() {
     mutationFn: (id: string) => apiClient.generationTasks.retry(id),
     onSuccess: invalidateReviewData,
   });
+  const mutationError = [approveCampaignMutation.error, rejectCampaignMutation.error, withdrawCampaignMutation.error, cancelGenerationTaskMutation.error, retryGenerationTaskMutation.error].find(Boolean);
 
 
-
-  const mutateReviewVideo = (id: string, action: 'approve' | 'reject', reason?: string) => {
-    if (action === 'approve') void approveVideoMutation.mutateAsync(id).catch(() => undefined);
-    else void rejectVideoMutation.mutateAsync({ id, reason: reason ?? '' }).catch(() => undefined);
-  };
 
   const mutateReviewCampaign = (id: string, action: 'approve' | 'reject', reason?: string) => {
     if (action === 'approve') void approveCampaignMutation.mutateAsync(id).catch(() => undefined);
@@ -125,39 +113,39 @@ export function ReviewCenterPage() {
   };
 
   return (
-    <div className="page-card">
+    <div className="page-card review-center-page run-monitor">
       <div className="page-header">
         <div>
-          <span className="eyebrow">审核与成本中心</span>
-          <h2>待审核队列与 AI 成本分析</h2>
-          <p>统一掌握视频、投流和生成任务的待审核数量，并查看 AI 成本、成功率和失败任务。</p>
+          <span className="eyebrow">{advertisingEnabled ? '审核与成本中心' : '任务与成本中心'}</span>
+          <h2>{advertisingEnabled ? '投流审核与 AI 成本分析' : '生成任务与 AI 成本分析'}</h2>
+
         </div>
       </div>
 
-      {summaryQuery.isLoading && <div className="state-page" role="status">正在加载审核汇总...</div>}
-      {summaryQuery.isError && !summaryQuery.isLoading && <div className="state-page error" role="alert">审核汇总暂时无法加载，请稍后重试。</div>}
-      {!summaryQuery.isLoading && !summaryQuery.isError && summary && (
+      {advertisingEnabled && summaryQuery.isLoading && <div className="state-page" role="status">正在加载审核汇总...</div>}
+      {advertisingEnabled && summaryQuery.isError && !summaryQuery.isLoading && <div className="state-page error" role="alert">审核汇总暂时无法加载，请稍后重试。</div>}
+      {advertisingEnabled && !summaryQuery.isLoading && !summaryQuery.isError && summary && (
         <div className="metric-grid">
-          {summary.categories.map((item) => (
-            <div className="metric-card" key={item.type}><span>{categoryLabel[item.type] ?? item.type}</span><strong>{item.count}</strong></div>
+          {visibleCategories.map((item) => (
+            <div className="metric-card" data-tone={item.type} key={item.type}><span>{categoryLabel[item.type] ?? item.type}</span><strong>{item.count}</strong></div>
           ))}
-          <div className="metric-card"><span>待处理总数</span><strong>{summary.total}</strong></div>
+          <div className="metric-card" data-tone="total"><span>待处理总数</span><strong>{visibleCategories.reduce((total, item) => total + item.count, 0)}</strong></div>
         </div>
       )}
 
-      {apiMode === 'server' ? (
+      {advertisingEnabled && apiMode === 'server' ? (
         <>
         <div className="table-panel">
-          <div className="table-heading"><strong>已通过视频素材</strong><span>审核通过后可直接用于智能投流</span></div>
+          <div className="table-heading"><strong>可用视频素材</strong></div>
           {draftMessage ? <div className="status blue" role="status">{draftMessage}</div> : null}
-          {approvedVideosQuery.isLoading ? <div className="state-page" role="status">正在加载已通过素材...</div> : null}
-          {approvedVideosQuery.isError && !approvedVideosQuery.isLoading ? <div className="state-page error" role="alert">已通过素材加载失败。</div> : null}
-          {!approvedVideosQuery.isLoading && !approvedVideosQuery.isError && approvedVideosQuery.data ? (
-            approvedVideosQuery.data.length ? (
+          {readyVideosQuery.isLoading ? <div className="state-page" role="status">正在加载可用素材...</div> : null}
+          {readyVideosQuery.isError && !readyVideosQuery.isLoading ? <div className="state-page error" role="alert">可用素材加载失败。</div> : null}
+          {!readyVideosQuery.isLoading && !readyVideosQuery.isError && readyVideosQuery.data ? (
+            readyVideosQuery.data.filter((video) => video.assetId && video.sourceUrl && video.mediaRendered !== false).length ? (
               <table>
                 <thead><tr><th>素材</th><th>商品</th><th>达人</th><th>平台</th><th>操作</th></tr></thead>
                 <tbody>
-                  {approvedVideosQuery.data.slice(0, 5).map((video) => (
+                  {readyVideosQuery.data.filter((video) => video.assetId && video.sourceUrl && video.mediaRendered !== false).slice(0, 5).map((video) => (
                     <tr key={video.id}>
                       <td>{video.title}</td>
                       <td>{productNameMap.get(video.productId) ?? video.productId}</td>
@@ -171,12 +159,12 @@ export function ReviewCenterPage() {
                   ))}
                 </tbody>
               </table>
-            ) : <div className="empty" role="status">暂无已通过视频素材，请先在下方通过裂变素材</div>
+            ) : <div className="empty" role="status">暂无已入库的可用视频素材</div>
           ) : null}
         </div>
 
         <div className="table-panel">
-          <div className="table-heading"><strong>已通过投流计划</strong><span>审核通过后可直接投放</span></div>
+          <div className="table-heading"><strong>已通过投流计划</strong></div>
           {approvedCampaignsQuery.isLoading ? <div className="state-page" role="status">正在加载已通过投流计划...</div> : null}
           {approvedCampaignsQuery.isError && !approvedCampaignsQuery.isLoading ? <div className="state-page error" role="alert">已通过投流计划加载失败。</div> : null}
           {!approvedCampaignsQuery.isLoading && !approvedCampaignsQuery.isError && approvedCampaignsQuery.data ? (
@@ -190,7 +178,7 @@ export function ReviewCenterPage() {
                       <td>{productNameMap.get(campaign.productId) ?? campaign.productId}</td>
                       <td>{videoTitleMap.get(campaign.videoId) ?? campaign.videoId}</td>
                       <td>¥{campaign.budget.toLocaleString()}</td>
-                      <td>待投放</td>
+                      <td><GenerationStatus status="ready">待投放</GenerationStatus></td>
                       <td><a className="btn" href="/adflow">去投流投放</a></td>
                     </tr>
                   ))}
@@ -203,39 +191,8 @@ export function ReviewCenterPage() {
       </>
       ) : null}
 
-      <div className="table-panel">
-        <div className="table-heading"><strong>待审核视频素材</strong><span>仅平台管理员可执行通过或驳回</span></div>
-        {videosQuery.isLoading && <div className="state-page" role="status">正在加载待审核视频...</div>}
-        {videosQuery.isError && !videosQuery.isLoading && <div className="state-page error" role="alert">待审核视频加载失败。</div>}
-        {!videosQuery.isLoading && !videosQuery.isError && videosQuery.data && (
-          videosQuery.data.length ? (
-            <table>
-              <thead><tr><th>素材</th><th>达人</th><th>平台</th><th>播放</th><th>转化率</th><th>生成内容摘要</th>{canReview ? <th>操作</th> : null}</tr></thead>
-              <tbody>
-                {videosQuery.data.map((video) => (
-                  <tr key={video.id}>
-                    <td>{video.title}</td>
-                    <td>{video.creatorName}</td>
-                    <td>{video.platform}</td>
-                    <td>{video.views}</td>
-                    <td>{video.conversionRate}%</td>
-                    <td title={video.copyrightHint || video.spokenScript || ""}>{video.publishCopy || video.spokenScript || video.scriptHooks?.join(" / ") || "—"}</td>
-                    {canReview ? (
-                      <td>
-                        <button className="btn" onClick={() => mutateReviewVideo(video.id, 'approve')}>通过</button>
-                        <button className="btn ghost" onClick={() => { const reason = window.prompt('请输入驳回原因'); if (reason) mutateReviewVideo(video.id, 'reject', reason); }}>驳回</button>
-                      </td>
-                    ) : null}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : <div className="empty" role="status">暂无待审核视频素材</div>
-        )}
-      </div>
-
-      <div className="table-panel">
-        <div className="table-heading"><strong>待审核投流计划</strong><span>仅平台管理员可执行通过或驳回</span></div>
+      {advertisingEnabled && <div className="table-panel">
+        <div className="table-heading"><strong>待审核投流计划</strong></div>
         {campaignsQuery.isLoading && <div className="state-page" role="status">正在加载待审核投流计划...</div>}
         {campaignsQuery.isError && !campaignsQuery.isLoading && <div className="state-page error" role="alert">待审核投流计划加载失败。</div>}
         {!campaignsQuery.isLoading && !campaignsQuery.isError && campaignsQuery.data && (
@@ -249,7 +206,7 @@ export function ReviewCenterPage() {
                     <td>{productNameMap.get(campaign.productId) ?? campaign.productId}</td>
                     <td>{videoTitleMap.get(campaign.videoId) ?? campaign.videoId}</td>
                     <td>¥{campaign.budget.toLocaleString()}</td>
-                    <td>{campaign.status}</td>
+                    <td><GenerationStatus status={campaign.status} /></td>
                     {canReview ? (
                       <td>
                         <button className="btn" onClick={() => mutateReviewCampaign(campaign.id, 'approve')}>通过</button>
@@ -263,23 +220,23 @@ export function ReviewCenterPage() {
             </table>
           ) : <div className="empty" role="status">暂无待审核投流计划</div>
         )}
-      </div>
+      </div>}
 
       <div className="table-panel">
-        <div className="table-heading"><strong>待审核生成任务</strong><span>查看排队/执行中的内容裂变任务</span></div>
+        <div className="table-heading"><strong>生成任务运行监控</strong></div>
         {generationsQuery.isLoading && <div className="state-page" role="status">正在加载生成任务...</div>}
         {generationsQuery.isError && !generationsQuery.isLoading && <div className="state-page error" role="alert">生成任务加载失败。</div>}
         {!generationsQuery.isLoading && !generationsQuery.isError && generationsQuery.data && (
           generationsQuery.data.length ? (
             <table>
-              <thead><tr><th>任务 ID</th><th>类型</th><th>状态</th><th>进度</th><th>商品</th><th>输出资产</th><th>供应商/模型</th><th>错误</th><th>更新</th></tr></thead>
+              <thead><tr><th>任务 ID</th><th>类型</th><th>状态</th><th>进度</th><th>商品</th><th>输出资产</th><th>供应商/模型</th><th>错误</th><th>更新</th><th>操作</th></tr></thead>
               <tbody>
                 {generationsQuery.data.map((task) => (
                   <tr key={task.id}>
                     <td>{task.id}</td>
                     <td>{task.type}</td>
-                    <td>{task.status}</td>
-                    <td>{task.progress}%</td>
+                    <td><GenerationStatus status={task.status} /></td>
+                    <td><GenerationProgress value={task.progress} status={task.status} /></td>
                     <td>{task.productId || '—'}</td>
                     <td>{task.outputAssetId || '—'}</td>
                     <td>{task.provider ? `${task.provider}/${task.model || '默认模型'}` : '—'}</td>
@@ -294,7 +251,7 @@ export function ReviewCenterPage() {
                 ))}
               </tbody>
             </table>
-          ) : <div className="empty" role="status">暂无排队或执行中的生成任务</div>
+          ) : <div className="empty" role="status">暂无待处理的生成任务</div>
         )}
       </div>
 
@@ -303,10 +260,10 @@ export function ReviewCenterPage() {
       {!costQuery.isLoading && !costQuery.isError && costQuery.data && (
         <>
           <div className="metric-grid">
-            <div className="metric-card"><span>总任务</span><strong>{costQuery.data.summary.totalTasks}</strong></div>
-            <div className="metric-card"><span>成功任务</span><strong>{costQuery.data.summary.totalSucceeded}</strong></div>
-            <div className="metric-card"><span>失败任务</span><strong>{costQuery.data.summary.totalFailed}</strong></div>
-            <div className="metric-card"><span>总成本</span><strong>¥{costQuery.data.summary.totalCostAmount.toFixed(2)}</strong></div>
+            <div className="metric-card" data-tone="total"><span>总任务</span><strong>{costQuery.data.summary.totalTasks}</strong></div>
+            <div className="metric-card" data-tone="success"><span>成功任务</span><strong>{costQuery.data.summary.totalSucceeded}</strong></div>
+            <div className="metric-card" data-tone="failed"><span>失败任务</span><strong>{costQuery.data.summary.totalFailed}</strong></div>
+            <div className="metric-card" data-tone="cost"><span>总成本</span><strong>¥{costQuery.data.summary.totalCostAmount.toFixed(2)}</strong></div>
           </div>
 
           {costQuery.data.items.length > 0 ? (

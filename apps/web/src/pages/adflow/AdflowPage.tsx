@@ -76,8 +76,8 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
   const [target, setTarget] = useState(2.5);
   const [startDate, setStartDate] = useState(new Date(Date.now() + offsetDays).toISOString().slice(0, 10));
   const [endDate, setEndDate] = useState(new Date(Date.now() + offsetDays * 8).toISOString().slice(0, 10));
-  const [product, setProduct] = useState(state.selectedProductIds[0] ?? 'p1');
-  const [video, setVideo] = useState(state.selectedVideoIds[0] ?? 'v1');
+  const [product, setProduct] = useState(state.selectedProductIds[0] ?? (apiMode === 'server' ? '' : 'p1'));
+  const [video, setVideo] = useState(state.selectedVideoIds[0] ?? (apiMode === 'server' ? '' : 'v1'));
   const [stopLoss, setStopLoss] = useState(true);
   const [autoScale, setAutoScale] = useState(false);
   const [thresholds, setThresholdState] = useState<CampaignRuleThresholds>(defaultRuleThresholds);
@@ -88,6 +88,9 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
   const [availableVideos, setAvailableVideos] = useState<CampaignVideo[]>([]);
   const [candidateLoading, setCandidateLoading] = useState(false);
   const [candidateLoaded, setCandidateLoaded] = useState(false);
+  const [candidateError, setCandidateError] = useState('');
+  const [campaignError, setCampaignError] = useState('');
+  const [campaignLoaded, setCampaignLoaded] = useState(apiMode !== 'server');
   const [accountId, setAccountId] = useState('');
   const [intelligence, setIntelligence] = useState<AdflowIntelligence | null>(null);
   const [intelligenceLoading, setIntelligenceLoading] = useState(false);
@@ -99,7 +102,7 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
 
   const mapCampaignSummaries = useCallback((summaryList: CampaignSummary[]) => summaryList.map((summary) => ({
     id: summary.id,
-    name: campaignProductFor(summary.productId).name + ' · 智能增长计划',
+    name: summary.name || campaignProductFor(summary.productId).name + ' · 智能增长计划',
     video: summary.videoId ? campaignVideoFor(summary.videoId).title : '已选素材',
     budget: summary.budget,
     spend: summary.spend ?? 0,
@@ -120,8 +123,10 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
   })), []);
 
   const refreshCampaigns = useCallback(async () => {
-    const summaryList = await apiClient.campaigns.list({ page: 1, pageSize: 50 });
+    const summaryList = await apiClient.campaigns.list();
     patch({ campaigns: mapCampaignSummaries(summaryList) });
+    setCampaignError('');
+    setCampaignLoaded(true);
   }, [mapCampaignSummaries, patch]);
 
 
@@ -131,6 +136,7 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
     if (apiMode === 'server') {
       setCandidateLoading(true);
       setCandidateLoaded(false);
+      setCandidateError('');
       void apiClient.adAccounts.list({ page: 1, pageSize: 50, status: 'active' })
         .then((page) => {
           if (cancelled) return;
@@ -139,7 +145,7 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
           setAccountId((current) => current || list[0]?.id || '');
         })
         .catch(() => {
-          if (!cancelled) setAccounts([]);
+          if (!cancelled) { setAccounts([]); setCandidateError('广告账户加载失败，请刷新重试'); }
         });
 
 
@@ -148,19 +154,17 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
         platform: '全部平台',
         sort: 'rank',
         favoriteOnly: false,
-        reviewStatus: 'approved',
-        page: 1,
-        pageSize: 50,
+        pageSize: 100,
       }).then((serverVideos) => {
         if (cancelled) return;
         const nextVideos = serverVideos.map((item) => ({ id: item.id, title: item.title, productId: item.productId }));
         setAvailableVideos(nextVideos);
         setVideo((current) => {
           if (nextVideos.some((item) => item.id === current)) return current;
-          return nextVideos.find((item) => state.selectedVideoIds.includes(item.id))?.id ?? nextVideos[0]?.id ?? current;
+          return nextVideos.find((item) => state.selectedVideoIds.includes(item.id))?.id ?? nextVideos[0]?.id ?? '';
         });
       }).catch(() => {
-        if (!cancelled) setAvailableVideos([]);
+          if (!cancelled) { setAvailableVideos([]); setCandidateError('可用素材加载失败，请刷新重试'); }
       }).finally(() => {
         if (cancelled) return;
         setCandidateLoaded(true);
@@ -173,22 +177,21 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
         period: '全部周期',
         keyword: '',
         priceRange: '全部GMV',
-        page: 1,
-        pageSize: 50,
+        pageSize: 100,
       }).then((serverProducts) => {
         if (cancelled) return;
         const nextProducts = serverProducts.map((item) => ({ id: item.id, name: item.name }));
         setAvailableProducts(nextProducts);
         setProduct((current) => {
           if (nextProducts.some((item) => item.id === current)) return current;
-          return nextProducts.find((item) => state.selectedProductIds.includes(item.id))?.id ?? nextProducts[0]?.id ?? current;
+          return nextProducts.find((item) => state.selectedProductIds.includes(item.id))?.id ?? nextProducts[0]?.id ?? '';
         });
       }).catch(() => {
-        if (!cancelled) setAvailableProducts([]);
+        if (!cancelled) { setAvailableProducts([]); setCandidateError('投放商品加载失败，请刷新重试'); }
       });
 
       void refreshCampaigns().catch(() => {
-          // Server list refresh is best-effort; keep local drafts when unavailable.
+          if (!cancelled) setCampaignError('投流计划加载失败，本地缓存不作为可操作的服务端计划');
         });
 
     }
@@ -198,7 +201,11 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
 
   useEffect(() => {
     let cancelled = false;
-    if (!product || !video) return () => { cancelled = true; };
+    if (!product || !video || (apiMode === 'server' && (candidateError || !availableVideos.some((item) => item.id === video && item.productId === product) || !availableProducts.some((item) => item.id === product)))) {
+      setIntelligence(null);
+      setIntelligenceLoading(false);
+      return () => { cancelled = true; };
+    }
     setIntelligenceLoading(true);
     void apiClient.campaigns.intelligence({ productId: product, videoId: video, budget })
       .then((next) => {
@@ -212,9 +219,16 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
         if (!cancelled) setIntelligenceLoading(false);
       });
     return () => { cancelled = true; };
-  }, [budget, product, video]);
+  }, [budget, product, video, candidateError, availableProducts, availableVideos]);
+
+  useEffect(() => {
+    if (apiMode !== 'server') return;
+    const matched = availableVideos.find((item) => item.id === video);
+    if (matched && availableProducts.some((item) => item.id === matched.productId)) setProduct(matched.productId);
+  }, [video, availableVideos, availableProducts]);
 
   const selectableProducts = useMemo<ReadonlyArray<CampaignProduct>>(() => {
+    if (apiMode === 'server') return availableProducts;
     if (availableProducts.length) return availableProducts;
     if (!state.selectedProductIds.length) return [...campaignProducts];
     return state.selectedProductIds.map(campaignProductFor);
@@ -222,9 +236,7 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
 
   const selectableVideos = useMemo<ReadonlyArray<CampaignVideo>>(() => {
     if (apiMode === 'server') {
-      if (availableVideos.length) return availableVideos;
-      if (state.selectedVideoIds.length) return state.selectedVideoIds.map(campaignVideoFor);
-      return [];
+      return availableVideos;
     }
     if (availableVideos.length) return availableVideos;
     if (!state.selectedVideoIds.length) return [...campaignVideos];
@@ -258,6 +270,8 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
   };
 
   const saveDraft = useCallback(async () => {
+    if (saving) return;
+    if (apiMode === 'server' && (candidateLoading || !candidateLoaded || candidateError || !availableProducts.some((item) => item.id === product) || !availableVideos.some((item) => item.id === video))) { notify(candidateError || '请先选择服务端商品和审核通过的视频素材'); return; }
     if (apiMode === 'server' && !accountId) { notify('请先在广告账户中创建并选择可用账户'); return; }
     if (budget < 100) { notify('日预算不能低于 100 元'); return; }
     if (target <= 0) { notify('目标 ROI 必须大于 0'); return; }
@@ -315,7 +329,7 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
       setSaving(false);
       finishAction?.();
     }
-  }, [activeProduct.name, activeVideo.title, accountId, budget, buildCampaign, editingCampaignId, finishAction, notify, patch, product, startAction, startDate, endDate, state.campaigns, target, video, stopLoss, autoScale, thresholds]);
+  }, [saving, candidateLoading, candidateLoaded, candidateError, availableProducts, availableVideos, activeProduct.name, activeVideo.title, accountId, budget, buildCampaign, editingCampaignId, finishAction, notify, patch, product, startAction, startDate, endDate, state.campaigns, target, video, stopLoss, autoScale, thresholds]);
 
   const editCampaign = useCallback((id: string) => {
     const campaign = state.campaigns.find((c) => c.id === id);
@@ -480,9 +494,11 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
   const serverCandidateEmpty = apiMode === 'server' && candidateLoaded && !candidateLoading && selectableVideos.length === 0;
 
   return <>
-    <div className="page-header"><div><span className="eyebrow">投流计划</span><h2>智能投放计划</h2><p>基于爆款商品和裂变素材，一键生成可落地的投流计划</p></div><span className="status green">账户余额充足</span></div>
-    {serverCandidateEmpty ? <div className="status amber" role="status">暂无审核通过的视频素材，请先到审核中心通过裂变素材，再返回创建投流计划。</div> : null}
-    {apiMode === 'server' && candidateLoading ? <div className="status blue" role="status">正在加载可投放商品与审核通过素材...</div> : null}
+    <div className="page-header"><div><span className="eyebrow">投流计划</span><h2>智能投放计划</h2></div><span className="status">{apiMode === 'server' ? '账户余额未查询' : '演示模式'}</span></div>
+    {candidateError ? <div className="status amber" role="alert">{candidateError}</div> : null}
+    {campaignError ? <div className="status amber" role="alert">{campaignError}</div> : null}
+    {serverCandidateEmpty ? <div className="status amber" role="status">暂无可用视频素材</div> : null}
+    {apiMode === 'server' && candidateLoading ? <div className="status blue" role="status">正在加载可投放商品与可用素材...</div> : null}
     <div className="adflow-layout">
       <div className="adflow-top-grid">
         <AdflowForm
@@ -507,15 +523,15 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
           onCancel={cancelEdit}
           onSave={saveDraft}
         />
-        <AdflowAudience insight={intelligence?.audience} loading={intelligenceLoading} />
+        <AdflowAudience allowDemoData={apiMode !== 'server'} insight={intelligence?.audience} loading={intelligenceLoading} />
       </div>
       <div className="adflow-bottom-grid">
-        <AdflowBudget budget={budget} allocation={intelligence?.allocation} suggestedTargetRoi={intelligence?.suggestedTargetRoi} loading={intelligenceLoading} onSave={() => { if (intelligence) { setBudget(intelligence.suggestedDailyBudget); notify('已应用 AI 预算分配方案'); } else { notify('预算分配已保存'); } }} />
+        <AdflowBudget allowDemoData={apiMode !== 'server'} budget={budget} allocation={intelligence?.allocation} suggestedTargetRoi={intelligence?.suggestedTargetRoi} loading={intelligenceLoading} onSave={() => { if (intelligence) { setBudget(intelligence.suggestedDailyBudget); notify('预算建议已填入草稿，请保存计划'); } else { notify('暂无预算建议，请手动设置预算并保存计划'); } }} />
         <AdflowRules stopLoss={stopLoss} autoScale={autoScale} setStopLoss={setStopLoss} setAutoScale={setAutoScale} thresholds={thresholds} setThresholds={setThresholds} />
       </div>
     </div>
     <AdflowCampaignTable
-      campaigns={state.campaigns}
+      campaigns={apiMode === 'server' && (!campaignLoaded || campaignError) ? [] : state.campaigns}
       onLaunch={launchCampaign}
       onSubmitReview={submitCampaign}
       onToggle={togglePause}

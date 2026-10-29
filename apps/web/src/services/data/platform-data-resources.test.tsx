@@ -172,7 +172,7 @@ describe('platform data resource mapping', () => {
 describe('server resource list methods', () => {
   it('requests the extended resource list routes and returns directly mapped records', async () => {
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
-      const url = String(input);
+      const url = new URL(String(input)).pathname;
       if (url.endsWith('/api/v1/categories')) return okResponse({ data: { items: [category] } });
       if (url.endsWith('/api/v1/channels')) return okResponse({ data: { items: [channel] } });
       if (url.endsWith('/api/v1/creators')) return okResponse({ data: { items: [creator] } });
@@ -217,12 +217,12 @@ describe('server resource list methods', () => {
     await expect(server.workflows.list()).resolves.toEqual([workflow]);
     await expect(server.budgets.list()).resolves.toEqual([budget]);
 
-    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/categories', expect.objectContaining({ credentials: 'include' }));
-    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/channels', expect.objectContaining({ credentials: 'include' }));
-    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/creators', expect.objectContaining({ credentials: 'include' }));
-    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/orders', expect.objectContaining({ credentials: 'include' }));
-    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/workflows', expect.objectContaining({ credentials: 'include' }));
-    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/campaigns', expect.objectContaining({ credentials: 'include' }));
+    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/categories?page=1&pageSize=100', expect.objectContaining({ credentials: 'include' }));
+    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/channels?page=1&pageSize=100', expect.objectContaining({ credentials: 'include' }));
+    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/creators?page=1&pageSize=100', expect.objectContaining({ credentials: 'include' }));
+    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/orders?page=1&pageSize=100', expect.objectContaining({ credentials: 'include' }));
+    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/workflows?page=1&pageSize=100', expect.objectContaining({ credentials: 'include' }));
+    expect(fetchImpl).toHaveBeenCalledWith('https://api.example.com/api/v1/campaigns?page=1&pageSize=100', expect.objectContaining({ credentials: 'include' }));
   });
 });
 

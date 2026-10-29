@@ -1,11 +1,13 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
-import { getPool } from '../apps/server/src/infrastructure/postgres.ts';
+import { closeDatabase, getPool } from '../apps/server/src/infrastructure/postgres.ts';
 import { sweepTimedOutGenerationTasks } from '../apps/server/src/modules/generation-timeout.ts';
 
 const workspaceId = '20000000-0000-0000-0000-000000000001';
+
+after(closeDatabase);
 
 async function withRollback<T>(fn: (client: any) => Promise<T>): Promise<T> {
   const pool = getPool();
@@ -28,8 +30,8 @@ test(
       const key = `timeout-retry-${randomUUID()}`;
       const inserted = await client.query(
         `INSERT INTO generation_tasks
-           (workspace_id, task_type, status, idempotency_key, started_at, timeout_seconds, max_retries, retry_count)
-         VALUES ($1, 'storyboard', 'running', $2, now() - interval '2 hours', 60, 3, 0)
+           (workspace_id, task_type, status, idempotency_key, started_at, timeout_seconds, max_retries, retry_count, provider, model, prompt_version)
+         VALUES ($1, 'storyboard', 'running', $2, now() - interval '2 hours', 60, 3, 0, 'openai-compatible', 'retry-model', 'retry-prompt')
          RETURNING id`,
         [workspaceId, key],
       );
@@ -73,6 +75,9 @@ test(
         const queued = outcome.requeue.find((item: { id: string }) => item.id === taskId);
         assert.ok(queued, '超时任务应出现在待重新入队列表');
         assert.equal(queued.retryCount, 1);
+        assert.equal(queued.provider, 'openai-compatible');
+        assert.equal(queued.model, 'retry-model');
+        assert.equal(queued.promptVersion, 'retry-prompt');
       } finally {
         await client.query('BEGIN');
         await client.query('DELETE FROM outbox_events WHERE workspace_id = $1 AND idempotency_key LIKE $2', [workspaceId, `generation.timeout:${taskId}:%`]);

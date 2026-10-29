@@ -26,7 +26,7 @@ export async function publishOutboxEvent(event: OutboxEvent): Promise<boolean> {
         eventType: event.eventType,
         payload: event.payload ?? {},
       },
-      { jobId: `outbox:${event.id}` },
+      { jobId: `outbox-${event.id}` },
     );
     return true;
   } catch (error) {
@@ -79,7 +79,7 @@ export async function sweepOutboxEvents(limit = 200): Promise<{ scanned: number;
           eventType: row.eventType,
           payload: row.payload ?? {},
         },
-        { jobId: `outbox:${row.id}` },
+        { jobId: `outbox-${row.id}` },
       );
       queued += 1;
     } catch {

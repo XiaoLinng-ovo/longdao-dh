@@ -1,5 +1,11 @@
-import { query } from '../../../infrastructure/postgres.js';
-import { computeShortVideoScore, scoreProductSelectionPool } from '../scoring.js';
+import { CREATOR_COLLECTION_FORMAT, creatorPeriodFields, parseCollectedNumber } from '../creator-importer.js';
+import { csvProductValues } from '../collected-values.js';
+import { projectCsvProduct } from '../csv-periods.js';
+import { sharedCatalogueEnabled, sharedCatalogueWorkspaceId } from '../shared-catalogue.js';
+import { isDatabaseConfigured, query, withTransaction } from '../../../infrastructure/postgres.js';
+import type { PoolClient } from 'pg';
+import { computeShortVideoScore } from '../scoring.js';
+import { PRODUCT_SCORE_SETTINGS_SECTION, snapshotProductScores, type ProductScoreSnapshot } from '../scoring-snapshot.js';
 import type {
   ProductSelectionCategory,
   ProductSelectionCategoryLevel,
@@ -157,8 +163,9 @@ export function deriveCreatorCount(
  * 这些数据已经由 importer 写入 commerce.products / product_metrics，
  * 因此商品列表优先从这里读取；只有没有导入数据时才允许调用实时豆包接口。
  */
-export async function loadImportedProductRows(workspaceId: string): Promise<ImportedRow[]> {
-  const result = await query<{
+export async function loadImportedProductRows(workspaceId: string, client?: PoolClient): Promise<ImportedRow[]> {
+  const runQuery = client ? client.query.bind(client) : query;
+  const result = await runQuery<{
     id: string;
     externalId: string | null;
     title: string;
@@ -183,7 +190,7 @@ export async function loadImportedProductRows(workspaceId: string): Promise<Impo
        ) pm ON true
       WHERE p.workspace_id = $1
         AND p.external_platform = 'doubao_search'
-        AND p.metadata->>'importedFrom' = 'final_products.json'
+        AND (p.metadata->>'importedFrom' = 'final_products.json' OR p.metadata->>'collectionFormat' IN ('buyin-creator-v1', 'buyin-csv-v1'))
         AND p.status = 'active'
       ORDER BY COALESCE((p.metadata->>'rank')::int, 2147483647), p.created_at, p.id`,
     [workspaceId],
@@ -214,7 +221,9 @@ function rangeBounds(value: unknown): { low: number; high: number } | null {
 
 function matchesGmvRange(row: ImportedRow, range?: string): boolean {
   if (!range || range.startsWith('全部')) return true;
-  const bounds = rangeBounds(rawCollection(row).totalSalesAmount);
+  const raw = rawCollection(row);
+  const bounds = rangeBounds(row.metadata.collectionFormat === 'buyin-csv-v1'
+    ? csvProductValues(asObject(raw.rawCsv)).gmv : raw.totalSalesAmount);
   if (!bounds) return false;
   if (range === '0-50K') return bounds.low <= 50_000;
   if (range === '50-200K') return bounds.high >= 50_000 && bounds.low <= 200_000;
@@ -224,13 +233,29 @@ function matchesGmvRange(row: ImportedRow, range?: string): boolean {
 }
 
 function matchesCategory(row: ImportedRow, input: ProductSelectionFilters): boolean {
-  if (input.industry && row.categoryPath[0] !== input.industry) return false;
+  const start = categoryPathStart(row);
+  if (input.industry && (start !== 0 || row.categoryPath[0] !== input.industry)) return false;
+  const selections = [input.industry, input.category, input.subcategory, input.leafCategory];
+  if (selections.slice(1).some(Boolean)) {
+    return selections.every((value, level) => !value || (level >= start && row.categoryPath[level - start] === value));
+  }
   const path = (input.categoryPath ?? []).filter(Boolean);
   return path.every((value, index) => row.categoryPath[index] === value);
 }
 
-function toProduct(row: ImportedRow, workspaceId: string): ProductSelectionProduct {
-  const raw = rawCollection(row);
+function categoryPathStart(row: ImportedRow): number {
+  // CSV's industry-labelled column is the primary category, including older batches.
+  return row.metadata.collectionFormat === 'buyin-csv-v1' || row.metadata.categoryPathStartLevel === 'category' ? 1 : 0;
+}
+
+export function importedRowToProduct(row: ImportedRow, workspaceId: string, period?: string): ProductSelectionProduct {
+  const storedRaw = rawCollection(row);
+  const isCreatorCollection = row.metadata.collectionFormat === CREATOR_COLLECTION_FORMAT;
+  const fields = isCreatorCollection ? creatorPeriodFields(storedRaw, period) : {};
+  const raw = { ...storedRaw, ...fields };
+  // Period values are read from the immutable collection, not a previous page's materialized metrics.
+  if (isCreatorCollection) row = { ...row, metrics: {}, metadata: { ...row.metadata, ...fields,
+    sales: fields.salesCount, conversionRate: fields.conversionRate, settlement: fields.settlement } };
   const source = asObject(raw.source);
   const rawDataQuality = asObject(raw.dataQuality);
   const video = asObject(raw.video);
@@ -239,21 +264,30 @@ function toProduct(row: ImportedRow, workspaceId: string): ProductSelectionProdu
   const appearanceVideos = Array.isArray(appearances.videos) ? appearances.videos.map(asObject) : [];
   const metadata = row.metadata;
   const category = row.categoryPath[0] ?? asString(raw.category, '未分类');
-  const rank = asNumber(first(metadata.rank, raw.categoryRank, raw.rank));
+  const rank = asNumber(first(raw.categoryRank, metadata.sourceRank, metadata.rank, raw.rank));
   const rawPrice = first(metadata.price, raw.price);
   const rawSales = first(metadata.sales, raw.salesCount);
   const rawConversion = first(metadata.conversionRate, raw.conversionRate);
   const rawVideoTitle = first(video.videoTitle, raw.title);
   const collectedAt = asString(first(source.collectedAt, metadata.importedAt)) || null;
-  const recentMonthSettlementWan = asNumber(first(row.metrics.recentMonthSettlementWan, metadata.recentMonthSettlementWan, raw.recentMonthSettlementWan));
-  const recentWeekSettlementWan = asNumber(first(row.metrics.recentWeekSettlementWan, metadata.recentWeekSettlementWan, raw.recentWeekSettlementWan));
+  // Score both collected periods independently of the display period. Lower bounds
+  // are explicitly permitted estimates; raw amounts and exact settlement stay unchanged.
+  const periodMetrics = asObject(storedRaw.periodMetrics);
+  const monthSettlement = parseCollectedNumber(asObject(periodMetrics['30d']).settlement);
+  const weekSettlement = parseCollectedNumber(asObject(periodMetrics['7d']).settlement);
+  const recentMonthSettlementWan = isCreatorCollection
+    ? (monthSettlement.lowerBound === null ? null : monthSettlement.lowerBound / 10_000)
+    : asNumber(first(row.metrics.recentMonthSettlementWan, metadata.recentMonthSettlementWan, raw.recentMonthSettlementWan));
+  const recentWeekSettlementWan = isCreatorCollection
+    ? (weekSettlement.lowerBound === null ? null : weekSettlement.lowerBound / 10_000)
+    : asNumber(first(row.metrics.recentWeekSettlementWan, metadata.recentWeekSettlementWan, raw.recentWeekSettlementWan));
   const categorySettlementWan = asNumber(first(row.metrics.categorySettlementWan, metadata.categorySettlementWan, raw.categorySettlementWan));
   const explicitPlayCountK = raw.totalPlayCountK;
   const totalPlayCountK = deriveTotalPlayCountK(explicitPlayCountK, appearanceVideos, appearances.count, video);
   // Only the imported source's own creatorCount is an exact platform total. A prior
   // materialization may contain our derived count, so never promote that value to source data.
   const explicitCreatorCount = first(raw.creatorCount, raw.creatorCountRaw);
-  const creatorCount = deriveCreatorCount(explicitCreatorCount, appearanceVideos, appearances.count, creator);
+  const creatorCount = isCreatorCollection ? asNumber(fields.creatorCount) : deriveCreatorCount(explicitCreatorCount, appearanceVideos, appearances.count, creator);
   const collectedCreatorCount = deriveCreatorCount(null, appearanceVideos, null, creator);
   const creatorFollowers = asNumber(first(creator.followers, creator.followersCount, creator.followersRaw));
   const videoSettlementYuan = asNumber(first(video.videoSettlementYuan, video.settlementAmountYuan));
@@ -280,7 +314,7 @@ function toProduct(row: ImportedRow, workspaceId: string): ProductSelectionProdu
     title: row.title,
     categoryPath: row.categoryPath.length ? row.categoryPath : [category],
     categoryIds: Array.isArray(metadata.categoryIds) ? metadata.categoryIds.map(String) : [],
-    industry: category,
+    industry: categoryPathStart(row) === 0 ? category : '',
     price: asNumber(rawPrice),
     gmv: null,
     sales: asNumber(rawSales),
@@ -311,6 +345,8 @@ function toProduct(row: ImportedRow, workspaceId: string): ProductSelectionProdu
     },
     metadata: {
       ...metadata,
+      categoryPathStartLevel: categoryPathStart(row) === 0 ? 'industry' : 'category',
+      ...(isCreatorCollection ? { ...fields, rawCollection: raw } : {}),
       externalId: row.externalId,
       source: 'doubao_search',
       sourceUrl: asString(first(metadata.productUrl, raw.productUrl)) || null,
@@ -351,9 +387,13 @@ function toProduct(row: ImportedRow, workspaceId: string): ProductSelectionProdu
     },
   };
 }
-function sortRows(rows: ImportedRow[], leaderboard?: string): ImportedRow[] {
+function sortRows(rows: ImportedRow[], leaderboard?: string, period?: string): ImportedRow[] {
   const value = (row: ImportedRow): number | null => {
-    const raw = rawCollection(row);
+    const storedRaw = rawCollection(row);
+    const isCreator = row.metadata.collectionFormat === CREATOR_COLLECTION_FORMAT;
+    const raw = isCreator ? { ...storedRaw, ...creatorPeriodFields(storedRaw, period) } : storedRaw;
+    if (isCreator && leaderboard === 'sales') return asNumber(raw.salesCount);
+    if (isCreator && leaderboard === 'settlement') return asNumber(raw.settlementLowerBound);
     if (leaderboard === 'sales') return asNumber(first(row.metrics.salesCount, raw.salesCount, raw.sales));
     if (leaderboard === 'gmv') {
       const bounds = rangeBounds(raw.totalSalesAmount);
@@ -376,14 +416,54 @@ function sortRows(rows: ImportedRow[], leaderboard?: string): ImportedRow[] {
   });
 }
 
+async function loadVisibleImportedProductRows(workspaceId: string, client?: PoolClient): Promise<ImportedRow[]> {
+  const local = (await loadImportedProductRows(workspaceId, client))
+    .filter(row => !row.metadata.sharedCatalogueWorkspaceId);
+  const sharedWorkspaceId = sharedCatalogueWorkspaceId();
+  if (!sharedWorkspaceId || sharedWorkspaceId === workspaceId || !await sharedCatalogueEnabled(workspaceId, client)) return local;
+  const shared = await loadImportedProductRows(sharedWorkspaceId, client);
+  const rows = new Map<string, ImportedRow>(shared.map(row => [row.externalId ?? row.id, {
+    ...row, metadata: { ...row.metadata, sharedCatalogueWorkspaceId: sharedWorkspaceId, sharedCatalogueProductId: row.id },
+  }]));
+  for (const row of local) rows.set(row.externalId ?? row.id, row);
+  return [...rows.values()];
+}
+
+async function isImportedCollectionCleared(workspaceId: string): Promise<boolean> {
+  const result = await query<{ cleared: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM commerce.workspace_settings WHERE workspace_id=$1
+       AND section='data-sources' AND values->>'selectionCollectionResetAt' IS NOT NULL) AS cleared`,
+    [workspaceId],
+  );
+  return result?.rows[0]?.cleared === true;
+}
+
 export async function searchImportedProducts(input: ProductSelectionFilters): Promise<ProductSelectionSearchResult | null> {
-  const rows = await loadImportedProductRows(input.workspaceId);
-  if (!rows.length) return null;
-  // Compute scores across the full imported pool so keyword/category filters and paging do not
-  // silently change a product's category-efficiency rank.
-  const scored = scoreProductSelectionPool(rows.map((row) => toProduct(row, input.workspaceId)));
+  if (!isDatabaseConfigured()) return null;
+  // The web client uses API period codes; snapshots and score caches use display labels.
+  input = { ...input, period: input.period === '7d' ? '近7天' : input.period === '30d' ? '近30天' : input.period };
+  const { rows, scored, hasImportedRows } = await withTransaction(async (client) => {
+    // Share the importer lock so a score snapshot never observes half an import.
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`creator-import:${input.workspaceId}`]);
+    const importedRows = await loadVisibleImportedProductRows(input.workspaceId, client);
+    const hasImportedRows = importedRows.length > 0;
+    const rows = importedRows.flatMap(row => { const projected = projectCsvProduct(row, input.period); return projected ? [projected] : []; });
+    if (!rows.length) return { rows, scored: [], hasImportedRows };
+    const scoreSection = input.period ? PRODUCT_SCORE_SETTINGS_SECTION + ':' + input.period : PRODUCT_SCORE_SETTINGS_SECTION;
+    const saved = await client.query<{ values: ProductScoreSnapshot }>(
+      'SELECT values FROM commerce.workspace_settings WHERE workspace_id=$1 AND section=$2',
+      [input.workspaceId, scoreSection],
+    );
+    const result = snapshotProductScores(rows.map((row) => importedRowToProduct(row, input.workspaceId)), saved.rows[0]?.values);
+    if (result.changed) await client.query(`INSERT INTO commerce.workspace_settings(workspace_id,section,values) VALUES($1,$2,$3::jsonb)
+      ON CONFLICT(workspace_id,section) DO UPDATE SET values=EXCLUDED.values,updated_at=now()`,
+    [input.workspaceId, scoreSection, JSON.stringify(result.snapshot)]);
+    return { rows, scored: result.products, hasImportedRows };
+  });
+  if (!hasImportedRows && !await isImportedCollectionCleared(input.workspaceId)) return null;
   const keyword = input.keyword?.trim().toLowerCase();
   const filteredRows = rows.filter((row) => {
+    if (input.selectionMode && (row.metadata.selectionMode ?? 'creator') !== input.selectionMode) return false;
     if (!matchesCategory(row, input) || !matchesGmvRange(row, input.gmvRange)) return false;
     if (!keyword) return true;
     const raw = rawCollection(row);
@@ -392,10 +472,22 @@ export async function searchImportedProducts(input: ProductSelectionFilters): Pr
     return [row.title, raw.brand, video.videoTitle, creator.name, ...row.categoryPath]
       .map((value) => asString(value).toLowerCase()).some((value) => value.includes(keyword));
   });
-  const visibleIds = new Set(filteredRows.map((row) => row.externalId ?? row.id));
-  const visibleProducts = scored.filter((product) => visibleIds.has(product.id));
+  const scoreById = new Map(scored.map((product) => [product.id, product]));
+  const visibleProducts = filteredRows.map((row) => {
+    const product = importedRowToProduct(row, input.workspaceId, input.period);
+    const scoredProduct = scoreById.get(product.id)!;
+    if (scoredProduct.metadata.collectionFormat === 'buyin-csv-v1') return scoredProduct;
+    return { ...product, score: scoredProduct.score,
+      metrics: { ...product.metrics, score: scoredProduct.score,
+        categoryEfficiencyRank: scoredProduct.metrics.categoryEfficiencyRank,
+        categorySettlementPerThousandPlays: scoredProduct.metrics.categorySettlementPerThousandPlays },
+      metadata: { ...product.metadata, scoring: scoredProduct.metadata.scoring,
+        missingFields: scoredProduct.metadata.missingFields, dataQuality: scoredProduct.metadata.dataQuality,
+        scoringUpdatedAt: scoredProduct.metadata.scoringUpdatedAt, scoringVersion: scoredProduct.metadata.scoringVersion,
+        scoringScope: scoredProduct.metadata.scoringScope, scoringIndustry: scoredProduct.metadata.scoringIndustry } };
+  });
   let sorted: ProductSelectionProduct[];
-  if (input.leaderboard === 'rank') {
+  if (!input.leaderboard || input.leaderboard === 'rank') {
     sorted = [...visibleProducts].sort((a, b) => {
       const av = a.score; const bv = b.score;
       if (av !== null && bv !== null && av !== bv) return bv - av;
@@ -405,15 +497,22 @@ export async function searchImportedProducts(input: ProductSelectionFilters): Pr
       if (rankA === null && rankB === null) return a.id.localeCompare(b.id);
       if (rankA === null) return 1;
       if (rankB === null) return -1;
-      return rankA - rankB;
+      return rankA - rankB || a.id.localeCompare(b.id);
     });
   } else {
-    const rowsByMetric = sortRows(filteredRows, input.leaderboard);
+    const rowsByMetric = sortRows(filteredRows.map((row) => {
+      const product = visibleProducts.find((item) => item.id === (row.externalId ?? row.id));
+      return product && row.metadata.collectionFormat === 'buyin-csv-v1'
+        ? { ...row, metrics: { ...row.metrics, settlement: product.settlement, salesCount: product.sales },
+          metadata: { ...row.metadata, rawCollection: { ...rawCollection(row), totalSalesAmount: product.gmv } } } : row;
+    }), input.leaderboard, input.period);
     const order = new Map(rowsByMetric.map((row, index) => [row.externalId ?? row.id, index]));
     sorted = [...visibleProducts].sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
   }
   const start = Math.max(0, (input.page - 1) * input.pageSize);
-  const items = sorted.slice(start, start + input.pageSize);
+  const items = sorted.slice(start, start + input.pageSize).map((product, index) => ({ ...product,
+    rank: start + index + 1,
+    metadata: { ...product.metadata, sourceRank: product.metadata.sourceRank ?? product.rank } }));
   const syncedAt = rows.reduce((latest, row) => {
     const value = asString(row.metadata.importedAt);
     return value > latest ? value : latest;
@@ -435,9 +534,8 @@ const categoryLevels: ProductSelectionCategoryLevel[] = ['industry', 'category',
 
 type ImportedCategoryNode = ProductSelectionCategory & { children: ImportedCategoryNode[] };
 
-function categoryNodeId(path: string[], index: number): string {
-  if (index === 0) return `imported-industry:${path[0]}`;
-  return `imported-${categoryLevels[index]}:${path.join(' / ')}`;
+function categoryNodeId(path: string[], level: number): string {
+  return `imported-${categoryLevels[level]}:${path.join(' / ')}`;
 }
 
 function importedTaxonomy(rows: ImportedRow[]): {
@@ -447,18 +545,19 @@ function importedTaxonomy(rows: ImportedRow[]): {
   const nodes = new Map<string, ImportedCategoryNode>();
   const roots: ImportedCategoryNode[] = [];
   for (const row of rows) {
-    const path = row.categoryPath.filter(Boolean).slice(0, categoryLevels.length);
+    const start = categoryPathStart(row);
+    const path = row.categoryPath.filter(Boolean).slice(0, categoryLevels.length - start);
     for (let index = 0; index < path.length; index += 1) {
       const currentPath = path.slice(0, index + 1);
-      const id = categoryNodeId(currentPath, index);
-      const parentId = index === 0 ? null : categoryNodeId(currentPath, index - 1);
+      const id = categoryNodeId(currentPath, index + start);
+      const parentId = index === 0 ? null : categoryNodeId(path.slice(0, index), index + start - 1);
       let node = nodes.get(id);
       if (!node) {
         node = {
           id,
           name: path[index],
           parentId,
-          level: categoryLevels[index],
+          level: categoryLevels[index + start],
           sortOrder: nodes.size,
           productCount: 0,
           children: [],
@@ -496,14 +595,14 @@ function importedTaxonomy(rows: ImportedRow[]): {
 }
 
 export async function importedCategories(workspaceId: string): Promise<ProductSelectionCategory[] | null> {
-  const rows = await loadImportedProductRows(workspaceId);
-  if (!rows.length) return null;
+  const rows = await loadVisibleImportedProductRows(workspaceId);
+  if (!rows.length && !await isImportedCollectionCleared(workspaceId)) return null;
   return importedTaxonomy(rows).tree;
 }
 
 export async function importedFilterOptions(workspaceId: string): Promise<ProductSelectionFilterOptions | null> {
-  const rows = await loadImportedProductRows(workspaceId);
-  if (!rows.length) return null;
+  const rows = await loadVisibleImportedProductRows(workspaceId);
+  if (!rows.length && !await isImportedCollectionCleared(workspaceId)) return null;
   const taxonomy = importedTaxonomy(rows);
   const industries = taxonomy.options.industry;
   const count = rows.length;
@@ -522,6 +621,6 @@ export async function importedFilterOptions(workspaceId: string): Promise<Produc
 }
 
 export async function importedCount(workspaceId: string): Promise<{ itemCount: number; categoryCount: number }> {
-  const rows = await loadImportedProductRows(workspaceId);
+  const rows = await loadVisibleImportedProductRows(workspaceId);
   return { itemCount: rows.length, categoryCount: new Set(rows.map((row) => row.categoryPath[0] ?? '未分类')).size };
 }

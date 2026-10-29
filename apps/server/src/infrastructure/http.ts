@@ -14,6 +14,7 @@ export const workerRoles = ['platform_admin'];
 export async function workspaceUser(request: FastifyRequest, roles?: string[]) {
   const user = await getSessionUser(request);
   if (!user) throw new HttpError(401, 'UNAUTHENTICATED');
+  if (user.status !== 'active' || !user.canUsePlatform) throw new HttpError(403, 'PLATFORM_ACCESS_DENIED');
   if (!user.workspaceId || !user.role) throw new HttpError(403, 'WORKSPACE_ACCESS_DENIED');
   if (roles && !roles.includes(user.role)) throw new HttpError(403, 'FORBIDDEN');
   return { ...user, workspaceId: user.workspaceId, role: user.role };

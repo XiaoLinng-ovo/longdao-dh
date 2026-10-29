@@ -4,12 +4,28 @@ import { isDatabaseConfigured, query, withTransaction } from '../infrastructure/
 import { generationTaskTypes, type GenerationTaskType } from '../modules/generation-state.js';
 import { getAiProvider } from '../infrastructure/ai-providers/index.js';
 import { getConfiguredAiProvider } from '../infrastructure/ai-providers/configured-provider.js';
+import { VideoProviderError } from '../infrastructure/ai-providers/video.js';
+import { getPlatformCapabilityConfig, taskCapability } from '../infrastructure/ai-providers/platform-config.js';
+import { assertVideoPlanDurations, assertVideoTargetDuration, VideoDurationError } from '../infrastructure/ai-providers/video-duration.js';
 import { registerMockAiProviders } from '../infrastructure/ai-providers/mock-providers.js';
 import { buildPromptParameters } from '../infrastructure/ai-providers/prompt-builder.js';
-import type { AiProvider } from '../infrastructure/ai-providers/types.js';
+import type { AiProvider, AiGenerateResult } from '../infrastructure/ai-providers/types.js';
 import { completeWorkflowStepForRef } from '../modules/workflows.js';
 import { getObjectStorage } from '../infrastructure/storage.js';
-import { renderProductVideo, renderSceneImage } from '../infrastructure/media-renderer.js';
+import { prepareVideoFrameAnalysis, readSourceVideo } from '../modules/video-frame-analysis.js';
+import { speechConfig } from '../infrastructure/ai-providers/speech.js';
+import { collectTranscriptEvidence } from '../infrastructure/transcript-evidence.js';
+import { transcriptBinding, restoreTranscriptCheckpoint } from '../infrastructure/transcript-checkpoint.js';
+import { runTranscriptProofread } from '../modules/transcript-proofread-service.js';
+import { prepareSourceRemix, loadRemixStoryboard } from '../modules/source-remix-service.js';
+import { renderSourceRemix, validateRemixShots } from '../infrastructure/source-remix.js';
+import { prepareOriginal, loadOriginalStoryboard, loadOriginalStoryboards, videoConfig, videoSettings } from '../modules/fission-original.js';
+import { OriginalPlanValidationError, validateOriginalDuration, validateOriginalPlan, originalPlanValues, validateDistinctOriginalPlans, type OriginalPlan } from '../infrastructure/original-plan.js';
+import { generateOriginalPlans } from './original-plans.js';
+import { normalizeFrameAnalysisOutput, FrameAnalysisOutputError } from './frame-analysis-output.js';
+import { renderOriginalScenes, prepareProductReference, type OriginalRendered } from '../infrastructure/original-renderer.js';
+import { originalShot } from '../modules/original-shot-service.js';
+import { renderProductVideo, renderSceneImage, verifyVideoRenderer } from '../infrastructure/media-renderer.js';
 import { buildMediaMetadata, buildObjectKey, fissionVariantToScene, productVideoToScenes } from './media-plan.js';
 import {
   extractAiText,
@@ -18,7 +34,6 @@ import {
   isRecordLike,
   normalizeParameters,
   normalizeStringArray,
-  nonEmptyString,
   optionalString,
   productVideoContentFromOutput,
   type FissionVariant,
@@ -51,11 +66,13 @@ type GenerationTaskRow = {
   videoId: string | null;
   outputAssetId: string | null;
   timeoutSeconds: number;
+  providerResult?: ProviderResultShape | null;
 };
 
 type ProductContext = {
   id: string;
   title: string;
+  brand: string | null;
   categoryPath: string[];
   tags: string[];
   metrics: Record<string, unknown>;
@@ -83,6 +100,8 @@ type PersistContext = {
   costAmountNumber: number | null;
   costCurrency: string;
   upstreamAnalysis?: Record<string, unknown> | null;
+  remix?: Awaited<ReturnType<typeof prepareSourceRemix>>;
+  original?: Awaited<ReturnType<typeof prepareOriginal>>;
 };
 
 function describeValidationFailure(payload: GenerationJobPayload): string {
@@ -193,6 +212,7 @@ async function markProviderFailure(
   errorCode: string,
   errorMessage: string,
   providerRequestId?: string,
+  providerResult?: ProviderResultShape,
 ): Promise<void> {
   await query(
     `UPDATE generation_tasks
@@ -204,12 +224,26 @@ async function markProviderFailure(
             provider_request_id = $6,
             error_code = $7,
             error_message = $8,
+            provider_result = CASE WHEN $9::jsonb IS NULL THEN provider_result
+              ELSE COALESCE(provider_result, '{}'::jsonb) || $9::jsonb ||
+                jsonb_build_object('metadata', COALESCE(provider_result->'metadata', '{}'::jsonb) || COALESCE($9::jsonb->'metadata', '{}'::jsonb)) END,
             updated_at = now()
       WHERE id::text = $1
         AND workspace_id::text = $2
         AND status = 'running'`,
-    [taskId, workspaceId, provider, model, promptVersion, providerRequestId ?? null, errorCode, errorMessage.slice(0, 500)],
+    [taskId, workspaceId, provider, model, promptVersion, providerRequestId ?? null, errorCode, errorMessage.slice(0, 500), providerResult ? safeJsonStringify(providerResult) : null],
   );
+}
+
+async function saveAnalysisProgress(taskId: string, workspaceId: string, progress: number, metadata: Record<string, unknown>) {
+  const saved = await query(
+    `UPDATE generation_tasks SET progress=$3,
+       provider_result=COALESCE(provider_result,'{}'::jsonb) ||
+         jsonb_build_object('metadata',COALESCE(provider_result->'metadata','{}'::jsonb) || $4::jsonb),
+       updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status='running' RETURNING id`,
+    [taskId, workspaceId, progress, safeJsonStringify(metadata)],
+  );
+  if (!saved?.rowCount) throw new Error('任务已停止，终止分析');
 }
 
 /**
@@ -222,20 +256,23 @@ export async function loadGenerationContext(input: {
   videoId?: string | null;
 }): Promise<{ product: ProductContext | null; video: VideoContext | null }> {
   let product: ProductContext | null = null;
-  if (input.productId && isDatabaseConfigured()) {
+  if ((input.productId || input.videoId) && isDatabaseConfigured()) {
     const result = await query<{
       id: string;
       title: string;
+      brand: string | null;
       categoryPath: string[] | null;
       metadata: unknown;
       metrics: unknown;
     }>(
       `SELECT p.id,
               p.title,
+              COALESCE(NULLIF(trim(p.metadata->>'brand'),''),NULLIF(trim(p.metadata->'rawCollection'->>'brand'),''),b.name) AS brand,
               p.category_path AS "categoryPath",
               p.metadata,
               COALESCE(m.metrics, '{}'::jsonb) AS metrics
          FROM products p
+         LEFT JOIN brands b ON b.id = p.brand_id
          LEFT JOIN LATERAL (
               SELECT pm.metrics
                 FROM product_metrics pm
@@ -244,9 +281,10 @@ export async function loadGenerationContext(input: {
                ORDER BY pm.period_end DESC
                LIMIT 1
          ) m ON true
-        WHERE p.id::text = $1
+        WHERE p.id::text = COALESCE($1,(SELECT v.product_id::text FROM video_materials v
+          WHERE v.id::text=$3 AND v.workspace_id::text=$2))
           AND p.workspace_id::text = $2`,
-      [input.productId, input.workspaceId],
+      [input.productId ?? null, input.workspaceId, input.videoId ?? null],
     );
     const row = result?.rows[0];
     if (row) {
@@ -255,6 +293,7 @@ export async function loadGenerationContext(input: {
       product = {
         id: row.id,
         title: row.title,
+        brand: row.brand,
         categoryPath: Array.isArray(row.categoryPath) ? row.categoryPath : [],
         tags: normalizeStringArray(metadata.tags),
         metrics: { ...metadata, ...metrics },
@@ -355,7 +394,8 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
             product_id AS "productId",
             video_id AS "videoId",
             output_asset_id AS "outputAssetId",
-            timeout_seconds AS "timeoutSeconds"`,
+            timeout_seconds AS "timeoutSeconds",
+            provider_result AS "providerResult"`,
     [taskId, workspaceId],
   );
   const task = started?.rows[0];
@@ -366,6 +406,9 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
 
   await job.updateProgress(10);
 
+  const stopHeartbeat = startGenerationHeartbeat(taskId, workspaceId, task.timeoutSeconds ?? 1800);
+  try {
+
   const promptVersion = optionalString(payload.promptVersion)
     ?? optionalString(task.promptVersion)
     ?? null;
@@ -373,7 +416,7 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
   const explicitModel = optionalString(payload.model) ?? optionalString(task.model) ?? null;
 
   // 真实大模型配置优先：已配置工作区模型时，任务上的历史 provider/model 不应覆盖它。
-  const configured = await getConfiguredAiProvider(workspaceId);
+  const configured = await getConfiguredAiProvider(workspaceId, taskCapability(jobType));
   const selection = selectGenerationProvider({
     configured: configured ? { name: configured.provider.name, model: configured.model } : null,
     explicitProvider,
@@ -385,7 +428,9 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
   if (!aiProvider && selection.configured && explicitProvider) {
     aiProvider = getAiProvider(explicitProvider);
   }
-  if (!aiProvider && process.env.NODE_ENV !== 'production') {
+  const billed = Boolean((await query('SELECT 1 FROM billing_reservations WHERE task_id=$1', [taskId]))?.rowCount);
+  if (billed && (provider?.startsWith('mock-') || aiProvider?.name.startsWith('mock-'))) aiProvider = undefined;
+  if (!aiProvider && !billed && process.env.NODE_ENV !== 'production') {
     const fallbackName = ['frame-analysis', 'storyboard'].includes(jobType) ? 'mock-openai' : 'mock-dify';
     const fallback = getAiProvider(fallbackName);
     if (fallback) {
@@ -434,6 +479,21 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
     return { taskId, workspaceId, action: 'failed', errorCode, reason: errorMessage, provider, model };
   }
 
+  if (jobType === 'product-video' || jobType === 'batch-fission') {
+    try {
+      const storage = getObjectStorage();
+      if (!storage.isConfigured()) throw new Error('视频生成需要配置对象存储');
+      await storage.ensureBucket();
+      await verifyVideoRenderer();
+    } catch (error) {
+      const errorCode = 'MEDIA_DEPENDENCY_UNAVAILABLE';
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, errorCode, errorMessage);
+      await job.log(`generation task ${taskId} failed before model invocation: ${errorCode}`);
+      return { taskId, workspaceId, action: 'failed', errorCode, reason: errorMessage, provider, model };
+    }
+  }
+
   const parameters = normalizeParameters(task.parameters);
   const context = await loadGenerationContext({
     workspaceId,
@@ -443,7 +503,100 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
   // frame-analysis -> manual-edit -> storyboard：把上游结构化分析显式注入提示词，
   // 保证分镜基于已确认的人工微调结果，而不是重新猜测。
   const upstreamAnalysis = await loadUpstreamAnalysis(workspaceId, parameters.analysisTaskId);
-  const generationParameters = upstreamAnalysis ? { ...parameters, upstreamAnalysis } : parameters;
+  let generationParameters = upstreamAnalysis ? { ...parameters, upstreamAnalysis } : parameters;
+  let analysisEvidence: Record<string, unknown> | undefined;
+  let remix: Awaited<ReturnType<typeof prepareSourceRemix>> | undefined;
+  let original: Awaited<ReturnType<typeof prepareOriginal>> | undefined;
+  let existingOriginalPlans: OriginalPlan[] = [];
+  if (parameters.renderMode === 'ai-original' && ['product-video','batch-fission','storyboard'].includes(jobType)) {
+    try {
+      if (!configured) throw new Error('原创改编需要真实视觉与创意模型，不能使用演示输出');
+      const sourceId = optionalString(task.videoId);
+      if (!sourceId) throw new Error('请先选择爆款参考视频');
+      original = await prepareOriginal(workspaceId,sourceId,parameters.analysisTaskId,task.productId);
+      const video = jobType === 'storyboard'
+        ? { ...await videoSettings(workspaceId), ...await getPlatformCapabilityConfig('video_generation') }
+        : await videoConfig(workspaceId);
+      if (parameters.durationSeconds !== undefined) assertVideoTargetDuration(validateOriginalDuration(parameters.durationSeconds), video.model);
+      generationParameters = { renderMode:'ai-original', count:parameters.count, videoGenerationModel:video.model, ...(parameters.durationSeconds === undefined ? {} : { durationSeconds: validateOriginalDuration(parameters.durationSeconds) }), productBrief:original.brief, creativeMethod:original.method, sourceEvidence:original.evidence,
+        visualFrames:original.images.map(image=>({kind:'product',dataUrl:`data:${image.mimeType};base64,${image.bytes.toString('base64')}`})) };
+      if(jobType==='batch-fission' || (jobType==='storyboard' && parameters.appendStoryboard === true)) {
+        existingOriginalPlans=await loadOriginalStoryboards(workspaceId,parameters.storyboardTaskId,parameters.analysisTaskId,original.source.videoId,original.brief,original.evidence,generationParameters.durationSeconds as number | undefined);
+      }
+      task.inputAssetId=original.source.assetId;task.videoId=original.source.videoId;
+    } catch(error) {
+      const errorCode = error instanceof VideoDurationError ? error.code : 'ORIGINAL_NOT_READY';
+      await markProviderFailure(taskId,workspaceId,provider,model,promptVersion,errorCode,error instanceof Error?error.message:'原创生成准备失败');
+      return {taskId,workspaceId,action:'failed',errorCode};
+    }
+  }
+  if (parameters.renderMode === 'source-remix' && ['product-video', 'batch-fission', 'storyboard'].includes(jobType)) {
+    try {
+      if (!configured) throw new Error('原素材剪辑需要真实模型，不能使用演示脚本');
+      const source = isRecordLike(parameters.sourceVideo) ? parameters.sourceVideo : {};
+      const sourceId = optionalString(task.videoId) ?? optionalString(source.id);
+      if (!sourceId) throw new Error('尚未选择原视频');
+      remix = await prepareSourceRemix(workspaceId, sourceId, parameters.analysisTaskId, task.productId);
+      generationParameters = { ...generationParameters, messages: undefined, visualFrames: [], sourceEvidence: remix.evidence };
+      if (jobType === 'batch-fission') generationParameters = { ...generationParameters,
+        confirmedStoryboard: await loadRemixStoryboard(workspaceId, parameters.storyboardTaskId, parameters.analysisTaskId, remix.source.videoId, remix.evidence.transcriptRevision) };
+      task.inputAssetId = remix.source.assetId; task.videoId = remix.source.videoId;
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, 'SOURCE_REMIX_NOT_READY', errorMessage);
+      return { taskId, workspaceId, action: 'failed', errorCode: 'SOURCE_REMIX_NOT_READY' };
+    }
+  }
+  if (jobType === 'frame-analysis') {
+    // Visual inputs must come from workspace-owned source bytes, never client-supplied images.
+    generationParameters = { ...generationParameters, messages: undefined, visualFrames: [], analysisEvidence: undefined };
+    if (parameters.transcribeAudio === true && parameters.analysisBasis !== 'video-frames') {
+      await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, 'SOURCE_VIDEO_FILE_REQUIRED', '口播转写必须读取真实原视频，不能仅分析网页链接');
+      return { taskId, workspaceId, action: 'failed', errorCode: 'SOURCE_VIDEO_FILE_REQUIRED' };
+    }
+    if (parameters.analysisBasis === 'video-frames') {
+      try {
+        if (!configured) throw Object.assign(new Error('原视频画面分析需要配置真实的视觉模型，不能使用演示模型'), { code: 'VISION_MODEL_REQUIRED' });
+        const source = isRecordLike(parameters.sourceVideo) ? parameters.sourceVideo : {};
+        const sourceId = optionalString(task.videoId) ?? optionalString(source.id);
+        if (!sourceId) throw Object.assign(new Error('未选择可读取的原视频素材'), { code: 'SOURCE_VIDEO_FILE_REQUIRED' });
+        if (parameters.transcribeAudio === true) await saveAnalysisProgress(taskId, workspaceId, 10, { analysisStage: 'reading', analysisEvidence: null, providerFailure: null });
+        const prepared = await prepareVideoFrameAnalysis(workspaceId, taskId, sourceId);
+        task.inputAssetId = prepared.evidence.inputAssetId;
+        task.videoId = prepared.evidence.videoId;
+        analysisEvidence = prepared.evidence;
+        if (parameters.transcribeAudio === true) {
+          const config = await speechConfig(workspaceId);
+          const duration = Number(prepared.evidence.durationSeconds);
+          const binding = transcriptBinding(prepared.sourceBytes, prepared.evidence.videoId, prepared.evidence.inputAssetId, duration, config);
+          const checkpoint = task.providerResult?.metadata?.transcriptCheckpoint;
+          const cached = restoreTranscriptCheckpoint(checkpoint, binding, duration);
+          await saveAnalysisProgress(taskId, workspaceId, 20, { analysisStage: 'transcribing', transcriptCheckpoint: cached ? checkpoint : null });
+          const speech = cached ? { audioAnalyzed: true, transcript: cached, asrTranscript: cached, transcriptReviewRequired: true, transcriptSource: 'asr' } : await collectTranscriptEvidence(prepared.sourceBytes, duration, config);
+          analysisEvidence = { ...analysisEvidence, ...speech };
+          await saveAnalysisProgress(taskId, workspaceId, 25, {
+            analysisStage: 'proofreading', analysisEvidence,
+            transcriptCheckpoint: { binding, transcript: speech.asrTranscript }, transcriptReused: Boolean(cached),
+          });
+          const checked = await runTranscriptProofread({ workspaceId, taskId, transcript: speech.asrTranscript, product: context.product, video: context.video });
+          analysisEvidence = { ...analysisEvidence, transcript: checked.transcript, transcriptProofread: checked.report, transcriptSource: 'proofread' };
+          await saveAnalysisProgress(taskId, workspaceId, 30, {
+            analysisStage: 'matching', analysisEvidence,
+            transcriptCheckpoint: { binding, transcript: speech.asrTranscript }, transcriptReused: Boolean(cached),
+          });
+        }
+        generationParameters = { ...generationParameters, visualFrames: prepared.visualFrames, analysisEvidence };
+        await job.updateProgress(30);
+        await query("UPDATE generation_tasks SET progress=30,updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status='running'", [taskId, workspaceId]);
+      } catch (error) {
+        const errorCode = isRecordLike(error) ? optionalString(error.code) ?? 'VIDEO_FRAME_EXTRACTION_FAILED' : 'VIDEO_FRAME_EXTRACTION_FAILED';
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, errorCode, errorMessage);
+        await job.log(`generation task ${taskId} failed before model invocation: ${errorCode}`);
+        return { taskId, workspaceId, action: 'failed', errorCode, reason: errorMessage };
+      }
+    }
+  }
   const promptParameters = buildPromptParameters(
     {
       taskType: jobType,
@@ -455,10 +608,35 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
     generationParameters,
   );
 
-  let result;
-  const stopHeartbeat = startGenerationHeartbeat(taskId, workspaceId, task.timeoutSeconds ?? 1800);
+  let result: AiGenerateResult;
+  const originalResume = original && jobType !== 'storyboard' ? {
+    productRevision: original.brief.revision,
+    analysisTaskId: parameters.analysisTaskId,
+    storyboardTaskId: parameters.storyboardTaskId,
+    transcriptRevision: original.evidence.transcriptRevision ?? null,
+    sourceAssetId: original.source.assetId,
+    count: jobType === 'batch-fission' ? Number(parameters.count) : 1,
+    ...(parameters.durationSeconds === undefined ? {} : { durationSeconds: parameters.durationSeconds }),
+    ...(parameters.storyboardVariantIndex === undefined ? {} : { storyboardVariantIndex: parameters.storyboardVariantIndex }),
+    ...(parameters.confirmedStoryboard === undefined ? {} : { confirmedStoryboard: JSON.stringify(parameters.confirmedStoryboard) }),
+  } : null;
   try {
-    result = await aiProvider.generate({
+    const cachedResult = originalResume && task.providerResult;
+    const cachedBinding = cachedResult && isRecordLike(cachedResult.metadata) ? cachedResult.metadata.originalResume : null;
+    if (cachedBinding && (!isRecordLike(cachedBinding) || Object.entries(originalResume!).some(([key, value]) => cachedBinding[key] !== value))) {
+      throw new Error('商品或参考分镜已变化，请重新创建原创生成任务');
+    }
+    const storyboard = original && jobType === 'product-video'
+      ? parameters.confirmedStoryboard && isRecordLike(parameters.confirmedStoryboard)
+        ? (() => {
+          const values = originalPlanValues(parameters.confirmedStoryboard).map(value => validateOriginalPlan(value, original.brief, isRecordLike(original.evidence.transcript) ? String(original.evidence.transcript.text ?? '') : '', Array.isArray(original.evidence.shotMatches) ? original.evidence.shotMatches.filter(isRecordLike).map(shot => String(shot.visual ?? '')) : [], generationParameters.durationSeconds as number | undefined));
+          const variant = parameters.storyboardVariantIndex === undefined ? 0 : Number(parameters.storyboardVariantIndex);
+          if (!Number.isInteger(variant) || variant < 0 || variant >= values.length) throw new Error('所选分镜版本不存在，请重新确认');
+          return values[variant];
+        })()
+        : await loadOriginalStoryboard(workspaceId,parameters.storyboardTaskId,parameters.analysisTaskId,original.source.videoId,original.brief,original.evidence,generationParameters.durationSeconds as number | undefined,parameters.storyboardVariantIndex as number | undefined)
+      : remix && jobType === 'product-video' ? await loadRemixStoryboard(workspaceId, parameters.storyboardTaskId, parameters.analysisTaskId, remix.source.videoId, remix.evidence.transcriptRevision) : null;
+    const generationInput = {
       workspaceId,
       taskId,
       taskType: jobType,
@@ -471,30 +649,59 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
       },
       parameters: promptParameters,
       promptVersion: promptVersion ?? undefined,
-    });
+    };
+    result = cachedBinding && cachedResult ? { status: 'succeeded', outputReferences: cachedResult.outputReferences ?? undefined, metadata: cachedResult.metadata ?? undefined }
+      : storyboard ? { status: 'succeeded', outputReferences: { structured: storyboard }, metadata: { storyboardTaskId: parameters.storyboardTaskId } }
+      : original && ['storyboard', 'batch-fission'].includes(jobType)
+        ? await generateOriginalPlans(aiProvider, generationInput, Number(parameters.count ?? 1), existingOriginalPlans, async index => {
+          const progress = Math.round(15 + 15 * (index - 1) / Number(parameters.count ?? 1));
+          const active = await query(`UPDATE generation_tasks SET progress=$3,updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status='running' RETURNING id`, [taskId, workspaceId, progress]);
+          if (!active?.rowCount) throw new Error('任务已停止，终止分镜生成');
+        })
+        : await aiProvider.generate(generationInput);
   } catch (error) {
     const providerError = isRecordLike(error) ? error : {};
     const errorCode = optionalString(providerError.code) ?? 'AI_PROVIDER_UNAVAILABLE';
-    const errorMessage = optionalString(providerError.message) ?? `AI provider "${provider}" failed`;
+    const detail = error instanceof Error ? error.message : optionalString(providerError.message) ?? `AI provider "${provider}" failed`;
+    const errorMessage = analysisEvidence?.audioAnalyzed === true ? `口播转写已保存，后续镜头匹配模型调用失败；可重试镜头匹配。${detail}` : detail;
     await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, errorCode, errorMessage);
     await job.log(`generation task ${taskId} provider error: ${errorCode}`);
     return { taskId, workspaceId, action: 'failed', errorCode, reason: errorMessage, provider, model };
-  } finally {
-    stopHeartbeat();
   }
 
   if (result.status !== 'succeeded') {
     const metadata = result.metadata ?? {};
     const errorCode = optionalString(metadata.errorCode) ?? 'AI_PROVIDER_FAILED';
-    const errorMessage = optionalString(metadata.errorMessage) ?? `AI provider "${provider}" returned a failed result`;
+    const detail = optionalString(metadata.errorMessage) ?? `AI provider "${provider}" returned a failed result`;
+    const errorMessage = analysisEvidence?.audioAnalyzed === true ? `口播转写已保存，后续镜头匹配模型调用失败；可重试镜头匹配。${detail}` : detail;
+    if (jobType === 'frame-analysis') await saveAnalysisProgress(taskId, workspaceId, 30, { providerFailure: { errorCode, httpStatus: metadata.httpStatus, attempts: metadata.attempts } });
     await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, errorCode, errorMessage, result.providerRequestId);
     await job.log(`generation task ${taskId} provider failed result: ${errorCode}`);
     return { taskId, workspaceId, action: 'failed', errorCode, reason: errorMessage, provider, model };
   }
 
+  if (jobType === 'frame-analysis') {
+    try {
+      const output = normalizeFrameAnalysisOutput(extractStructuredOutput({ outputReferences: result.outputReferences ?? null }), {
+        original: parameters.renderMode === 'ai-original', transcribeAudio: parameters.transcribeAudio === true,
+        durationSeconds: Number(analysisEvidence?.durationSeconds),
+      });
+      result.outputReferences = { ...result.outputReferences, ...output, structured: output };
+    } catch (error) {
+      if (!(error instanceof FrameAnalysisOutputError)) throw error;
+      await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, error.code, error.message, result.providerRequestId, {
+        outputReferences: result.outputReferences ?? null, rawResponse: result.rawResponse ?? null,
+        metadata: { ...result.metadata, analysisEvidence, analysisStage: 'matching', validationError: { code: error.code, message: error.message } },
+      });
+      await job.log('frame analysis validation failed: ' + error.code);
+      return { taskId, workspaceId, action: 'failed', errorCode: error.code };
+    }
+    result.metadata = { ...result.metadata, analysisBasis: analysisEvidence ? 'video-frames' : 'metadata-only', analysisEvidence };
+  }
+
   const providerResult: ProviderResultShape = {
     outputReferences: result.outputReferences ?? null,
-    metadata: result.metadata ?? null,
+    metadata: { ...result.metadata, ...(originalResume ? { originalResume } : {}), transcriptRevision: original?.evidence.transcriptRevision ?? remix?.evidence.transcriptRevision ?? null },
     rawResponse: result.rawResponse ?? null,
   };
   const providerResultJson = safeJsonStringify(providerResult);
@@ -503,6 +710,16 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
 
   // 先持久化产物，再标记任务成功；避免媒体渲染或落库失败时仍显示 succeeded。
   try {
+    if (originalResume) {
+      // Save the exact creative plan before any paid video submission. Manual retries
+      // resume the same shot checkpoints instead of generating another batch of scripts.
+      const saved = await query(
+        `UPDATE generation_tasks SET provider_result=$3::jsonb, updated_at=now()
+          WHERE id=$1 AND workspace_id=$2 AND status='running' RETURNING id`,
+        [taskId, workspaceId, providerResultJson],
+      );
+      if (!saved?.rowCount) throw new Error('任务已停止，终止原创视频生成');
+    }
     await persistGenerationOutputs({
       taskId,
       workspaceId,
@@ -513,11 +730,19 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
       costAmountNumber,
       costCurrency,
       upstreamAnalysis,
+      remix,
+      original,
     });
   } catch (error) {
-    const errorCode = 'GENERATION_OUTPUT_PERSIST_FAILED';
+    const invalidPlan = error instanceof OriginalPlanValidationError;
+    const errorCode = invalidPlan ? 'AI_ORIGINAL_PLAN_INVALID' : error instanceof VideoProviderError || error instanceof VideoDurationError ? error.code : 'GENERATION_OUTPUT_PERSIST_FAILED';
     const errorMessage = error instanceof Error ? error.message : String(error);
-    await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, errorCode, errorMessage, result.providerRequestId);
+    // Keep failed model output for diagnosis, but never reuse an invalid plan on retry.
+    const diagnosticResult = original ? {
+      ...providerResult,
+      metadata: { ...providerResult.metadata, ...(invalidPlan ? { originalResume: null } : {}) },
+    } : undefined;
+    await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, errorCode, errorMessage, result.providerRequestId, diagnosticResult);
     await job.log(`generation task ${taskId} failed: ${errorCode}`);
     return { taskId, workspaceId, action: 'failed', errorCode, reason: errorMessage, provider, model };
   }
@@ -550,11 +775,75 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
   await job.updateProgress(100);
   await job.log(`generation task ${taskId} completed by ${provider}/${model}`);
   return { taskId, workspaceId, action: 'succeeded', provider, model };
+  } finally { stopHeartbeat(); }
 }
 
 export async function persistGenerationOutputs(context: PersistContext): Promise<void> {
   const { taskId, workspaceId } = context;
   try {
+    // Render before taking task-row locks so heartbeats and cancellation remain responsive.
+    const rendered: Awaited<ReturnType<typeof renderSourceRemix>>[] = [];
+    const remix = context.remix;
+    const original=context.original;
+    const originalRendered:OriginalRendered[]=[];
+    if(original){
+      const row=(await query<GenerationTaskRow>('SELECT task_type AS "taskType",parameters FROM generation_tasks WHERE id=$1 AND workspace_id=$2',[taskId,workspaceId]))?.rows[0];
+      if(!row)throw new Error('原创任务不存在');
+      const params=normalizeParameters(row.parameters),output=extractStructuredOutput(context.providerResult),count=['batch-fission','storyboard'].includes(row.taskType)?Number(params.count??1):1;
+      if(!Number.isSafeInteger(count)||count<1)throw new Error('原创生成数量须为正整数');
+      const variants=originalPlanValues(output);
+      if(!Array.isArray(variants)||variants.length!==count)throw new OriginalPlanValidationError(`原创脚本数量与请求不一致，需要 ${count} 版完整分镜`);
+      const transcript=isRecordLike(original.evidence.transcript)?String(original.evidence.transcript.text??''):'';
+      const visuals=Array.isArray(original.evidence.shotMatches)?original.evidence.shotMatches.filter(isRecordLike).map(s=>String(s.visual??'')):[];
+      const durationSeconds=params.durationSeconds === undefined ? undefined : validateOriginalDuration(params.durationSeconds);
+      const plans=variants.map((v,index)=>{
+        try { return validateOriginalPlan(v,original.brief,transcript,visuals,durationSeconds); }
+        catch(error) {
+          if(error instanceof OriginalPlanValidationError && count>1) throw new OriginalPlanValidationError(`第 ${index+1} 版：${error.message}`);
+          throw error;
+        }
+      });
+      validateDistinctOriginalPlans(plans);
+      const config = row.taskType === 'storyboard' ? null : await videoConfig(workspaceId);
+      const videoModel = config?.model ?? (await getPlatformCapabilityConfig('video_generation'))?.model ?? (await videoSettings(workspaceId)).model;
+      assertVideoPlanDurations(plans, videoModel);
+      if(config){
+        const reference=await prepareProductReference(original.images[0].bytes,config.size);let totalBytes=0;
+        for(const[index,plan]of plans.entries()){
+          let completed=0;
+          const onProgress=async()=>{const progress=Math.round(35+55*(index+completed/plan.shots.length)/plans.length);const r=await query(`UPDATE generation_tasks SET progress=$3,updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status='running' RETURNING id`,[taskId,workspaceId,progress]);if(!r?.rowCount)throw new Error('任务已停止，终止原创视频生成');};
+          const media=await renderOriginalScenes({shots:plan.shots,speech:original.speech,size:config.size,durationSeconds,onProgress,generate:async(shot)=>{const clip=await originalShot({workspaceId,taskId,variantIndex:index+1,shot,brief:original.brief,reference,config,onProgress});completed++;return clip;}});
+          totalBytes+=media.buffer.length;if(totalBytes>300*1024*1024)throw new Error('批量成片超过300MB，请减少版本');originalRendered.push(media);
+        }
+      }
+    }
+    if (remix) {
+      const row = (await query<GenerationTaskRow>('SELECT task_type AS "taskType",parameters FROM generation_tasks WHERE id=$1 AND workspace_id=$2', [taskId, workspaceId]))?.rows[0];
+      if (!row) throw new Error('生成任务不存在');
+      const params = normalizeParameters(row.parameters);
+      const output = extractStructuredOutput(context.providerResult);
+      const count = typeof params.count === 'number' ? Math.min(20, Math.max(1, Math.floor(params.count))) : 1;
+      const variants = row.taskType === 'batch-fission' ? output?.variants : [output];
+      if (!Array.isArray(variants) || variants.length !== (row.taskType === 'batch-fission' ? count : 1)) throw new Error('模型返回的脚本版本数量不符，请重新生成；不会用模板补齐');
+      const plans = variants.map(variant => {
+        if (!isRecordLike(variant)) throw new Error('模型未返回有效的剪辑脚本');
+        return validateRemixShots(variant.shots, Number(remix.evidence.durationSeconds));
+      });
+      if (new Set(plans.map(plan => JSON.stringify(plan))).size !== plans.length) throw new Error('模型返回重复脚本，请重新生成不同版本');
+      if (row.taskType !== 'storyboard') {
+        let totalBytes = 0;
+        for (const [index, shots] of plans.entries()) {
+          const media = await renderSourceRemix({ source: remix.source.bytes, shots, speech: remix.speech, durationSeconds: params.durationSeconds === 5 ? 5 : undefined, onProgress: async (completed, total) => {
+            const progress = Math.round(35 + 55 * (index + completed / total) / plans.length);
+            const running = await query(`UPDATE generation_tasks SET progress=$3,updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status='running' RETURNING id`, [taskId, workspaceId, progress]);
+            if (!running?.rowCount) throw new Error('任务已取消或停止，终止视频合成');
+          } });
+          totalBytes += media.buffer.length;
+          if (totalBytes > 300 * 1024 * 1024) throw new Error('批量成片超过 300MB，请减少版本数量');
+          rendered.push(media);
+        }
+      }
+    }
     await withTransaction(async (client: PoolClient) => {
       const found = await client.query<GenerationTaskRow>(
         `SELECT id,
@@ -580,6 +869,27 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
         throw new Error(
           'generation task ' + taskId + ' is not in running/succeeded state; refusing to persist outputs',
         );
+      }
+      if (remix || original) {
+        const boundSource=(remix??original)!.source;
+        const stillAvailable = await client.query(`SELECT v.id FROM video_materials v JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id
+          WHERE v.id=$1 AND v.workspace_id=$2 AND v.asset_id=$3
+          AND v.metadata->>'archivedAt' IS NULL
+          AND a.status='ready' AND a.deleted_at IS NULL AND a.byte_size>0 FOR SHARE OF v,a`, [boundSource.videoId, workspaceId, boundSource.assetId]);
+        if (!stillAvailable.rowCount) throw new Error('原素材已归档或不可用，停止保存成片');
+      }
+
+      // Keep request references immutable for idempotent submission; save decoded source provenance in versions.
+      const evidence = context.providerResult.metadata?.analysisEvidence;
+      if (task.taskType === 'frame-analysis' && isRecordLike(evidence)) {
+        task.inputAssetId = optionalString(evidence.inputAssetId) ?? task.inputAssetId;
+        task.videoId = optionalString(evidence.videoId) ?? task.videoId;
+      }
+      if (remix) { task.inputAssetId = remix.source.assetId; task.videoId = remix.source.videoId; }
+      if(original){task.inputAssetId=original.source.assetId;task.videoId=original.source.videoId;
+        const briefRow=await client.query<{revision:string}>(`SELECT metadata->'fissionProductBrief'->>'revision' AS revision FROM products WHERE id=$1 AND workspace_id=$2 AND status='active' FOR SHARE`,[task.productId,workspaceId]);
+        if(briefRow.rows[0]?.revision!==original.brief.revision)throw new Error('生成中商品资料已变化，请重新生成分镜');
+        const imageRows=await client.query(`SELECT id FROM assets WHERE workspace_id=$1 AND id=ANY($2::uuid[]) AND status='ready' AND deleted_at IS NULL FOR SHARE`,[workspaceId,original.brief.imageAssetIds]);if(imageRows.rowCount!==original.brief.imageAssetIds.length)throw new Error('商品参考图已不可用，停止保存');
       }
 
       const kind = task.taskType;
@@ -611,7 +921,9 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
 
       const storage = getObjectStorage();
       const storageReady = storage.isConfigured();
-      const storageBucket = storageReady ? await storage.ensureBucket().catch(() => storage.defaultBucket) : storage.defaultBucket;
+      const needsMedia = kind === 'batch-fission' || kind === 'product-video';
+      if (needsMedia && !storageReady) throw new Error('STORAGE_CREDENTIALS_NOT_CONFIGURED: 视频生成需要配置对象存储');
+      const storageBucket = needsMedia ? await storage.ensureBucket() : storage.defaultBucket;
 
       const insertAsset = async (
         source: string,
@@ -643,7 +955,7 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
         return asset.rows[0].id;
       };
 
-      /** 渲染并上传真实媒体；未配置对象存储时回退为占位元数据，避免任务整批失败。 */
+      /** Only persist ready assets after rendering and storage both succeed. */
       const publishMedia = async (input: {
         assetType: 'image' | 'video';
         objectKey: string;
@@ -652,7 +964,10 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
       }): Promise<{ assetId: string; rendered: boolean; durationSeconds: number }> => {
         try {
           const media = await input.render();
-          if (storageReady) {
+          if (input.assetType === 'video' && parameters.durationSeconds === 5 && Math.abs(media.durationSeconds - 5) > 0.15) {
+            throw new Error('普通账号成片必须为 5 秒；本次生成失败不计次');
+          }
+          {
             await storage.putObject({ objectKey: input.objectKey, body: media.buffer, mimeType: media.mimeType, bucket: storageBucket, cacheControl: 'public, max-age=31536000, immutable' });
             if (media.poster && input.assetType === 'video') {
               const poster = await storage.putObject({
@@ -669,20 +984,42 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
           return { assetId, rendered: true, durationSeconds: media.durationSeconds };
         } catch (error) {
           console.error('[generation] media render/upload failed', input.objectKey, error);
-          input.metadata.renderError = error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500);
-          input.metadata.renderFallback = true;
-          const fallbackBuffer = input.assetType === 'image'
-            ? Buffer.from('longdao-image-placeholder')
-            : Buffer.from('longdao-video-placeholder');
-          const fallback = input.assetType === 'image'
-            ? { mimeType: 'image/png', byteSize: fallbackBuffer.byteLength, width: 720, height: 1280, durationSeconds: 0 }
-            : { mimeType: 'video/mp4', byteSize: fallbackBuffer.byteLength, width: 720, height: 1280, durationSeconds: 15 };
-          const assetId = await insertAsset('generated', input.assetType, input.objectKey, input.metadata, fallback);
-          return { assetId, rendered: false, durationSeconds: fallback.durationSeconds };
+          throw error;
         }
       };
 
-      if (kind === 'batch-fission') {
+      if (original && (kind === 'batch-fission' || kind === 'product-video')) {
+        const variants=kind==='batch-fission'?structured!.variants as Record<string,unknown>[]:[structured!];
+        for(const[index,media]of originalRendered.entries()){
+          const variant=variants[index];
+          const metadata={source:kind,generationTaskId:taskId,variantIndex:index+1,provider:context.provider,model:context.model,renderMode:'ai-original',mediaRendered:true,aiGenerated:true,sourceVideoId:original.source.videoId,referenceVideoUsedFor:'method-analysis-only',sourceFootageReused:false,analysisTaskId:parameters.analysisTaskId,storyboardTaskId:parameters.storyboardTaskId,productBrief:original.brief,creativeMethod:original.method,creativeConcept:variant.creativeConcept,adaptationNotes:variant.adaptationNotes,timeline:media.timeline,shots:media.timeline,subtitleTiming:media.subtitleTiming,syntheticVoice:true,voice:media.voice,speechModel:media.speechModel,spokenScript:media.timeline.map(s=>s.voiceover).join(' '),publishCopy:variant.publishCopy,renderedBy:'ai-video+tts+ffmpeg+ass'};
+          const objectKey=buildObjectKey({kind:kind as 'batch-fission'|'product-video',taskId,sequence:index+1,extension:'mp4'});
+          const published=await publishMedia({assetType:'video',objectKey,metadata,render:async()=>media});outputAssetIds.push(published.assetId);
+          await client.query(`INSERT INTO video_materials(workspace_id,product_id,asset_id,title,duration_seconds,review_status,metadata) VALUES($1,$2,$3,$4,$5,'approved',$6::jsonb)`,[workspaceId,productId,published.assetId,(optionalString(variant.title)??`AI原创改编 ${index+1}`).slice(0,255),Math.max(1,Math.round(media.durationSeconds)),JSON.stringify(metadata)]);
+        }
+        await completeWorkflowStepForRef(client,{workspaceId,stepType:'fission',productId,videoId:task.videoId,outputRefs:{generationTaskId:taskId,materialCount:outputAssetIds.length}});
+      } else if (remix && (kind === 'batch-fission' || kind === 'product-video')) {
+        const variants = kind === 'batch-fission' ? structured!.variants as Record<string, unknown>[] : [structured!];
+        for (const [index, media] of rendered.entries()) {
+          const variant = variants[index];
+          const metadata = {
+            source: kind, generationTaskId: taskId, variantIndex: index + 1, provider: context.provider, model: context.model,
+            renderMode: 'source-remix', mediaRendered: true, aiGenerated: true, sourceVideoId: remix.source.videoId,
+            sourceAssetId: remix.source.assetId, analysisTaskId: parameters.analysisTaskId, storyboardTaskId: parameters.storyboardTaskId,
+            timeline: media.timeline, subtitleTiming: media.subtitleTiming, syntheticVoice: true, voice: media.voice,
+            speechModel: media.speechModel, scriptHooks: variant.scriptHooks, spokenScript: media.timeline.map(s => s.voiceover).join(' '),
+            publishCopy: variant.publishCopy, shots: media.timeline, renderedBy: 'ffmpeg+source+tts+ass',
+          };
+          const objectKey = buildObjectKey({ kind: kind as 'batch-fission' | 'product-video', taskId, sequence: index + 1, extension: 'mp4' });
+          const published = await publishMedia({ assetType: 'video', objectKey, metadata, render: async () => media });
+          outputAssetIds.push(published.assetId);
+          await client.query(`INSERT INTO video_materials(workspace_id,product_id,asset_id,title,duration_seconds,review_status,metadata)
+            VALUES($1,$2,$3,$4,$5,'approved',$6::jsonb)`, [workspaceId, productId, published.assetId,
+            (optionalString(variant.title) ?? `原素材裂变 ${index + 1}`).slice(0,255), Math.max(1, Math.round(media.durationSeconds)), JSON.stringify(metadata)]);
+        }
+        if (kind === 'batch-fission') await completeWorkflowStepForRef(client, { workspaceId, stepType: 'fission', productId, videoId: task.videoId,
+          outputRefs: { generationTaskId: taskId, materialCount: outputAssetIds.length } });
+      } else if (kind === 'batch-fission') {
         const countFromParameters = typeof parameters.count === 'number' && parameters.count > 0
           ? Math.min(Math.floor(parameters.count), 20)
           : 1;
@@ -711,7 +1048,7 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
               sequence,
             },
             render: () => assetType === 'video'
-              ? renderProductVideo({ scenes: [scene], options: { seconds: 12, width: 720, height: 1280 } })
+              ? renderProductVideo({ scenes: [scene], options: { seconds: parameters.durationSeconds === 5 ? 5 : 12, width: 720, height: 1280 }, exactDuration: parameters.durationSeconds === 5 })
               : renderSceneImage({ scene, seed: `fission-${taskId}-${sequence}` }),
           });
           const assetId = published.assetId;
@@ -723,7 +1060,7 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
             `INSERT INTO video_materials
                (workspace_id, product_id, asset_id, title, duration_seconds, review_status, metadata)
              VALUES
-               ($1, $2, $3, $4, $5, 'pending', $6::jsonb)`,
+               ($1, $2, $3, $4, $5, 'approved', $6::jsonb)`,
             [
               workspaceId,
               productId,
@@ -759,7 +1096,7 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
         const content = productVideoContentFromOutput(structured, parameters);
         const objectKey = buildObjectKey({ kind: 'product-video', taskId, extension: 'mp4' });
         const scenes = productVideoToScenes(content, productTitle);
-        const seconds = content.durationSeconds ?? Math.min(45, Math.max(10, scenes.length * 8));
+        const seconds = parameters.durationSeconds === 5 ? 5 : content.durationSeconds ?? Math.min(45, Math.max(10, scenes.length * 8));
         const published = await publishMedia({
           assetType: 'video',
           objectKey,
@@ -770,7 +1107,7 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
             model: context.model,
             renderedBy: 'ffmpeg+sharp',
           }),
-          render: () => renderProductVideo({ scenes, options: { seconds, width: 720, height: 1280 } }),
+          render: () => renderProductVideo({ scenes, options: { seconds, width: 720, height: 1280 }, exactDuration: parameters.durationSeconds === 5 }),
         });
         const assetId = published.assetId;
         outputAssetIds.push(assetId);
@@ -778,8 +1115,8 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
         await client.query(
           `INSERT INTO video_materials
              (workspace_id, product_id, asset_id, title, duration_seconds, review_status, metadata)
-           VALUES
-             ($1, $2, $3, $4, $5, 'pending', $6::jsonb)`,
+             VALUES
+               ($1, $2, $3, $4, $5, 'approved', $6::jsonb)`,
           [
             workspaceId,
             productId,
@@ -825,6 +1162,8 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
       const version = (versionRow.rows[0]?.nextVersion ?? 0) + 1;
       const versionParameters = {
         ...parameters,
+        ...(original?{productBrief:original.brief,creativeMethod:original.method,sourceFootageReused:false}:{}),
+        transcriptRevision: context.providerResult.metadata?.transcriptRevision ?? null,
         // 记录本次生成实际注入的上游人工微调分析，便于版本回溯与审计。
         ...(context.upstreamAnalysis ? { upstreamAnalysis: context.upstreamAnalysis } : {}),
         sourceContext: {
@@ -833,6 +1172,7 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
           inputAssetId: task.inputAssetId,
         },
         aiStructuredOutput: structured,
+        ...(context.providerResult.metadata?.analysisEvidence ? { analysisEvidence: context.providerResult.metadata.analysisEvidence } : {}),
         aiText: extractAiText(context.providerResult),
       };
 

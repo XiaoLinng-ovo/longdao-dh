@@ -6,7 +6,7 @@ export type ActionProgressState = { title: string; detail?: string; progress: nu
 
 export interface PlatformStateStore {
   state: PersistedWorkflow;
-  patch(next: Partial<PersistedWorkflow>): void;
+  patch(next: Partial<PersistedWorkflow> | ((current: PersistedWorkflow) => Partial<PersistedWorkflow>)): void;
   notify(message: string): void;
   toast: string;
   reset(): void;
@@ -37,7 +37,7 @@ export function PlatformStateProvider({ children }: PropsWithChildren) {
     }, 650);
     return () => window.clearInterval(timer);
   }, [Boolean(actionProgress)]);
-  const patch = useCallback((next: Partial<PersistedWorkflow>) => setState((current) => ({ ...current, ...next })), []);
+  const patch = useCallback<PlatformStateStore['patch']>((next) => setState((current) => ({ ...current, ...(typeof next === 'function' ? next(current) : next) })), []);
   const notify = useCallback((message: string) => setToast(message), []);
   const startAction = useCallback((title: string, detail?: string) => setActionProgress({ title, detail, progress: 10 }), []);
   const updateAction = useCallback((progress: number, detail?: string) => setActionProgress((current) => current ? { ...current, progress: Math.max(0, Math.min(100, progress)), ...(detail === undefined ? {} : { detail }) } : current), []);

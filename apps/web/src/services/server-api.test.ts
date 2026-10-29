@@ -173,6 +173,8 @@ describe('createServerApi product selection mapping', () => {
         items: [{
           id: 'product-1',
           title: '办公投影机',
+          rank: 21,
+          metadata: { rank: 3, sourceRank: 3 },
           categoryPath: ['办公', '办公设备', '投影机类', '投影机'],
           metrics: { gmv: 120000, sales: 30, score: 88 },
         }],
@@ -203,9 +205,10 @@ describe('createServerApi product selection mapping', () => {
       gmv: 120000,
       sales: 30,
       score: 88,
+      metadata: { rank: 21, sourceRank: 3 },
     });
     expect(fetchMock).toHaveBeenCalledWith(
-      `https://api.longdao.test/api/v1/product-selection/products?industry=%E5%8A%9E%E5%85%AC&categoryPath=%E5%8A%9E%E5%85%AC%2C%E5%8A%9E%E5%85%AC%E8%AE%BE%E5%A4%87%2C%E6%8A%95%E5%BD%B1%E6%9C%BA%E7%B1%BB%2C%E6%8A%95%E5%BD%B1%E6%9C%BA&period=7d${productSelectionSourceOverride ? `&source=${encodeURIComponent(productSelectionSourceOverride)}` : ''}&page=1&pageSize=20`,
+      `https://api.longdao.test/api/v1/product-selection/products?industry=%E5%8A%9E%E5%85%AC&categoryPath=%E5%8A%9E%E5%85%AC%2C%E5%8A%9E%E5%85%AC%E8%AE%BE%E5%A4%87%2C%E6%8A%95%E5%BD%B1%E6%9C%BA%E7%B1%BB%2C%E6%8A%95%E5%BD%B1%E6%9C%BA&leaderboard=rank&period=7d${productSelectionSourceOverride ? `&source=${encodeURIComponent(productSelectionSourceOverride)}` : ''}&page=1&pageSize=20`,
       { credentials: 'include' },
     );
   });
@@ -252,7 +255,7 @@ describe('createServerApi list query mapping', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.longdao.test/api/v1/video-materials?keyword=%E9%98%B2%E6%99%92&platform=%E6%8A%96%E9%9F%B3&sort=views&duration=60-180&period=%E8%BF%9130%E5%A4%A9&creatorLevel=%E5%A4%B4%E9%83%A8%E8%BE%BE%E4%BA%BA&reviewStatus=pending&favoriteOnly=true&page=2&pageSize=15',
+      'https://api.longdao.test/api/v1/video-materials?keyword=%E9%98%B2%E6%99%92&platform=%E6%8A%96%E9%9F%B3&sort=views&duration=60-180&period=%E8%BF%9130%E5%A4%A9&creatorLevel=%E5%A4%B4%E9%83%A8%E8%BE%BE%E4%BA%BA&reviewStatus=pending&page=2&pageSize=15',
       { credentials: 'include' },
     );
 
@@ -275,6 +278,47 @@ describe('createServerApi list query mapping', () => {
     const [url] = fetchMock.mock.calls[0] as [string];
     expect(new URL(url).searchParams.get('productIds')).toBe('product-a,product-b');
   });
+
+  it('sorts the complete video result across pages and keeps unknown scores last', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: { includeLegacyCatalogue: false, items: [
+        { id: 'low', title: 'Low', views: 100000, score: 62, metadata: {} },
+        { id: 'unknown', title: 'Unknown', views: 200000, score: null, metadata: {} },
+      ], pageInfo: { hasNextPage: true } }, error: null }))
+      .mockResolvedValueOnce(jsonResponse({ data: { includeLegacyCatalogue: false, items: [
+        { id: 'high', title: 'High', views: 100000, score: 94, metadata: {} },
+      ], pageInfo: { hasNextPage: false } }, error: null }));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    const items = await api.videos.list({ sort: 'rank', period: '近7天' } as never);
+    expect(items.map((item) => item.id)).toEqual(['high', 'low', 'unknown']);
+    expect(items[2].score).toBeUndefined();
+    for (const [url] of fetchMock.mock.calls) expect(new URL(url).searchParams.get('period')).toBe('近7天');
+  });
+
+  it('sorts collected conversion intervals by their valid lower bound, not malformed source percentages', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: { includeLegacyCatalogue: false, items: [
+      { id: 'invalid', title: 'Invalid', conversionRate: 12866, metadata: { collectionFormat: 'buyin-csv-v1', conversionBounds: null } },
+      { id: 'lower', title: 'Lower', conversionRate: 3, metadata: { collectionFormat: 'buyin-csv-v1', conversionBounds: { low: 2.5 } } },
+      { id: 'higher', title: 'Higher', conversionRate: 12, metadata: { collectionFormat: 'buyin-csv-v1', conversionBounds: { low: 10 } } },
+    ] }, error: null }));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    const items = await api.videos.list({ sort: 'conversion', period: '全部周期' } as never);
+    expect(items.map((item) => item.id)).toEqual(['higher', 'lower', 'invalid']);
+    expect(new URL(fetchMock.mock.calls[0][0]).searchParams.has('period')).toBe(false);
+  });
+  it('filters imported 百应 materials by the selected product instead of returning the whole library', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: { items: [] }, error: null }));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    const listVideos = api.videos.list as unknown as (input: Record<string, unknown>) => Promise<Array<{ productId: string }>>;
+
+    const pillowVideos = await listVideos({ productIds: ['3787212783536439753'] });
+    expect(pillowVideos.length).toBeGreaterThan(0);
+    expect(new Set(pillowVideos.map((item) => item.productId))).toEqual(new Set(['buyin-product-3787212783536439753']));
+
+    const unrelatedVideos = await listVideos({ productIds: ['headphone-product-id'] });
+    expect(unrelatedVideos).toEqual([]);
+  });
+
   it('preserves the product mapping error code returned by the backend', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
       data: null,
@@ -381,6 +425,7 @@ describe('createServerApi generation tasks and analytics export', () => {
         inputAssetIds: ['asset-1'],
         outputAssetIds: [],
         parameters: {
+          analysisEvidence: { frames: [{ assetId: 'frame-1', timestampSeconds: 1, url: '/api/v1/assets/frame-1/content' }] },
           aiStructuredOutput: {
             title: '测试分镜',
             shots: [{ index: 1, visual: '产品特写' }],
@@ -409,6 +454,8 @@ describe('createServerApi generation tasks and analytics export', () => {
       title: '测试分镜',
       shots: [{ index: 1, visual: '产品特写' }],
     });
+    expect(versions[0].parameters.analysisEvidence).toEqual({ frames: [{ assetId: 'frame-1', timestampSeconds: 1,
+      url: 'https://api.longdao.test/api/v1/assets/frame-1/content' }] });
     expect(fetchMock).toHaveBeenCalledWith('https://api.longdao.test/api/v1/generation-tasks/t1/versions', { credentials: 'include' });
   });
 
@@ -677,6 +724,27 @@ describe('createServerApi workflow commands', () => {
 });
 
 describe('createServerApi review commands', () => {
+  it.each([
+    { pending: { video: '2', campaign: 1, generation: '3' }, total: '6' },
+    { categories: [{ type: 'video', count: '2' }, { type: 'campaign', count: 1 }, { type: 'generation', count: '3' }], total: 6 },
+    [{ type: 'video', count: '2' }, { type: 'campaign', count: 1 }, { type: 'generation', count: '3' }],
+  ])('normalizes review summary counters from supported response formats (%j)', async (data) => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data, error: null }));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch, getWorkspaceId: () => 'ws-1' });
+    expect(await api.reviews.summary()).toMatchObject({
+      categories: [{ type: 'campaign', count: 1 }],
+      total: 1,
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.longdao.test/api/v1/reviews/summary');
+  });
+
+  it('does not request the retired video approval queue', async () => {
+    const fetchMock = vi.fn();
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    expect(await api.reviews.listVideos()).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   function serverVideo(overrides = {}) {
     return {
       id: 'v1', workspaceId: 'ws-1', productId: 'p1', assetId: 'a1', title: '视频素材',
@@ -770,5 +838,89 @@ describe('createServerApi product selection filter-options contract', () => {
     expect(result.categories[0]).toMatchObject({ id: '办公设备', name: '办公设备', level: 'category', parentId: '办公', count: 240 });
     expect(result.leafCategories[0]).toMatchObject({ id: '投影机', name: '投影机', level: 'leaf', count: 80 });
     expect(result.gmvRanges[0]).toMatchObject({ name: '0-50K', count: 120 });
+  });
+});
+
+
+describe('bulk selected product video association', () => {
+  const hash = 'doubao-baiying:earphones';
+  const context = (overrides = {}) => ({ selectedId: hash, productId: 'platform-uuid', externalId: hash,
+    title: '耳机', categoryPath: ['3C数码'], sourceProductId: '3787212783536439753', productUrl: null, allowTitleMatch: true, ...overrides });
+  it('uses the API origin for metadata covers and prefers persisted posters over expired remote addresses', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: { items: [
+      { id: 'relative', sourceUrl: '/api/v1/video-materials/relative/media', previewUrl: '/api/v1/video-materials/relative/media', metadata: { sourceUrl: 'https://douyin.com/video/1', coverUrl: '/api/v1/video-materials/relative/cover' } },
+      { id: 'persisted', metadata: { sourceUrl: 'https://douyin.com/video/2', coverAssetId: '11111111-1111-4111-8111-111111111111', coverUrl: 'https://expired.invalid/poster' } },
+    ], includeLegacyCatalogue: false }, error: null }));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    const result = await api.videos.list({ productIds: [] } as never);
+    expect(result.find(item => item.id === 'relative')?.coverUrl).toBe('https://api.longdao.test/api/v1/video-materials/relative/cover');
+    expect(result.find(item => item.id === 'relative')?.sourceUrl).toBe('https://api.longdao.test/api/v1/video-materials/relative/media');
+    expect(result.find(item => item.id === 'relative')?.previewUrl).toBe('https://api.longdao.test/api/v1/video-materials/relative/media');
+    expect(result.find(item => item.id === 'persisted')?.coverUrl).toBe('https://api.longdao.test/api/v1/video-materials/persisted/cover');
+  });
+  it('reports each server page before completing the list and keeps the same final sorting', async () => {
+    const progress = vi.fn();
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      if (page === 2) expect(progress).toHaveBeenCalledTimes(1);
+      return jsonResponse({ data: { items: [{ id: 'v' + page, views: page * 100, metadata: { sourceUrl: 'https://douyin.com/video/' + page } }], includeLegacyCatalogue: false, pageInfo: { hasNextPage: page === 1 } }, error: null });
+    });
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    const result = await api.videos.list({ productIds: [], sort: 'views', signal: controller.signal, onProgress: progress } as never);
+    expect(progress.mock.calls.map(([items]) => items.map((item: { id: string }) => item.id))).toEqual([['v1'], ['v2', 'v1']]);
+    expect(result.map(item => item.id)).toEqual(['v2', 'v1']);
+    expect(fetchMock.mock.calls.every(([, init]) => (init as RequestInit).signal === controller.signal)).toBe(true);
+  });
+  it('does not continue fetching pages after the user changes filters', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: { items: [{ id: 'v1' }], pageInfo: { hasNextPage: true } }, error: null }));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    await expect(api.videos.list({ productIds: [], signal: controller.signal, onProgress: () => controller.abort() } as never)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it('resolves imported selection identity before matching source materials and sends UUIDs to the server', async () => {
+    const fetchMock = vi.fn(async (url: string) => jsonResponse({ data: url.endsWith('/selection-context') ? { products: [context()] } : { items: [] }, error: null }));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    const items = await api.videos.list({ productIds: [hash] } as never);
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.every((item) => item.matchedProductIds?.includes(hash))).toBe(true);
+    expect(items.every((item) => item.productId === 'buyin-product-3787212783536439753')).toBe(true);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.longdao.test/api/v1/video-materials/selection-context');
+    expect(new URL(fetchMock.mock.calls[1][0]).searchParams.get('productIds')).toBe('platform-uuid');
+  });
+  it('sends all 356 IDs in a POST body and bounds every video query to 100 UUIDs while fetching later pages', async () => {
+    const contexts = Array.from({ length: 356 }, (_, index) => context({ selectedId: 'doubao-baiying:'+index, productId: 'uuid-'+index, externalId: 'doubao-baiying:'+index, sourceProductId: 'unrelated-'+index }));
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/selection-context')) return jsonResponse({ data: { products: contexts }, error: null });
+      const params = new URL(url).searchParams;
+      const firstGroup = params.get('productIds')?.split(',')[0] === 'uuid-0';
+      const page = Number(params.get('page'));
+      return jsonResponse({ data: {
+        items: firstGroup ? [{ id: 'v'+page, productId: 'uuid-0', title: '真实原视频', metadata: { sourceUrl: 'https://www.douyin.com/video/'+page } }] : [],
+        pageInfo: { hasNextPage: firstGroup && page === 1 },
+      }, error: null });
+    });
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    const items = await api.videos.list({ productIds: contexts.map((product) => product.selectedId) } as never);
+    expect(items.map((item) => item.id)).toEqual(['v1', 'v2']);
+    expect(items[0].matchedProductIds).toEqual(['doubao-baiying:0']);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(JSON.parse(calls[0][1].body as string).productIds).toHaveLength(356);
+    for (const [url] of calls.slice(1)) expect(new URL(url).searchParams.get('productIds')?.split(',').length).toBeLessThanOrEqual(100);
+  });
+  it('labels unique same-title/category imports as candidates without inventing product IDs', async () => {
+    const fetchMock = vi.fn(async (url: string) => jsonResponse({ data: url.endsWith('/selection-context') ? { products: [context({ sourceProductId: null, title: '记忆棉双人长枕头家用情侣1.5米一体长条枕夫妻亲子护颈1.8M深睡', categoryPath: ['家居日用'] })] } : { items: [] }, error: null }));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    const items = await api.videos.list({ productIds: [hash] } as never);
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.every((item) => item.matchBasis === 'exact_title_category')).toBe(true);
+  });
+  it('surfaces expired authentication instead of silently using imported candidate results', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: null, error: { code: 'UNAUTHORIZED', message: '请重新登录' } }, 401));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    await expect(api.videos.list({ productIds: [hash] } as never)).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

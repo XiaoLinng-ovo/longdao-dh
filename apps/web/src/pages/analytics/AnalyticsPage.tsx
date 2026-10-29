@@ -20,7 +20,7 @@ type AnalyticsPageProps = {
   getViews?: () => Promise<AnalyticsView[]>;
   saveView?: (input: AnalyticsViewCreateInput) => Promise<AnalyticsView>;
   deleteView?: (id: string) => Promise<{ deleted: boolean; id: string }>;
-  exportAnalytics?: (period: string) => Promise<string>;
+  exportAnalytics?: (period: string, options?: { productId?: string }) => Promise<string>;
   getViewResult?: (id: string) => Promise<MetricAggregationResult>;
 };
 
@@ -74,14 +74,12 @@ type AnalyticsChoice = { value: string; label: string };
 
 function AnalyticsChoiceCards({
   label,
-  hint,
   value,
   options,
   selectTestId,
   onChange,
 }: {
   label: string;
-  hint: string;
   value: string;
   options: readonly AnalyticsChoice[];
   selectTestId: string;
@@ -89,7 +87,7 @@ function AnalyticsChoiceCards({
 }) {
   return (
     <label className="selection-module analytics-choice-field" data-testid={`${selectTestId}.group`}>
-      <span className="selection-module-heading"><span>{label}</span><small>{hint}</small></span>
+      <span className="selection-module-heading"><span>{label}</span></span>
       <select className="ui-select selection-module-select" aria-label={label} value={value} onChange={(event) => onChange(event.target.value)} data-testid={selectTestId}>
         {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
@@ -111,7 +109,7 @@ function MetricMetaPanel({ metrics, period, generatedAt, Status }: { metrics: Me
           return (
             <div className="metric-meta-item" key={metric.key}>
               <div className="metric-meta-title"><span>{metric.name}</span><Status tone={freshness.tone}>{freshness.text}</Status></div>
-              <small>{metric.formula}</small>
+
               <small>来源：{metric.source}</small>
               <small>更新时间：{formatMetaTime(metric.updatedAt)}</small>
             </div>
@@ -147,6 +145,8 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
     let active = true;
     setLoading(true);
     setError('');
+    setReport(null);
+    setApplied([]);
     getAnalytics(query)
       .then((next) => { if (active) setReport(next); })
       .catch(() => { if (active) setError('分析数据暂时无法加载，请稍后重试。'); })
@@ -172,14 +172,14 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
 
   const summary = report?.summary;
   const metrics = [
-    ['成交 GMV', summary ? formatMoney(summary.gmv) : '--', '实时累计'],
-    ['订单数', summary ? formatCount(summary.orders) : '--', '实时累计'],
-    ['整体 ROI', summary ? formatRoi(summary.roi) : '--', 'GMV ÷ 消耗'],
-    ['投放消耗', summary ? formatMoney(summary.spend) : '--', '实时累计'],
-    ['退款率', summary ? `${summary.refundRate.toFixed(1)}%` : '--', '周期退款 ÷ 成交'],
-    ['内容转化率', summary?.contentConversionRate != null ? `${summary.contentConversionRate.toFixed(1)}%` : '--', '成交订单 ÷ 视频点击'],
-    ['预算使用率', summary?.budgetUsageRate != null ? `${summary.budgetUsageRate.toFixed(1)}%` : '--', '已消耗 ÷ 总预算'],
-    ['素材产出效率', summary?.materialOutputEfficiency != null ? summary.materialOutputEfficiency.toFixed(2) : '--', '有效素材 ÷ 生成任务'],
+    ['成交 GMV', summary ? formatMoney(summary.gmv) : '--'],
+    ['订单数', summary ? formatCount(summary.orders) : '--'],
+    ['整体 ROI', summary ? formatRoi(summary.roi) : '--'],
+    ['投放消耗', summary ? formatMoney(summary.spend) : '--'],
+    ['退款率', summary ? `${summary.refundRate.toFixed(1)}%` : '--'],
+    ['内容转化率', summary?.contentConversionRate != null ? `${summary.contentConversionRate.toFixed(1)}%` : '--'],
+    ['预算使用率', summary?.budgetUsageRate != null ? `${summary.budgetUsageRate.toFixed(1)}%` : '--'],
+    ['素材产出效率', summary?.materialOutputEfficiency != null ? summary.materialOutputEfficiency.toFixed(2) : '--'],
   ] as const;
 
   const metaMetrics: MetricMeta[] = report?.meta ? [report.meta.metrics.overallRoi, report.meta.metrics.contentConversionRate, report.meta.metrics.budgetUsageRate, report.meta.metrics.materialOutputEfficiency].filter(Boolean) : [];
@@ -195,7 +195,7 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
     setSavingView(true);
     startAction?.('正在保存分析视图', '正在记录当前分析维度与筛选条件…');
     try {
-      const view = await saveView({ name: viewName.trim(), viewType: 'metric', config: { period, product } });
+      const view = await saveView({ name: viewName.trim(), viewType: 'metric', config: { metric: 'overall_roi', period: query.period, ...(query.productId ? { productId: query.productId } : {}) } });
       setViews((current) => [view, ...current.filter((item) => item.id !== view.id)]);
       setViewName('');
       notify('分析视图已保存');
@@ -243,7 +243,7 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
     setExporting(true);
     startAction?.('正在导出分析报告', '正在整理当前周期数据并生成 CSV 文件…');
     try {
-      const csv = await exportAnalytics(query.period);
+      const csv = query.productId ? await exportAnalytics(query.period, { productId: query.productId }) : await exportAnalytics(query.period);
       if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined') {
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -269,14 +269,14 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
     <PageHeader
       eyebrow="营销分析"
       title="用数据复盘每一次增长"
-      description="从内容链路到投放转化，定位下一步最值得投入的动作"
+
       actions={<button className="btn outline" onClick={() => void handleExport()} disabled={exporting} data-testid="analytics.export">{exporting ? '导出中...' : '⇩ 导出报告'}</button>}
     />
     <Card className="filter-card">
       <div className="analytics-filter-grid">
         <AnalyticsChoiceCards
           label="时间范围"
-          hint="选择统计周期"
+
           value={period}
           options={[{ value: '近7天', label: '近7天' }, { value: '近30天', label: '近30天' }]}
           selectTestId="analytics.switch"
@@ -284,9 +284,9 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
         />
         <AnalyticsChoiceCards
           label="商品"
-          hint="选择分析范围"
+
           value={product}
-          options={[{ value: '全部已选商品', label: '全部已选商品' }, ...state.selectedProductIds.map((id) => ({ value: id, label: id }))]}
+          options={[{ value: '全部已选商品', label: '全部商品' }, ...state.selectedProductIds.map((id) => ({ value: id, label: id }))]}
           selectTestId="analytics.product"
           onChange={(value) => { setProduct(value); logOperation('analytics.product.switch', value); }}
         />
@@ -297,14 +297,14 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
     {loading && <div className="empty" role="status">正在加载分析数据...</div>}
     {error && !loading && <div className="empty error" role="alert">{error}</div>}
 
-    <div className="stat-grid">{metrics.map(([label, value, trend]) => (
-      <div className="stat-card" key={label}><span className="stat-label">{label}</span><strong>{value}</strong><small>{trend}</small></div>
+    <div className="stat-grid">{metrics.map(([label, value]) => (
+      <div className="stat-card" key={label}><span className="stat-label">{label}</span><strong>{value}</strong></div>
     ))}</div>
 
     <MetricMetaPanel metrics={metaMetrics} period={report?.meta?.period ?? period} generatedAt={report?.meta?.generatedAt} Status={Status} />
 
     <div className="dashboard-grid">
-      <Card title="内容链路漏斗" subtitle="选品池 → 视频匹配 → 裂变生成 → 曝光 → 成交">
+      <Card title="内容链路漏斗">
         {funnelStages.length ? <Funnel stages={funnelStages} /> : <div className="empty" role="status">暂无漏斗数据</div>}
       </Card>
       <Card title="ROI 趋势" subtitle={`${product} · ${period}`}>
@@ -312,7 +312,7 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
       </Card>
     </div>
 
-    <Card title="渠道贡献" subtitle="按播放量占比排序">
+    <Card title="渠道贡献">
       {channels.length ? (
         <div className="channel-grid">
           {channels.map((item) => (
@@ -328,9 +328,9 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
       )}
     </Card>
 
-    <Card title="保存的分析视图" subtitle="将当前维度组合保存为可复用评价视图">
+    <Card title="保存的分析视图">
       <div className="inline-form">
-        <input aria-label="分析视图名称" placeholder="例如：近7天全局 ROI" value={viewName} onChange={(event) => setViewName(event.target.value)} />
+        <input aria-label="分析视图名称" value={viewName} onChange={(event) => setViewName(event.target.value)} />
         <button className="btn" onClick={() => void handleSaveView()} disabled={savingView || !viewName.trim()} data-testid="analytics.views.save">{savingView ? '保存中...' : '保存视图'}</button>
       </div>
       {views.length ? (
@@ -352,7 +352,7 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
           <div className="view-result-head">
             <div>
               <strong>{viewResult.metric.name}</strong>
-              <small>{viewResult.metric.formula}</small>
+
             </div>
             <span>生成于 {formatMetaTime(viewResult.generatedAt)}</span>
           </div>
@@ -395,7 +395,7 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
       )}
     </Card>
 
-    <Card title="AI 成本分析" subtitle="按供应商、模型与 Prompt 版本聚合生成任务的成本与成功率">
+    <Card title="AI 成本分析">
       {aiCost?.items?.length ? (
         <div className="table-panel">
           <table>
@@ -410,7 +410,7 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
       ) : <div className="empty" role="status">暂无 AI 成本数据</div>}
     </Card>
 
-    <Card title="智能增长建议" subtitle="基于当前数据自动生成">
+    <Card title="智能增长建议">
       {suggestions.length ? (
         <div className="suggestion-list">
           {suggestions.map((suggestion, index) => {
@@ -419,17 +419,17 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
             return (
               <div className="suggestion" key={suggestion.id}>
                 <div>
-                  <Status tone={isApplied ? 'green' : severityTone}>{isApplied ? '已应用' : suggestion.severity === 'critical' ? '高优先级' : suggestion.severity === 'warning' ? '建议' : '观察'}</Status>
+                  <Status tone={isApplied ? 'green' : severityTone}>{isApplied ? '已阅' : suggestion.severity === 'critical' ? '高优先级' : suggestion.severity === 'warning' ? '建议' : '观察'}</Status>
                   <h4>{suggestion.title}</h4>
                   <p>{suggestion.description}</p>
                 </div>
                 <button
                   className="btn outline"
-                  onClick={() => { applySuggestion(suggestion.id); logOperation('analytics.suggestion.apply', suggestion.id); notify('建议已应用到投流策略'); }}
+                  onClick={() => { applySuggestion(suggestion.id); logOperation('analytics.suggestion.read', suggestion.id); notify('建议已标记为已阅，尚未修改投流计划'); }}
                   data-testid={index === 0 ? 'analytics.suggestion' : `analytics.suggestion.${suggestion.id}`}
                   disabled={isApplied}
                 >
-                  {isApplied ? '已应用' : '应用'}
+                  {isApplied ? '已阅' : '标记已阅'}
                 </button>
               </div>
             );

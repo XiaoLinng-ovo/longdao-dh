@@ -125,11 +125,11 @@ export function SchemaFormTableDemo() {
       <PageHeader
         eyebrow="基础能力演示"
         title="Schema 表单与 TanStack 表格"
-        description="演示 zod + react-hook-form 的手动 resolver，以及 TanStack React Table 排序与客户端分页。"
+        
       />
 
       <div className="grid two">
-        <Card title="投放草稿表单" subtitle="使用 campaignDraftSchema 校验">
+        <Card title="投放草稿表单" >
           <SchemaForm
             schema={campaignDraftSchema}
             onSubmit={(values) => {
@@ -181,7 +181,7 @@ export function SchemaFormTableDemo() {
           </SchemaForm>
         </Card>
 
-        <Card title="商品选择校验" subtitle="至少选择一个商品">
+        <Card title="商品选择校验" >
           <SchemaForm
             schema={productSelectionSchema}
             onSubmit={(values: ProductSelectionInput) => {
@@ -219,7 +219,7 @@ export function SchemaFormTableDemo() {
         </Card>
       </div>
 
-      <Card title="已提交 / 示例投放数据" subtitle="点击表头排序，底部分页控件为客户端分页">
+      <Card title="已提交 / 示例投放数据" >
         <TanStackDataTable columns={demoColumns} data={rows} pageSize={5} />
       </Card>
     </>

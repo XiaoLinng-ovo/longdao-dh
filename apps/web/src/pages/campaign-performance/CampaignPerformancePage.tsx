@@ -51,7 +51,7 @@ export function CampaignPerformancePage() {
         <div>
           <span className="eyebrow">计划绩效</span>
           <h2>投流计划效果与归因</h2>
-          <p>按真实订单口径查看计划净 GMV、退款、ROI、订单与归因记录。</p>
+          
         </div>
       </div>
 
@@ -128,7 +128,7 @@ export function CampaignPerformancePage() {
       </label>
 
       <label className="selection-module campaign-detail-mode-selector">
-        <span className="selection-module-heading"><span>查看内容</span><small>下拉切换明细</small></span>
+        <span className="selection-module-heading"><span>查看内容</span></span>
         <select
           className="ui-select selection-module-select"
           aria-label="查看内容"
@@ -140,9 +140,7 @@ export function CampaignPerformancePage() {
           <option value="attributions">归因明细</option>
           <option value="metrics">同步指标</option>
         </select>
-        <small className="selection-module-note">
-          {{ orders: '查看订单金额与退款状态', attributions: '查看视频与订单归因记录', metrics: '查看平台回传的周期指标' }[detailMode]}
-        </small>
+        
       </label>
 
       {!selectedId && <div className="empty" role="status">请选择计划查看订单或归因明细。</div>}

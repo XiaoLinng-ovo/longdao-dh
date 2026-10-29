@@ -16,10 +16,27 @@ describe('FinancePage', () => {
     expect(screen.getByText('618 美妆增长计划')).toBeInTheDocument();
   });
 
-  it('falls back to campaign items and a static summary on failure', async () => {
+  it('shows the error without inventing a summary or reusing cached campaigns', async () => {
     const getFinance = vi.fn().mockRejectedValue(new Error('down'));
     render(<MemoryRouter><FinancePage state={{ campaigns: [{ id: 'c1', name: '计划 A', budget: 10000, spend: 2000, roi: 3 }] }} Card={Card} Stat={Stat} getFinance={getFinance} /></MemoryRouter>);
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('无法加载'));
-    expect(screen.getByText('计划 A')).toBeInTheDocument();
+    expect(screen.queryByText('计划 A')).not.toBeInTheDocument();
+    expect(screen.queryByText('3.85')).not.toBeInTheDocument();
+    expect(screen.getAllByText('暂无数据')).toHaveLength(4);
+  });
+  it('preserves actual zero ROI and GMV without a default multiplier', async () => {
+    const getFinance = vi.fn().mockResolvedValue({ summary: { budget: 100, spend: 0, gmv: 0, roi: 0 }, items: [{ id: 'c1', name: '零消耗计划', budget: 100, spend: 0, gmv: 0, roi: 0 }] });
+    render(<MemoryRouter><FinancePage state={state} Card={Card} Stat={Stat} getFinance={getFinance} /></MemoryRouter>);
+    await screen.findByText('零消耗计划');
+    expect(screen.getAllByText('0.00')).toHaveLength(2);
+    expect(screen.queryByText('3.2')).not.toBeInTheDocument();
+    expect(screen.getByText('暂无消耗')).toBeInTheDocument();
+  });
+
+  it('uses an empty response without resurrecting cached campaigns', async () => {
+    const getFinance = vi.fn().mockResolvedValue({ summary: { budget: 0, spend: 0, gmv: 0, roi: 0 }, items: [] });
+    render(<MemoryRouter><FinancePage state={{ campaigns: [{ id: 'old', name: '旧计划' }] }} Card={Card} Stat={Stat} getFinance={getFinance} /></MemoryRouter>);
+    await screen.findByText('暂无计划资金明细。');
+    expect(screen.queryByText('旧计划')).not.toBeInTheDocument();
   });
 });

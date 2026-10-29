@@ -1,3 +1,4 @@
+import { buyinHotVideos } from './buyin-hot-videos';
 import type {
   AnalyticsQuery,
   AnalyticsReport,
@@ -58,6 +59,7 @@ import type {
   ProductSelectionQuery,
   ProductSelectionOption,
   VideoFilters,
+  VideoListOptions,
   VideoMaterial,
   RbacRole,
   RbacRoleCreateInput,
@@ -110,7 +112,10 @@ export interface MockApi {
     categories(input?: Request<{ industry?: string; parentId?: string }>): Promise<ProductSelectionCategories>;
     list(input: Request<ProductSelectionQuery>): Promise<ProductSelectionPage>;
   };
-  videos: { list(filters: Request<VideoFilters>): Promise<VideoMaterial[]> };
+  videos: {
+    list(filters: Request<VideoFilters> & VideoListOptions): Promise<VideoMaterial[]>;
+    getFissionSource(videoId: string, selectedProductIds: string[]): Promise<{ material: VideoMaterial; productId?: string }>;
+  };
   selectionSnapshots: {
     list(options?: MockRequestOptions): Promise<ProductSelectionSnapshot[]>;
     create(input: Request<{ name?: string; productIds: string[]; filters?: Record<string, unknown>; sourcePeriod?: string }>): Promise<ProductSelectionSnapshot>;
@@ -132,7 +137,7 @@ export interface MockApi {
     orders(id: string, options?: MockRequestOptions): Promise<Order[]>;
     attributions(id: string, options?: MockRequestOptions): Promise<AttributionRecord[]>;
   };
-  assets: { list(options?: MockRequestOptions): Promise<PlatformAsset[]>; uploadUrl(input: PlatformAssetUploadInput): Promise<PlatformAssetUploadUrl>; updateStatus(id: string, input: PlatformAssetStatusInput): Promise<PlatformAsset> };
+  assets: { list(options?: MockRequestOptions): Promise<PlatformAsset[]>; uploadUrl(input: PlatformAssetUploadInput): Promise<PlatformAssetUploadUrl>; uploadVideo(file: File, productId: string, title: string): Promise<VideoMaterial>; updateStatus(id: string, input: PlatformAssetStatusInput): Promise<PlatformAsset> };
   generationTasks: {
     list(input?: GenerationTaskListInput): Promise<GenerationTask[]>;
     get(id: string, options?: MockRequestOptions): Promise<GenerationTask>;
@@ -160,7 +165,7 @@ export interface MockApi {
   analytics: {
     get(input: Request<AnalyticsQuery>): Promise<AnalyticsReport>;
     campaignPerformance(options?: MockRequestOptions): Promise<CampaignPerformanceReport>;
-    export(period: string, options?: MockRequestOptions): Promise<string>;
+    export(period: string, options?: MockRequestOptions & { productId?: string }): Promise<string>;
     aiCost(options?: MockRequestOptions): Promise<AiCostReport>;
     views: {
       list(input?: Request<AnalyticsViewListInput>): Promise<AnalyticsView[]>;
@@ -242,13 +247,14 @@ export interface MockApi {
 }
 
 
-const videos: readonly VideoMaterial[] = [
-  { id: 'v1', productId: 'p1', title: '黄皮腮红怎么选？这块真的显白', creatorName: '小敏的美妆日记', platform: '抖音', views: 3800000, conversionRate: 8.9, durationSeconds: 42, score: 96, copyrightStatus: 'safe', copyrightHint: '已授权，可直接用于混剪' },
+const demoVideos: readonly VideoMaterial[] = [
+  { id: 'v1', productId: 'p1', title: '黄皮腮红怎么选？这块真的显白', creatorName: '小敏的美妆日记', platform: '抖音', views: 3800000, conversionRate: 8.9, durationSeconds: 42, sourceUrl: 'https://www.douyin.com/video/7686720915502100850', score: 96, copyrightStatus: 'safe', copyrightHint: '已授权，可直接用于混剪' },
   { id: 'v2', productId: 'p1', title: '通勤妆容五分钟搞定', creatorName: 'Luna老师', platform: '抖音', views: 2100000, conversionRate: 7.6, durationSeconds: 35, score: 93, copyrightStatus: 'review', copyrightHint: '需确认音乐与口播授权' },
   { id: 'v3', productId: 'p3', title: '防晒伞测评：真的能降温吗', creatorName: '户外研究所', platform: '小红书', views: 1800000, conversionRate: 6.4, durationSeconds: 62, score: 89, copyrightStatus: 'risk', copyrightHint: '检测到品牌竞品镜头，建议替换' },
   { id: 'v4', productId: 'p4', title: '一杯咖啡的三种喝法', creatorName: '咖啡实验室', platform: '抖音', views: 960000, conversionRate: 5.9, durationSeconds: 48, score: 88, copyrightStatus: 'review', copyrightHint: '弹幕文字含第三方商品名' },
   { id: 'v5', productId: 'p2', title: '双抗精华空瓶分享', creatorName: '护肤阿姨', platform: '快手', views: 760000, conversionRate: 5.2, durationSeconds: 55, score: 86, copyrightStatus: 'safe', copyrightHint: '授权素材，可安全使用' },
 ];
+const videos: readonly VideoMaterial[] = [...demoVideos, ...buyinHotVideos];
 const now = (dayOffset = 0): string => new Date(Date.UTC(2026, 0, 10 + dayOffset)).toISOString();
 
 const mockCategories: Category[] = [
@@ -1081,6 +1087,11 @@ export function createMockApi(): MockApi {
       }),
     },
     videos: {
+      getFissionSource: async (videoId, selectedProductIds) => {
+        const material = videos.find((video) => video.id === videoId);
+        if (!material) throw new Error('所选源素材已不存在，请重新选择视频');
+        return { material, productId: selectedProductIds.includes(material.productId) ? material.productId : undefined };
+      },
       list: (filters) => respond(filters, () => {
         if (filters.empty) return [];
         const keyword = filters.keyword.trim().toLocaleLowerCase();
@@ -1121,7 +1132,7 @@ export function createMockApi(): MockApi {
     content: {
       generate: (input) => respond(input, () => {
         if (input.empty) return [];
-        return Array.from({ length: Math.max(0, Math.min(20, input.count)) }, (_, index): FissionAsset => ({
+        return Array.from({ length: Number.isSafeInteger(input.count) ? Math.max(0, input.count) : 0 }, (_, index): FissionAsset => ({
           id: `fission-${input.productId}-${input.videoId}-${index + 1}`,
           productId: input.productId,
           videoId: input.videoId,
@@ -1259,6 +1270,7 @@ export function createMockApi(): MockApi {
       attributions: (id, options) => respond(options, () => options?.empty ? [] : mockAttributions.filter((item) => item.campaignId === id)),
     },
     assets: {
+      uploadVideo: async () => { throw new Error('演示模式不支持真实文件上传，请连接服务端'); },
       list: (options) => respond(options, () => options?.empty ? [] : mockAssets.map((asset) => ({ ...asset }))),
       uploadUrl: (input) => respond(undefined, () => ({
         uploadUrl: 'https://mock-upload.longdao.test/put?key=' + encodeURIComponent(input.objectKey),
@@ -1614,17 +1626,13 @@ export function createMockApi(): MockApi {
     reviews: {
       summary: (options) => respond(options, () => {
         if (options?.empty) return { categories: [], total: 0, generatedAt: new Date().toISOString() };
-        const pendingVideo = Array.from(reviewVideos.values()).filter((item) => item.reviewStatus === 'pending').length;
         const pendingCampaign = Array.from(reviewCampaigns.values()).filter((item) => item.status === 'pending_review').length;
-        const pendingGeneration = Array.from(generationTasks.values()).filter((item) => item.status === 'queued' || item.status === 'running').length;
         const categories = [
-          { type: 'video' as const, count: pendingVideo },
           { type: 'campaign' as const, count: pendingCampaign },
-          { type: 'generation' as const, count: pendingGeneration },
         ];
-        return { categories, total: pendingVideo + pendingCampaign + pendingGeneration, generatedAt: new Date().toISOString() };
+        return { categories, total: pendingCampaign, generatedAt: new Date().toISOString() };
       }),
-      listVideos: (options) => respond(options, () => options?.empty ? [] : Array.from(reviewVideos.values()).filter((item) => item.reviewStatus === 'pending')),
+      listVideos: (options) => respond(options, () => []),
       approveVideo: (id, options) => respond(options, () => {
         const current = reviewVideos.get(id);
         if (!current) throw new Error('Mock video material not found');
@@ -1654,7 +1662,7 @@ export function createMockApi(): MockApi {
         reviewCampaigns.set(id, updated);
         return updated;
       }),
-      listGenerations: (options) => respond(options, () => options?.empty ? [] : Array.from(generationTasks.values()).filter((item) => item.status === 'queued' || item.status === 'running')),
+      listGenerations: (options) => respond(options, () => options?.empty ? [] : Array.from(generationTasks.values()).filter((item) => item.status === 'queued' || item.status === 'running' || item.status === 'failed')),
     },
     categories: {
       list: (options) => respond(options, () => options?.empty ? [] : mockCategories),
@@ -1872,3 +1880,4 @@ export function createMockApi(): MockApi {
 }
 
 export const mockApi = createMockApi();
+

@@ -24,6 +24,21 @@ const video = {
   tags: ['测评', '户外'],
 };
 
+test('素材信息分析不伪装成原视频视觉识别', () => {
+  const prompt = buildGenerationPrompt({ taskType: 'frame-analysis', product, video, parameters: {} });
+  assert.match(prompt.systemPrompt, /没有原视频、关键帧图片或原口播/);
+  assert.match(prompt.systemPrompt, /必须返回空字符串/);
+  assert.match(prompt.userPrompt, /"visualInputAvailable": false/);
+  assert.match(prompt.userPrompt, /metadata-only/);
+});
+
+test('仅链接的源素材通过元数据进入提示词，无需伪造视频资产编号', () => {
+  const prompt = buildGenerationPrompt({ taskType: 'frame-analysis', product, parameters: { sourceVideo: video } });
+  assert.match(prompt.userPrompt, /夏季户外实测防晒/);
+  assert.match(prompt.userPrompt, /小美测货/);
+  assert.match(prompt.userPrompt, /"visualInputAvailable": false/);
+});
+
 test('Prompt Builder 契约：注入真实商品与视频上下文并强制 JSON 输出', () => {
   const prompt = buildGenerationPrompt({
     taskType: 'product-video',
@@ -159,6 +174,26 @@ test('OpenAI 兼容协议契约：HTTP 错误带可重试错误码且不抛出',
     assert.equal(result.status, 'failed');
     assert.equal(result.metadata?.errorCode, 'AI_PROVIDER_RETRYABLE_ERROR');
     assert.equal(result.metadata?.httpStatus, 429);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('OpenAI 兼容协议契约：404 明确指出聊天端点配置问题且不泄露查询参数', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () => new Response(JSON.stringify({ detail: 'Not Found' }), { status: 404 })) as typeof fetch;
+
+    const provider = new OpenAiCompatibleProvider({ baseUrl: 'https://ai.example.test/v1', apiKey: 'sk-test', model: 'gpt-4o-mini', maxRetries: 0 });
+    const result = await provider.generate({
+      workspaceId: 'ws-1', taskId: 'task-404', taskType: 'frame-analysis', provider: 'openai-compatible',
+      model: 'gpt-4o-mini', inputReferences: {}, parameters: {},
+    });
+
+    assert.equal(result.status, 'failed');
+    assert.match(String(result.metadata?.errorMessage), /聊天接口/);
+    assert.equal(result.metadata?.endpoint, 'https://ai.example.test/v1/chat/completions');
+    assert.equal(String(result.metadata?.errorMessage).includes('secret'), false);
   } finally {
     globalThis.fetch = originalFetch;
   }

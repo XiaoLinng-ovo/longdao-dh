@@ -3,6 +3,7 @@ export type ApiMode = 'mock' | 'server';
 export const DEFAULT_API_BASE_URL = 'http://127.0.0.1:4000';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const isQuickTunnelHost = (hostname: string) => hostname.endsWith('.trycloudflare.com');
 
 /**
  * 数据模式解析规则：只有显式设置 'mock' 才使用内置模拟数据，
@@ -27,13 +28,27 @@ export function resolveApiBaseUrl(value: unknown): string {
  * request returns 401. Only rewrite between loopback hostnames; production
  * and non-local API URLs are left untouched.
  */
-export function resolveRuntimeApiBaseUrl(value: unknown, pageHref?: string): string {
+export function resolveRuntimeApiBaseUrl(
+  value: unknown,
+  pageHref?: string,
+  useDevProxy = false,
+): string {
+  if (value === 'same-origin') {
+    return pageHref ? new URL(pageHref).origin : DEFAULT_API_BASE_URL;
+  }
   const baseUrl = resolveApiBaseUrl(value);
   if (!pageHref) return baseUrl;
 
   try {
     const apiUrl = new URL(baseUrl);
     const pageUrl = new URL(pageHref);
+    if (
+      useDevProxy &&
+      isQuickTunnelHost(apiUrl.hostname) &&
+      (LOOPBACK_HOSTS.has(pageUrl.hostname) || isQuickTunnelHost(pageUrl.hostname))
+    ) {
+      return pageUrl.origin;
+    }
     if (
       LOOPBACK_HOSTS.has(apiUrl.hostname) &&
       LOOPBACK_HOSTS.has(pageUrl.hostname) &&
@@ -61,6 +76,7 @@ export const apiMode: ApiMode = resolveApiMode(import.meta.env.VITE_API_MODE);
 export const apiBaseUrl = resolveRuntimeApiBaseUrl(
   import.meta.env.VITE_API_BASE_URL,
   typeof window === 'undefined' ? undefined : window.location.href,
+  import.meta.env.DEV,
 );
 export const isMockMode = apiMode === 'mock';
 

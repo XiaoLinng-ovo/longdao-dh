@@ -8,7 +8,8 @@ export type OpenAiCompatibleConfig = {
   maxRetries?: number;
 };
 
-type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
+type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
+type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string | ContentPart[] };
 
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '');
@@ -17,6 +18,15 @@ function normalizeBaseUrl(baseUrl: string): string {
 function chatCompletionsEndpoint(baseUrl: string): string {
   const base = normalizeBaseUrl(baseUrl);
   return /\/v1$/.test(base) ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+}
+
+function safeEndpoint(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url.replace(/[?#].*$/, '');
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -35,14 +45,15 @@ function asString(value: unknown): string {
 
 function buildMessages(input: AiGenerateInput): ChatMessage[] {
   const parameters = isRecord(input.parameters) ? input.parameters : {};
-  if (Array.isArray(parameters.messages)) {
+  const frames = Array.isArray(parameters.visualFrames) ? parameters.visualFrames : [];
+  if (Array.isArray(parameters.messages) && frames.length === 0) {
     const messages = parameters.messages
-      .map((item) => {
+      .map((item): ChatMessage | null => {
         if (!isRecord(item)) return null;
         const role = item.role === 'assistant' || item.role === 'user' || item.role === 'system' ? item.role : 'user';
         return { role, content: asString(item.content) };
       })
-      .filter((item): item is ChatMessage => item !== null && item.content.trim().length > 0);
+      .filter((item): item is ChatMessage => item !== null && typeof item.content === 'string' && item.content.trim().length > 0);
     if (messages.length > 0) return messages;
   }
 
@@ -54,9 +65,15 @@ function buildMessages(input: AiGenerateInput): ChatMessage[] {
     ? parameters.userPrompt.trim()
     : asString(input.inputReferences);
 
+  const content: ContentPart[] = [{ type: 'text', text: user }];
+  for (const frame of frames.slice(0, 4)) {
+    if (!isRecord(frame) || typeof frame.dataUrl !== 'string' || !/^data:image\/(jpeg|png|webp);base64,/.test(frame.dataUrl)) continue;
+    content.push({ type: 'text', text: frame.kind === 'product' ? '真实商品参考图（不是参考视频画面），请保持外观一致' : `原视频关键帧，时间 ${frame.timestampSeconds} 秒` });
+    content.push({ type: 'image_url', image_url: { url: frame.dataUrl, detail: 'auto' } });
+  }
   return [
     { role: 'system', content: system },
-    { role: 'user', content: user },
+    { role: 'user', content: content.length > 1 ? content : user },
   ];
 }
 
@@ -150,9 +167,15 @@ export class OpenAiCompatibleProvider implements AiProvider {
 
         if (!response.ok) {
           const message = extractErrorMessage(json, text);
+          const endpoint = safeEndpoint(url);
+          const actionableMessage = response.status === 503
+            ? `AI 模型“${this.config.model}”暂时不可用（HTTP 503），已尝试 ${attempt + 1} 次。请稍后重试，或在“设置 → AI 模型”中检查默认模型。`
+            : response.status === 404
+            ? `HTTP 404: ${message}（POST ${endpoint} 未找到，请检查 Base URL 是否为聊天接口，且不要选择仅支持语音的连接）`
+            : `HTTP ${response.status}: ${message}`;
           lastError = {
             code: shouldRetry(response.status) ? 'AI_PROVIDER_RETRYABLE_ERROR' : 'AI_PROVIDER_HTTP_ERROR',
-            message: `HTTP ${response.status}: ${message}`,
+            message: actionableMessage,
             httpStatus: response.status,
             rawResponse: json,
           };
@@ -168,6 +191,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
               errorCode: lastError.code,
               errorMessage: lastError.message,
               httpStatus: response.status,
+              endpoint,
               attempts: attempt + 1,
             },
             rawResponse: json,

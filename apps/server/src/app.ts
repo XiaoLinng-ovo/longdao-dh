@@ -1,3 +1,7 @@
+import { registerVideoDownloadRoutes } from './modules/video-downloads.js';
+import { registerFissionPipelineRoutes } from './modules/fission-pipeline.js';
+import { registerFissionBatchRoutes } from './modules/fission-batches.js';
+import { registerOriginalFissionRoutes } from './modules/fission-original.js';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { registerAuthRoutes } from './modules/auth/index.js';
@@ -27,10 +31,14 @@ import { registerWorkspaceMemberRoutes } from './modules/workspace-members.js';
 import { registerOpenApiRoutes } from './modules/openapi.js';
 import { registerProductSelectionRoutes } from './modules/product-selection/index.js';
 import { registerSettingsRoutes } from './modules/settings/index.js';
+import { registerPlatformAdminRoutes } from './modules/platform-admin.js';
 import { HttpError, workspaceUser } from './infrastructure/http.js';
 import { hasSessionCookie, readCsrfCookie, CSRF_HEADER } from './infrastructure/session.js';
 import { idempotencyOnSend, idempotencyPreHandler } from './infrastructure/idempotency.js';
 import { fail } from './types.js';
+import { registerBillingRoutes } from './modules/billing/index.js';
+import { commercialAccessGuard } from './modules/billing/access.js';
+import { createWebOriginPolicy } from './infrastructure/web-origins.js';
 
 export function buildApp(): FastifyInstance {
   const app = Fastify({ logger: true });
@@ -49,7 +57,7 @@ export function buildApp(): FastifyInstance {
         'http://127.0.0.1:4174',
         'http://localhost:4174',
       ]));
-  const isAllowedOrigin = (origin: string) => allowedOrigins.includes(origin);
+  const isAllowedOrigin = createWebOriginPolicy(allowedOrigins);
   app.addHook('onRequest', async (request, reply) => {
     const origin = request.headers.origin;
     if (!origin || isAllowedOrigin(origin)) {
@@ -98,12 +106,20 @@ export function buildApp(): FastifyInstance {
   app.addHook('preHandler', async (request) => {
     if (request.url.startsWith('/api/v1/') && request.url !== '/api/v1/openapi.json') await workspaceUser(request);
   });
+  app.addHook('preHandler', commercialAccessGuard);
 
   app.setNotFoundHandler((request, reply) =>
     fail(request, reply, 404, 'NOT_FOUND'));
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) return fail(request, reply, error.statusCode, error.code, error.message);
+    const databaseError = error as { code?: string; message?: string };
+    if (databaseError.code === 'P0001') {
+      if (databaseError.message === 'VIDEO_GENERATION_QUOTA_EXCEEDED') return fail(request, reply, 429, databaseError.message, '成功视频与进行中任务已达到三次额度，失败任务会释放名额');
+      if (databaseError.message === 'VIDEO_GENERATION_DISABLED') return fail(request, reply, 403, databaseError.message, '管理员已关闭视频生成权限');
+      if (databaseError.message === 'VIDEO_TRIAL_DURATION_INVALID') return fail(request, reply, 400, databaseError.message, '普通账号只能生成 5 秒视频');
+      if (databaseError.message === 'VIDEO_TRIAL_ALREADY_COMPLETED') return fail(request, reply, 409, databaseError.message, '成功任务不能重复生成');
+    }
     const known = error as { validation?: unknown; statusCode?: number };
     if (known.validation) return fail(request, reply, 400, 'INVALID_REQUEST');
     if (known.statusCode === 400 || known.statusCode === 413) return fail(request, reply, known.statusCode, 'INVALID_REQUEST');
@@ -115,6 +131,7 @@ export function buildApp(): FastifyInstance {
   void registerSystemRoutes(app);
   void registerContractRoutes(app);
   void registerAuthRoutes(app);
+  void registerBillingRoutes(app);
   void registerWorkspaceRoutes(app);
   void registerOrganizationRoutes(app);
   void registerWorkspaceMemberRoutes(app);
@@ -125,7 +142,11 @@ export function buildApp(): FastifyInstance {
   void registerAdAccountRoutes(app);
   void registerAssetRoutes(app);
   void registerVideoMaterialRoutes(app);
+  void registerVideoDownloadRoutes(app);
   void registerGenerationTaskRoutes(app);
+  void registerFissionPipelineRoutes(app);
+  void registerFissionBatchRoutes(app);
+  void registerOriginalFissionRoutes(app);
   void registerCampaignRoutes(app);
   void registerAdflowIntelligenceRoutes(app);
   void registerAnalyticsRoutes(app);
@@ -138,6 +159,7 @@ export function buildApp(): FastifyInstance {
   void registerWorkflowRoutes(app);
   void registerOpenApiRoutes(app);
   void registerSettingsRoutes(app);
+  void registerPlatformAdminRoutes(app);
 
   return app;
 }

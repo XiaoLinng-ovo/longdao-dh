@@ -32,6 +32,15 @@ test('媒体渲染：ffmpeg 合成真实 MP4 并返回时长与封面', async ()
   assert.equal(media.buffer.subarray(4, 8).toString('ascii'), 'ftyp');
 });
 
+test('five-second trial videos keep the exact frame budget across many scenes', async () => {
+  const media = await renderProductVideo({
+    scenes: Array.from({ length: 7 }, (_, index) => ({ headline: 'Scene ' + index, subline: 'Trial', bullets: [], publishCopy: '' })),
+    options: { seconds: 5, fps: 12, width: 180, height: 320 }, exactDuration: true,
+  });
+  assert.equal(media.durationSeconds, 5);
+  assert.ok(media.byteSize > 1000);
+});
+
 test('媒体计划：对象键稳定且不会路径穿越', () => {
   assert.equal(buildObjectKey({ kind: 'batch-fission', taskId: 'task 1/../../x', sequence: 2, extension: 'mp4' }), 'generated/batch-fission/task-1-x/02.mp4');
   assert.equal(buildObjectKey({ kind: 'product-video', taskId: 'abc', extension: 'mp4' }), 'generated/product-video/abc/output.mp4');

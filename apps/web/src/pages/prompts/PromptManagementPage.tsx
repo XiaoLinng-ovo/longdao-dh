@@ -16,7 +16,7 @@ function formatDate(value: string): string {
 }
 
 
-type PromptChoice = { value: string; label: string; description: string };
+type PromptChoice = { value: string; label: string };
 
 function PromptChoiceCards({
   label, value, options, onChange, testIdPrefix, ariaLabel,
@@ -30,11 +30,11 @@ function PromptChoiceCards({
 }) {
   return (
     <label className="selection-module prompt-choice-field" aria-label={ariaLabel} data-testid={`${testIdPrefix}.group`}>
-      <span className="selection-module-heading"><span>{label}</span><small>下拉选择</small></span>
+      <span className="selection-module-heading"><span>{label}</span></span>
       <select className="ui-select selection-module-select" aria-label={label} data-testid={testIdPrefix} value={value} onChange={(event) => onChange(event.target.value)}>
         {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
-      <small className="selection-module-note">{options.find((option) => option.value === value)?.description ?? '请选择模板类型'}</small>
+      
     </label>
   );
 }
@@ -123,7 +123,7 @@ export function PromptManagementPage() {
     <PageHeader
       eyebrow="提示词管理"
       title="统一维护生成链路中的提示词版本"
-      description="按镜头拆解、分镜脚本、成品视频、批量裂变、人工审核沉淀可审计的 Prompt 模板"
+      
       actions={<button className="btn" onClick={create}>＋ 新建模板</button>}
     />
     <div className="filter-card">
@@ -132,8 +132,8 @@ export function PromptManagementPage() {
           label="类型"
           value={kind}
           options={[
-            { value: '', label: '全部类型', description: '查看全部提示词模板' },
-            ...Object.entries(kindLabels).map(([value, label]) => ({ value, label, description: '按生成链路筛选' })),
+            { value: '', label: '全部类型' },
+            ...Object.entries(kindLabels).map(([value, label]) => ({ value, label })),
           ]}
           onChange={(value) => setKind(value as PromptKind | '')}
           testIdPrefix="prompt.filter.kind"
@@ -143,9 +143,9 @@ export function PromptManagementPage() {
           label="状态"
           value={status}
           options={[
-            { value: '', label: '全部状态', description: '显示启用和已归档模板' },
-            { value: 'active', label: '启用', description: '当前可用于生成' },
-            { value: 'archived', label: '已归档', description: '保留历史版本审计' },
+            { value: '', label: '全部状态' },
+            { value: 'active', label: '启用' },
+            { value: 'archived', label: '已归档' },
           ]}
           onChange={(value) => setStatus(value as 'active' | 'archived' | '')}
           testIdPrefix="prompt.filter.status"
@@ -157,7 +157,7 @@ export function PromptManagementPage() {
     {error && <div className="task-error" role="alert">{error}</div>}
     <div className="dashboard-grid lower">
       <section className="card">
-        <div className="card-header"><div><h3>Prompt 模板列表</h3><span>版本不可变，便于回滚和审计</span></div></div>
+        <div className="card-header"><div><h3>Prompt 模板列表</h3></div></div>
         <div className="card-body">
           {templates.length ? templates.map((item) => (
             <button key={item.id} className={'prompt-row ' + (selectedId === item.id ? 'on' : '')} onClick={() => setSelectedId(item.id)}>
@@ -188,31 +188,31 @@ export function PromptManagementPage() {
       </section>
     </div>
     <section className="card">
-      <div className="card-header"><div><h3>创建提示词新版本</h3><span>变更只新增版本，不覆盖历史版本</span></div></div>
+      <div className="card-header"><div><h3>创建提示词新版本</h3></div></div>
       <div className="card-body form-grid">
         <label className="span-2">系统提示词<textarea value={versionDraft.systemPrompt} onChange={(event) => setVersionDraft({ ...versionDraft, systemPrompt: event.target.value })} rows={3} /></label>
-        <label className="span-2">用户提示词<textarea value={versionDraft.userPrompt} onChange={(event) => setVersionDraft({ ...versionDraft, userPrompt: event.target.value })} rows={3} placeholder="创建新版本用户提示词" /></label>
-        <label>变量（逗号分隔）<input value={versionDraft.variables?.join(', ') ?? ''} onChange={(event) => setVersionDraft({ ...versionDraft, variables: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} /></label>
+        <label className="span-2">用户提示词<textarea value={versionDraft.userPrompt} onChange={(event) => setVersionDraft({ ...versionDraft, userPrompt: event.target.value })} rows={3} /></label>
+        <label>变量<input value={versionDraft.variables?.join(', ') ?? ''} onChange={(event) => setVersionDraft({ ...versionDraft, variables: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} /></label>
         <label>变更说明<input value={versionDraft.changelog ?? ''} onChange={(event) => setVersionDraft({ ...versionDraft, changelog: event.target.value })} /></label>
         <div className="page-actions span-2"><button className="btn" onClick={() => void createVersion()} disabled={!selected}>创建新版本</button></div>
       </div>
     </section>
 
     <section className="card">
-      <div className="card-header"><div><h3>新建 Prompt 模板</h3><span>创建后自动生成 v1 版本</span></div></div>
+      <div className="card-header"><div><h3>新建 Prompt 模板</h3></div></div>
       <div className="card-body form-grid">
-        <label>模板名称<input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="例如：产品卖点口播" /></label>
+        <label>模板名称<input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
         <PromptChoiceCards
           label="模板类型"
           value={draft.kind}
-          options={Object.entries(kindLabels).map(([value, label]) => ({ value, label, description: '选择该模板服务的生成环节' }))}
+          options={Object.entries(kindLabels).map(([value, label]) => ({ value, label }))}
           onChange={(value) => setDraft({ ...draft, kind: value as PromptKind })}
           testIdPrefix="prompt.draft.kind"
           ariaLabel="新建模板类型"
         />
         <label className="span-2">系统提示词<textarea value={draft.systemPrompt} onChange={(event) => setDraft({ ...draft, systemPrompt: event.target.value })} rows={3} /></label>
-        <label className="span-2">用户提示词<textarea value={draft.userPrompt} onChange={(event) => setDraft({ ...draft, userPrompt: event.target.value })} rows={3} placeholder="可用 {{ productName }} 等变量" /></label>
-        <label>变量（逗号分隔）<input value={draft.variables?.join(', ') ?? ''} onChange={(event) => setDraft({ ...draft, variables: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} /></label>
+        <label className="span-2">用户提示词<textarea value={draft.userPrompt} onChange={(event) => setDraft({ ...draft, userPrompt: event.target.value })} rows={3} /></label>
+        <label>变量<input value={draft.variables?.join(', ') ?? ''} onChange={(event) => setDraft({ ...draft, variables: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} /></label>
         <label>变更说明<input value={draft.changelog ?? ''} onChange={(event) => setDraft({ ...draft, changelog: event.target.value })} /></label>
       </div>
     </section>

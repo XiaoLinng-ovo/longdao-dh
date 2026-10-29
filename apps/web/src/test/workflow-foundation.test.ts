@@ -35,6 +35,10 @@ const validState = {
 };
 
 describe('workflow storage', () => {
+  it.each([7, 21, 100])('round-trips custom fission count %i without clamping', count => {
+    saveWorkflowState({ ...validState, fission: { ...validState.fission, count } });
+    expect(loadWorkflowState()?.fission.count).toBe(count);
+  });
   it('round-trips a valid whitelisted workflow state', () => {
     saveWorkflowState(validState);
 

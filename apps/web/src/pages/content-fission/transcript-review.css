@@ -1,0 +1,42 @@
+.transcript-review { margin-top: 18px; border-top: 1px solid #dfe3e8; padding-top: 14px; min-width: 0; }
+.transcript-review-heading, .transcript-review-title, .transcript-review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.transcript-review-heading { justify-content: space-between; }
+.transcript-review-title { gap: 10px; }
+.transcript-review-title > span { font-size: 12px; color: #607580; }
+.transcript-review h3 { font-size: 15px; margin: 0; }
+.transcript-review-preview { margin-top: 10px; font-size: 12px; color: #526b76; }
+.transcript-review-preview summary { cursor: pointer; width: fit-content; padding: 4px 0; }
+.transcript-review-video { display: block; width: min(100%, 280px); height: 220px; object-fit: contain; background: #161719; margin-top: 8px; }
+.transcript-review-tools { margin-top: 10px; }
+.transcript-proofread-report { margin-top: 12px; border: 1px solid #e4dfca; border-radius: 8px; padding: 10px 12px; background: #fffdf5; color: #575139; font-size: 13px; }
+.transcript-proofread-report summary { cursor: pointer; line-height: 1.6; }
+.transcript-proofread-content { display: grid; gap: 10px; margin-top: 12px; overflow-wrap: anywhere; }
+.transcript-proofread-content p { margin: 0; }
+.transcript-proofread-item { display: grid; gap: 5px; padding-block: 8px; border-top: 1px solid #e4dfca; }
+.transcript-proofread-item del { color: #85635a; }
+.transcript-review-text.is-corrected { color: #77621f; font-weight: 600; }
+.transcript-review-list { margin: 10px 0 0; padding: 0; list-style: none; max-height: 320px; overflow: auto; scrollbar-gutter: stable; border-block: 1px solid #dfe3e8; }
+.transcript-review-list li { display: grid; grid-template-columns: 24px 142px minmax(0, 1fr); align-items: start; gap: 8px; padding: 8px 6px; border-bottom: 1px solid #e3e9ed; font-size: 13px; line-height: 1.6; }
+.transcript-review-list li:last-child { border-bottom: 0; }
+.transcript-review-list li:nth-child(even) { background: #f0f5f7; }
+.transcript-review-index { color: #7b8b95; font-size: 12px; text-align: center; padding-top: 1px; }
+.transcript-review-time { display: inline-block; margin: 0; padding: 1px 0; border: 0; border-radius: 0; background: transparent; color: #526b76; font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: left; }
+button.transcript-review-time { cursor: pointer; text-decoration: underline; text-decoration-color: #b9cbd3; text-underline-offset: 3px; }
+.transcript-review-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: #263e48; }
+.transcript-review-list.is-editing li { grid-template-columns: 24px 172px minmax(0, 1fr) 28px; align-items: start; }
+.transcript-review-timing { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.transcript-review .transcript-review-timing input { width: 78px; height: 32px; min-width: 0; padding: 4px; box-sizing: border-box; font-size: 12px; }
+.transcript-review .transcript-review-list textarea { display: block; width: 100%; height: auto; min-height: 34px; max-height: 120px; box-sizing: border-box; resize: vertical; padding: 5px 8px; font: inherit; line-height: 22px; field-sizing: content; margin: 0; }
+.transcript-review-remove { display: grid; place-items: center; width: 28px; height: 32px; padding: 0; border: 0; background: transparent; color: #7b5158; font-size: 20px; cursor: pointer; }
+.transcript-review-remove:hover:not(:disabled) { background: #f9e9eb; }
+.transcript-review-remove:disabled { opacity: .4; cursor: default; }
+@media (max-width: 680px) {
+  .transcript-review-heading { align-items: flex-start; }
+  .transcript-review-list li { grid-template-columns: 20px minmax(0, 1fr); gap: 2px 8px; }
+  .transcript-review-index { grid-column: 1; grid-row: 1 / span 2; }
+  .transcript-review-time, .transcript-review-text { grid-column: 2; }
+  .transcript-review-list.is-editing li { grid-template-columns: 20px minmax(0, 1fr) 28px; gap: 6px; }
+  .transcript-review-timing { grid-column: 2; }
+  .transcript-review-list.is-editing textarea { grid-column: 2; grid-row: 2; }
+  .transcript-review-remove { grid-column: 3; grid-row: 1 / span 2; }
+}

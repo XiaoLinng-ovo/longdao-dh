@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Product, ProductFilters, ProductSelectionCategories, ProductSelectionFilterOptions, ProductSelectionPage as ProductSelectionPageResult, ProductSelectionSnapshot } from '../../features/workspace/types';
 import { apiClient } from '../../services/api-client';
 import { ProductConfirmBar } from './ProductConfirmBar';
@@ -8,6 +8,9 @@ import { ProductStartCard } from './ProductStartCard';
 import { toFilters } from './product-selection-data';
 import { logOperation } from '../../services/operation-log';
 import { useOptionalPlatformState } from '../../app/usePlatformState';
+import { collectLeaderboardProductIds } from './product-selection-bulk';
+import { useWorkflowDraft } from '../../app/useWorkflowDraft';
+import { defaultProductSelectionDraft } from '../../app/workflow-drafts';
 
 type ProductSelectionListResult = ProductSelectionPageResult | Product[];
 type ProductList = (filters: ProductFilters & { page?: number; pageSize?: number }) => Promise<ProductSelectionListResult>;
@@ -42,7 +45,7 @@ const emptyPage = (items: Product[], page: number): ProductSelectionPageResult =
 /**
  * filter-options 是按当前筛选范围返回的增量数据，部分真实数据源只会返回
  * 有结果的层级，不能把空数组直接覆盖完整 categories 类目树。
- * 这里按层级合并：有数据时使用最新范围结果，没有数据时保留上一次可用结果。
+ * 按 ID 合并选项，保留其他分支，确保清空或切换上级后仍能选择完整类目。
  */
 function mergeCategoryOptions(
   previous: ProductSelectionCategories | undefined,
@@ -59,13 +62,15 @@ function mergeCategoryOptions(
     };
   }
 
+  const mergeOptions = (current: ProductSelectionCategories['categories'], incoming: ProductSelectionCategories['categories']) =>
+    [...new Map([...current, ...incoming].map((item) => [item.id, item])).values()];
+
   return {
     ...previous,
-    // 行业列表是顶层导航，必须保持初始完整列表；筛选接口可能只返回当前行业.
-    industries: previous.industries.length ? previous.industries : next.industries,
-    categories: next.categories.length ? next.categories : previous.categories,
-    subcategories: next.subcategories.length ? next.subcategories : previous.subcategories,
-    leafCategories: next.leafCategories.length ? next.leafCategories : previous.leafCategories,
+    industries: mergeOptions(previous.industries, next.industries),
+    categories: mergeOptions(previous.categories, next.categories),
+    subcategories: mergeOptions(previous.subcategories, next.subcategories),
+    leafCategories: mergeOptions(previous.leafCategories, next.leafCategories),
     source: next.source || previous.source,
     syncedAt: next.syncedAt ?? previous.syncedAt,
   };
@@ -73,19 +78,21 @@ function mergeCategoryOptions(
 
 export function ProductSelectionPage({ selectedProductIds, listProducts = apiClient.productSelection.list, onSelectedProductIdsChange, onApplySnapshot, onConfirm }: ProductSelectionPageProps) {
   const [started, setStarted] = useState(true);
-  const [selectionMode, setSelectionMode] = useState<'creator' | 'merchant'>('creator');
+  const [draft, updateDraft] = useWorkflowDraft('productSelection', defaultProductSelectionDraft);
+  const { selectionMode, industry, category, subcategory, leafCategory, keyword, period, leaderboard, priceRange, page } = draft;
+  const setIndustry = (industry: string) => updateDraft({ industry, page: 1 });
+  const setCategory = (category: string) => updateDraft({ category, page: 1 });
+  const setSubcategory = (subcategory: string) => updateDraft({ subcategory, page: 1 });
+  const setLeafCategory = (leafCategory: string) => updateDraft({ leafCategory, page: 1 });
+  const setKeyword = (keyword: string) => updateDraft({ keyword, page: 1 });
+  const setPeriod = (period: string) => updateDraft({ period, page: 1 });
+  const setLeaderboard = (leaderboard: string) => updateDraft({ leaderboard, page: 1 });
+  const setPriceRange = (priceRange: string) => updateDraft({ priceRange, page: 1 });
+  const setPage = (page: number) => updateDraft({ page });
   const changeSelectionMode = (mode: 'creator' | 'merchant') => {
-    setSelectionMode(mode);
+    updateDraft({ selectionMode: mode, page: 1 });
     logOperation('product.selection.mode', mode);
   };
-  const [industry, setIndustry] = useState('全部行业');
-  const [category, setCategory] = useState('全部一级类目');
-  const [subcategory, setSubcategory] = useState('全部二级类目');
-  const [leafCategory, setLeafCategory] = useState('全部三级类目');
-  const [keyword, setKeyword] = useState('');
-  const [period, setPeriod] = useState('近7天');
-  const [leaderboard, setLeaderboard] = useState('rank');
-  const [priceRange, setPriceRange] = useState('全部GMV');
   const [categories, setCategories] = useState<ProductSelectionCategories>();
   const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [categoriesError, setCategoriesError] = useState('');
@@ -93,7 +100,6 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
   const [productsReloadKey, setProductsReloadKey] = useState(0);
   const [products, setProducts] = useState<Product[]>([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(0);
   const [fallback, setFallback] = useState(false);
   const [fallbackReason, setFallbackReason] = useState('');
@@ -104,7 +110,12 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
   const [snapshots, setSnapshots] = useState<ProductSelectionSnapshot[]>([]);
   const [snapshotsLoading, setSnapshotsLoading] = useState(false);
   const [snapshotsError, setSnapshotsError] = useState('');
-  const filters = useMemo(() => toFilters(industry, category, keyword, period, subcategory, leafCategory, leaderboard, priceRange), [industry, category, keyword, period, subcategory, leafCategory, leaderboard, priceRange]);
+  const [selectAllLoading, setSelectAllLoading] = useState(false);
+  const [selectAllError, setSelectAllError] = useState('');
+  const [selectedAllScope, setSelectedAllScope] = useState<{ key: string; productIds: string[] } | null>(null);
+  const selectAllRequestId = useRef(0);
+  const filters = useMemo(() => ({ ...toFilters(industry, category, keyword, period, subcategory, leafCategory, leaderboard, priceRange), selectionMode }), [industry, category, keyword, period, subcategory, leafCategory, leaderboard, priceRange, selectionMode]);
+  const selectionScopeKey = useMemo(() => JSON.stringify(filters), [filters]);
   const platformState = useOptionalPlatformState();
   const startAction = platformState?.startAction ?? (() => undefined);
   const updateAction = platformState?.updateAction ?? (() => undefined);
@@ -158,10 +169,6 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
   }, [industry, category, subcategory, leafCategory]);
 
   useEffect(() => {
-    setPage(1);
-  }, [industry, category, subcategory, leafCategory, keyword, period, leaderboard, priceRange]);
-
-  useEffect(() => {
     if (!started) return;
     let active = true;
     setLoading(true);
@@ -185,12 +192,67 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
     return () => { active = false; };
   }, [filters, listProducts, page, started, productsReloadKey]);
 
+  // Changing filters/reloading/unmounting invalidates any in-flight bulk request.
+  useEffect(() => {
+    setSelectedAllScope(null);
+    setSelectAllLoading(false);
+    setSelectAllError('');
+    return () => { selectAllRequestId.current += 1; };
+  }, [selectionScopeKey, listProducts, productsReloadKey]);
+
+  const changeSelection = (ids: string[]) => {
+    selectAllRequestId.current += 1;
+    setSelectAllLoading(false);
+    setSelectAllError('');
+    setSnapshotSaved(false);
+    onSelectedProductIdsChange(ids);
+  };
   const toggleProduct = (id: string) => {
-    onSelectedProductIdsChange(selectedProductIds.includes(id)
+    changeSelection(selectedProductIds.includes(id)
       ? selectedProductIds.filter((selectedId) => selectedId !== id)
       : [...selectedProductIds, id]);
   };
-  const clearSelection = () => { onSelectedProductIdsChange([]); setSnapshotSaved(false); logOperation('product.clear'); };
+  const selectedIdSet = useMemo(() => new Set(selectedProductIds), [selectedProductIds]);
+  const allSelectedForCurrentLeaderboard = Boolean(
+    selectedAllScope?.key === selectionScopeKey &&
+    selectedAllScope.productIds.length > 0 &&
+    selectedAllScope.productIds.every((id) => selectedIdSet.has(id)),
+  );
+  const selectAllCurrentLeaderboard = async () => {
+    if (selectAllLoading || loading) return;
+
+    if (allSelectedForCurrentLeaderboard && selectedAllScope) {
+      const currentLeaderboardIds = new Set(selectedAllScope.productIds);
+      changeSelection(selectedProductIds.filter((id) => !currentLeaderboardIds.has(id)));
+      logOperation('product.clear.all', currentLeaderboardIds.size + ' products');
+      return;
+    }
+
+    const requestId = ++selectAllRequestId.current;
+    const isCurrent = () => requestId === selectAllRequestId.current;
+    setSelectAllLoading(true);
+    setSelectAllError('');
+    try {
+      const allIds = await collectLeaderboardProductIds(listProducts, filters, PAGE_SIZE, isCurrent);
+      if (!isCurrent() || !allIds) return;
+      if (!allIds.length) {
+        setSelectAllError('当前榜单暂无可选择的商品。');
+        return;
+      }
+      // Keep selections from other filter scopes; cancel-all only removes this scope.
+      onSelectedProductIdsChange([...new Set([...selectedProductIds, ...allIds])]);
+      setSelectedAllScope({ key: selectionScopeKey, productIds: allIds });
+      setSnapshotSaved(false);
+      logOperation('product.select.all', allIds.length + ' products');
+    } catch (reason) {
+      if (isCurrent()) {
+        setSelectAllError(reason instanceof Error && reason.message ? '全选当前榜单失败：' + reason.message : '全选当前榜单失败，请稍后重试。');
+      }
+    } finally {
+      if (isCurrent()) setSelectAllLoading(false);
+    }
+  };
+  const clearSelection = () => { changeSelection([]); logOperation('product.clear'); };
   const saveSnapshot = async () => {
     if (!selectedProductIds.length || savingSnapshot) return;
     setSavingSnapshot(true);
@@ -233,7 +295,7 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
     <div className="page-header"><div><span className="eyebrow">数据选品</span><div className="product-selection-title-row"><h2>从高潜商品开始</h2><div className="product-selection-mode-switch" role="group" aria-label="选品模式">
       <button type="button" className={`product-selection-mode-button${selectionMode === 'creator' ? ' active' : ''}`} aria-pressed={selectionMode === 'creator'} data-testid="product.mode.creator" onClick={() => changeSelectionMode('creator')}>达人</button>
       <button type="button" className={`product-selection-mode-button${selectionMode === 'merchant' ? ' active' : ''}`} aria-pressed={selectionMode === 'merchant'} data-testid="product.mode.merchant" onClick={() => changeSelectionMode('merchant')}>商家</button>
-    </div></div><p>多级类目、统计周期和榜单类型组合筛选，快速锁定值得投入的商品</p></div><div className="inline-actions"><span className="status green">数据已更新</span><button className="btn outline" onClick={clearSelection}>清空选择</button></div></div>
+    </div></div></div><div className="inline-actions"><span className="status green">数据已更新</span><button className="btn outline" onClick={clearSelection}>清空选择</button></div></div>
     <ProductFiltersPanel
       industry={industry} category={category} subcategory={subcategory} leafCategory={leafCategory} categories={categories}
       categoriesLoading={categoriesLoading} categoriesError={categoriesError}
@@ -250,8 +312,9 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
     <ProductStartCard category={industry} onStart={async () => { startAction('正在开始选品', '正在加载商品池并同步当前筛选条件…'); updateAction(38, '正在读取商品数据…'); setStarted(true); setProductsReloadKey((value) => value + 1); logOperation('product.start'); await new Promise<void>((resolve) => window.setTimeout(resolve, 650)); updateAction(88, '正在整理商品列表…'); finishAction(); }} />
     {started && <>
       <ProductGrid products={products} selectedProductIds={selectedProductIds} period={period} leaderboard={leaderboard} loading={loading} error={error} fallback={fallback} fallbackReason={fallbackReason} total={total} page={page} totalPages={totalPages} onPageChange={setPage} onToggleProduct={toggleProduct} />
-      <section className="snapshot-panel"><div className="inline-actions"><strong>选品快照</strong><button type="button" className="btn outline" onClick={loadSnapshots} disabled={snapshotsLoading}>{snapshots.length ? '刷新优选快照' : '加载优选快照'}</button></div>{snapshotsError && <div className="empty error" role="alert">{snapshotsError}</div>}{snapshots.length > 0 && <div className="tag-list">{snapshots.map((snapshot) => <button key={snapshot.id} type="button" className="tag" onClick={() => onSelectedProductIdsChange(snapshot.productIds)}>{snapshot.name ?? snapshot.createdAt} · {snapshot.productIds.length} 个商品</button>)}{onApplySnapshot && snapshots.map((snapshot) => <button key={`apply-${snapshot.id}`} type="button" className="tag primary" onClick={() => onApplySnapshot(snapshot.productIds)} data-testid={`product.snapshot.apply.${snapshot.id}`}>进入素材推荐 · {snapshot.productIds.length} 个商品</button>)}</div>}</section>
-      <ProductConfirmBar selectedCount={selectedProductIds.length} saving={savingSnapshot} snapshotSaved={snapshotSaved} onSelectAll={() => onSelectedProductIdsChange([...new Set([...selectedProductIds, ...products.map((product) => product.id)])])} onSaveSnapshot={saveSnapshot} onConfirm={onConfirm} />
+      <section className="snapshot-panel"><div className="inline-actions"><strong>选品快照</strong><button type="button" className="btn outline" onClick={loadSnapshots} disabled={snapshotsLoading}>{snapshots.length ? '刷新优选快照' : '加载优选快照'}</button></div>{snapshotsError && <div className="empty error" role="alert">{snapshotsError}</div>}{snapshots.length > 0 && <div className="tag-list">{snapshots.map((snapshot) => <button key={snapshot.id} type="button" className="tag" onClick={() => changeSelection(snapshot.productIds)}>{snapshot.name ?? snapshot.createdAt} · {snapshot.productIds.length} 个商品</button>)}{onApplySnapshot && snapshots.map((snapshot) => <button key={`apply-${snapshot.id}`} type="button" className="tag primary" onClick={() => onApplySnapshot(snapshot.productIds)} data-testid={`product.snapshot.apply.${snapshot.id}`}>进入素材推荐 · {snapshot.productIds.length} 个商品</button>)}</div>}</section>
+      {selectAllError && <div className="empty error" role="alert">{selectAllError}</div>}
+      <ProductConfirmBar selectedCount={selectedProductIds.length} saving={savingSnapshot} snapshotSaved={snapshotSaved} allSelected={allSelectedForCurrentLeaderboard} selectAllLoading={selectAllLoading} selectAllDisabled={loading || Boolean(error) || total === 0} onSelectAll={selectAllCurrentLeaderboard} onSaveSnapshot={saveSnapshot} onConfirm={onConfirm} />
     </>}
   </div>;
 }

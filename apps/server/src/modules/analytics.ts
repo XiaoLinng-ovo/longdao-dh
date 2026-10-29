@@ -5,18 +5,13 @@ import { getSessionUser } from '../infrastructure/session.js';
 import { metricDefinitions, metricFreshness } from './metric-definitions.js';
 import { buildCampaignPerformance, summarizeCampaignPerformance, type CampaignPerformanceRow, refundRate } from './commerce-metrics.js';
 import { getWorkspaceSetting } from './settings/service.js';
+import { loadSelectionVideoContext } from './video-selection-context.js';
+import { VIDEO_MATERIAL_AVAILABLE_SQL } from './material-availability.js';
 
 type AnalyticsQuery = { period?: '7d' | '30d'; productId?: string };
 
 function daysFor(period: string | undefined) {
   return period === '30d' ? 30 : 7;
-}
-
-function safeUuid(value: string | undefined): string | null {
-  if (!value) return null;
-  const trimmed = value.trim();
-  const uuidPattern = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-  return uuidPattern.test(trimmed) ? trimmed : null;
 }
 
 function asNumber(value: unknown): number {
@@ -47,7 +42,7 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
 
     const { period, productId } = (request.query ?? {}) as AnalyticsQuery;
     const days = daysFor(period);
-    const pid = safeUuid(productId);
+    const pid = productId?.trim() ? (await loadSelectionVideoContext(user.workspaceId, [productId.trim()]))[0].productId : null;
     const general = await getWorkspaceSetting(user.workspaceId, 'general');
 
     const campaign = await query<{ spend: string; gmv: string; count: string; updatedAt: string | null }>(
@@ -127,7 +122,7 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
 
     const { period, productId } = (request.query ?? {}) as AnalyticsQuery;
     const days = daysFor(period);
-    const pid = safeUuid(productId);
+    const pid = productId?.trim() ? (await loadSelectionVideoContext(user.workspaceId, [productId.trim()]))[0].productId : null;
     const general = await getWorkspaceSetting(user.workspaceId, 'general');
 
     const [campaignResult, productResult, materialResult, channelResult, trendResult, orderResult, budgetResult, efficiencyResult, trafficResult, viewsResult, metaResult] = await Promise.all([
@@ -143,16 +138,20 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
         `SELECT count(*)::text AS count FROM products WHERE workspace_id=$1 AND status='active' AND ($2::uuid IS NULL OR id=$2)`,
         [user.workspaceId, pid],
       ),
-      query<{ approved: string; pending: string }>(
-        `SELECT count(*) FILTER (WHERE review_status='approved')::text AS approved,
-                count(*) FILTER (WHERE review_status='pending')::text AS pending
-           FROM video_materials WHERE workspace_id=$1 AND ($2::uuid IS NULL OR product_id=$2)`,
+      query<{ approved: string; total: string }>(
+        `SELECT count(*) FILTER (WHERE ${VIDEO_MATERIAL_AVAILABLE_SQL})::text AS approved,
+                count(*)::text AS total
+           FROM video_materials vm
+           LEFT JOIN assets a ON a.id=vm.asset_id AND a.workspace_id=vm.workspace_id
+          WHERE vm.workspace_id=$1 AND ($2::uuid IS NULL OR vm.product_id=$2)`,
         [user.workspaceId, pid],
       ),
       query<{ platform: string; views: string }>(
-        `SELECT coalesce(source_platform,'其他') AS platform, coalesce(sum(views),0)::text AS views
-           FROM video_materials WHERE workspace_id=$1 AND review_status='approved' AND ($2::uuid IS NULL OR product_id=$2)
-          GROUP BY coalesce(source_platform,'其他') ORDER BY sum(views) DESC`,
+        `SELECT coalesce(vm.source_platform,'其他') AS platform, coalesce(sum(vm.views),0)::text AS views
+           FROM video_materials vm
+           JOIN assets a ON a.id=vm.asset_id AND a.workspace_id=vm.workspace_id
+          WHERE vm.workspace_id=$1 AND ${VIDEO_MATERIAL_AVAILABLE_SQL} AND ($2::uuid IS NULL OR vm.product_id=$2)
+          GROUP BY coalesce(vm.source_platform,'其他') ORDER BY sum(vm.views) DESC`,
         [user.workspaceId, pid],
       ),
       query<{ day: string; spend: string; gmv: string }>(
@@ -184,7 +183,8 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
       // 素材产出效率 = 有效素材数 / 生成任务数
       query<{ approved: string; tasks: string }>(
         `SELECT (SELECT count(*) FROM video_materials vm
-                  WHERE vm.workspace_id=$1 AND vm.review_status='approved' AND vm.created_at >= now() - ($2::int || ' days')::interval
+                  JOIN assets a ON a.id=vm.asset_id AND a.workspace_id=vm.workspace_id
+                  WHERE vm.workspace_id=$1 AND ${VIDEO_MATERIAL_AVAILABLE_SQL} AND vm.created_at >= now() - ($2::int || ' days')::interval
                     AND ($3::uuid IS NULL OR vm.product_id=$3))::text AS approved,
                 (SELECT count(*) FROM generation_tasks gt
                   WHERE gt.workspace_id=$1 AND gt.status='succeeded' AND gt.created_at >= now() - ($2::int || ' days')::interval
@@ -204,9 +204,10 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
         [user.workspaceId, days, pid],
       ),
       query<{ views: string }>(
-        `SELECT coalesce(sum(views),0)::text AS views
-           FROM video_materials
-          WHERE workspace_id=$1 AND review_status='approved' AND ($2::uuid IS NULL OR product_id=$2)`,
+        `SELECT coalesce(sum(vm.views),0)::text AS views
+           FROM video_materials vm
+           JOIN assets a ON a.id=vm.asset_id AND a.workspace_id=vm.workspace_id
+          WHERE vm.workspace_id=$1 AND ${VIDEO_MATERIAL_AVAILABLE_SQL} AND ($2::uuid IS NULL OR vm.product_id=$2)`,
         [user.workspaceId, pid],
       ),
       query<{ campaignUpdatedAt: string | null; orderUpdatedAt: string | null; materialUpdatedAt: string | null; generationUpdatedAt: string | null }>(
@@ -259,7 +260,7 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
 
     const productCount = asNumber(productResult?.rows[0]?.count);
     const materialCount = asNumber(materialResult?.rows[0]?.approved);
-    const pendingCount = asNumber(materialResult?.rows[0]?.pending);
+    const unavailableCount = Math.max(0, asNumber(materialResult?.rows[0]?.total) - materialCount);
 
     // Content lifecycle funnel: every stage is expressed relative to the source
     // pool so the card stays comparable even for sparse seed data.
@@ -267,7 +268,7 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
     const contentFunnel = [
       { label: '选品池', value: productCount > 0 ? 100 : 0, color: '#fe2c55' },
       { label: '视频匹配', value: percentage(materialCount, baseline), color: '#ff8a00' },
-      { label: '裂变生成', value: percentage(converted + pendingCount, baseline), color: '#2563eb' },
+      { label: '裂变生成', value: percentage(succeededTaskCount, baseline), color: '#2563eb' },
       { label: '成交', value: percentage(converted, baseline), color: '#00b853' },
     ];
 
@@ -294,16 +295,16 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
 
     // Rule-based suggestions derived from the persisted counters.
     const suggestions: Array<{ id: string; title: string; description: string; severity: 'info' | 'warning' | 'critical'; applied: boolean }> = [];
-    if (pendingCount > 0) {
+    if (unavailableCount > 0) {
       suggestions.push({
-        id: 's-pending-materials', title: `清理 ${pendingCount} 条待审核素材`,
-        description: '待审核素材会阻塞裂变与投放链路，建议优先完成人工审核。', severity: 'warning', applied: false,
+        id: 's-unavailable-materials', title: `检查 ${unavailableCount} 条未就绪素材`,
+        description: '部分素材尚未完成视频文件入库，请检查下载状态或重新上传后使用。', severity: 'warning', applied: false,
       });
     }
     if (spend === 0 && gmv === 0) {
       suggestions.push({
         id: 's-bootstrap-campaign', title: '启动首个投放计划',
-        description: '当前周期尚无消耗与成交归因，完成素材审核并投放后即可形成分析闭环。', severity: 'info', applied: false,
+        description: '当前周期尚无消耗与成交归因，使用已入库素材投放后即可形成分析闭环。', severity: 'info', applied: false,
       });
     }
     if (gmv > 0 && targetRoi > 0 && roi < targetRoi) {

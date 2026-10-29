@@ -187,6 +187,6 @@ describe('AdflowPage', () => {
     fireEvent.change(screen.getByTestId('campaign.budget'), { target: { value: '10000' } });
     expect(screen.getByText('¥3,600 (36%)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '保存预算方案' }));
-    expect(notify).toHaveBeenCalledWith('预算分配已保存');
+    expect(notify).toHaveBeenCalledWith('暂无预算建议，请手动设置预算并保存计划');
   });
 });

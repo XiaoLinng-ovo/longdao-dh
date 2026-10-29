@@ -1,0 +1,54 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createVideoPreviewApi } from './video-preview-api';
+
+const response = (data: unknown, ok = true) => ({ ok, json: async () => ok ? { data } : { error: { message: data } } }) as Response;
+const preview = { materialId: 'stored', previewUrl: 'https://storage.example/play', expiresAt: '2026-10-16' };
+
+describe('video preview upload API', () => {
+  it('resolves protected playback routes without exposing the storage endpoint', async () => {
+    const fetcher = vi.fn().mockResolvedValue(response({ ...preview, previewUrl: '/api/v1/video-materials/stored/media' }));
+    expect((await createVideoPreviewApi('https://platform.test/', fetcher).resolve('source'))?.previewUrl)
+      .toBe('https://platform.test/api/v1/video-materials/stored/media');
+  });
+  it('resolves persistent cover routes against the configured API origin', async () => {
+    const fetcher = vi.fn().mockResolvedValue(response({ ...preview, coverUrl: '/api/v1/video-materials/stored/cover' }));
+    expect(await createVideoPreviewApi('http://localhost:4000/', fetcher).resolve('source')).toEqual({
+      ...preview, coverUrl: 'http://localhost:4000/api/v1/video-materials/stored/cover',
+    });
+  });
+  it('uploads bytes, validates, acknowledges and resolves the original source without selecting fission inputs', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: 'batch', jobs: [{ id: 'job' }] }))
+      .mockResolvedValueOnce(response({ url: 'https://storage.example/upload', token: 'lease' }))
+      .mockResolvedValueOnce(response(null)).mockResolvedValueOnce(response({ ready: true, jobs: [{ materialId: 'stored' }] }))
+      .mockResolvedValueOnce(response({ id: 'batch' })).mockResolvedValueOnce(response(preview));
+    const phase = vi.fn(); const file = new File(['video'], 'local.mp4');
+    expect(await createVideoPreviewApi('', fetcher).upload('source', ['product'], file, phase)).toEqual(preview);
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({ sourceId: 'source', productIds: ['product'] });
+    expect(fetcher.mock.calls[0][0]).toBe('/api/v1/video-materials/preview-upload');
+    expect(fetcher.mock.calls[2]).toEqual(['https://storage.example/upload', { method: 'PUT', headers: { 'Content-Type': 'video/mp4' }, body: file }]);
+    expect(fetcher.mock.calls[4][0]).toContain('/acknowledge');
+    expect(JSON.parse(fetcher.mock.calls[5][1].body)).toEqual({ sourceId: 'source' });
+    expect(phase.mock.calls).toEqual([['uploading'], ['verifying']]);
+  });
+
+  it('cleans up failed preview-only uploads and reports the validation error', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: 'batch', jobs: [{ id: 'job' }] }))
+      .mockResolvedValueOnce(response({ url: 'https://storage.example/upload', token: 'lease' }))
+      .mockResolvedValueOnce(response(null)).mockResolvedValueOnce(response('视频损坏', false))
+      .mockResolvedValueOnce(response({})).mockResolvedValueOnce(response({}));
+    await expect(createVideoPreviewApi('', fetcher).upload('source', ['product'], new File(['bad'], 'bad.mp4'), vi.fn())).rejects.toThrow('视频损坏');
+    expect(fetcher.mock.calls.at(-1)?.[0]).toBe('/api/v1/video-downloads/batch/cancel');
+  });
+
+  it('rejects invalid sizes before creating persistent jobs', async () => {
+    const fetcher = vi.fn();
+    await expect(createVideoPreviewApi('', fetcher).upload('source', [], new File([], 'empty.mp4'), vi.fn())).rejects.toThrow('250MB');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('uses authenticated requests and supports cancelling obsolete preview lookups', async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(null)); const controller = new AbortController();
+    await createVideoPreviewApi('http://localhost:4000/', fetcher).resolve('source', controller.signal);
+    expect(fetcher).toHaveBeenCalledWith('http://localhost:4000/api/v1/video-materials/preview', expect.objectContaining({ credentials: 'include', signal: controller.signal, body: JSON.stringify({ sourceId: 'source' }) }));
+  });
+});

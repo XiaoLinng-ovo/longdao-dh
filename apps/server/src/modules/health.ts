@@ -14,6 +14,8 @@ export async function registerHealthRoutes(app: FastifyInstance) {
       }
     }
     if (database === 'unavailable') reply.code(503);
-    return ok(request, { status: database === 'unavailable' ? 'degraded' : 'healthy', service: 'longdao-server', database });
+    return ok(request, { status: database === 'unavailable' ? 'degraded' : 'healthy', service: 'longdao-server', database,
+      release: process.env.PUBLIC_TEST_RELEASE ?? null,
+      capabilities: { productImageUpload: true, dynamicPublicOrigin: true } });
   });
 }

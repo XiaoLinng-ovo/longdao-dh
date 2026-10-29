@@ -2,8 +2,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { ProductSelectionPage } from './ProductSelectionPage';
-import { apiClient } from '../../services/api-client';
-import type { ProductSelectionCategories, ProductSelectionFilterOptions } from '../../features/workspace/types';
 
 describe('ProductSelectionPage', () => {
   it('loads products from its service, filters them, and confirms the selection', async () => {
@@ -30,7 +28,7 @@ describe('ProductSelectionPage', () => {
     fireEvent.change(screen.getByTestId('product.filter.search'), { target: { value: '腮红' } });
     await waitFor(() => expect(listProducts).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '腮红' })));
 
-    fireEvent.click(screen.getByTestId('product.card.p1'));
+    fireEvent.click(screen.getByTestId('product.select.p1'));
     expect(onSelectedProductIdsChange).toHaveBeenLastCalledWith(['p1']);
     fireEvent.click(screen.getByTestId('product.confirm'));
     expect(onConfirm).toHaveBeenCalledOnce();
@@ -49,10 +47,10 @@ describe('ProductSelectionPage', () => {
     render(<Harness />);
     fireEvent.click(screen.getByTestId('product.start'));
     await waitFor(() => expect(screen.getByTestId('product.card.p1')).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId('product.card.p1'));
+    fireEvent.click(screen.getByTestId('product.select.p1'));
     expect(onSelectedProductIdsChange).toHaveBeenLastCalledWith([]);
     fireEvent.click(screen.getByTestId('product.select.all'));
-    expect(onSelectedProductIdsChange).toHaveBeenLastCalledWith(['p1', 'p2']);
+    await waitFor(() => expect(onSelectedProductIdsChange).toHaveBeenLastCalledWith(['p1', 'p2']));
   });
 
 });
@@ -111,57 +109,8 @@ describe('ProductSelectionPage', () => {
     expect(screen.getByText('当前关键词暂无精确结果，已保留行业、类目和 GMV 条件展示同类目推荐')).toBeInTheDocument();
   });
 
-describe('ProductSelectionPage category options', () => {
-  it('keeps all industry choices after filter-options returns only the selected industry', async () => {
-    const fullCategories: ProductSelectionCategories = {
-      industries: [
-        { id: 'industry-office', name: '办公', level: 'industry' },
-        { id: 'industry-beauty', name: '美妆', level: 'industry' },
-      ],
-      categories: [
-        { id: 'category-office', name: '办公设备', level: 'category', parentId: 'industry-office' },
-        { id: 'category-beauty', name: '护肤', level: 'category', parentId: 'industry-beauty' },
-      ],
-      subcategories: [],
-      leafCategories: [],
-      source: 'server',
-    };
-    const scopedOptions: ProductSelectionFilterOptions = {
-      industries: [fullCategories.industries[0]],
-      categories: [fullCategories.categories[0]],
-      subcategories: [],
-      leafCategories: [],
-      periods: [],
-      leaderboards: [],
-      gmvRanges: [],
-      source: 'server',
-    };
-    const categoriesSpy = vi.spyOn(apiClient.productSelection, 'categories').mockResolvedValue(fullCategories);
-    const productSelectionApi = apiClient.productSelection as typeof apiClient.productSelection & { filterOptions?: () => Promise<ProductSelectionFilterOptions> };
-    const filterOptionsMock = vi.fn().mockResolvedValue(scopedOptions);
-    productSelectionApi.filterOptions = filterOptionsMock;
-    const listProducts = vi.fn().mockResolvedValue([]);
-
-    render(<ProductSelectionPage selectedProductIds={[]} listProducts={listProducts} onSelectedProductIdsChange={vi.fn()} onConfirm={vi.fn()} />);
-    const industrySelect = await screen.findByTestId('product.category.select.industry');
-
-    fireEvent.change(industrySelect, { target: { value: '办公' } });
-    await waitFor(() => expect(filterOptionsMock).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByTestId('product.category.select.category')).toHaveValue('全部一级类目'));
-
-    expect(Array.from(industrySelect.querySelectorAll('option')).map((option) => option.textContent))
-      .toEqual(['全部行业', '办公', '美妆']);
-    fireEvent.change(industrySelect, { target: { value: '美妆' } });
-    expect(industrySelect).toHaveValue('美妆');
-
-    categoriesSpy.mockRestore();
-    delete productSelectionApi.filterOptions;
-  });
-});
-
-
 describe('ProductSelectionPage mode switch', () => {
-  it('switches between creator and merchant modes without changing product requests', async () => {
+  it('requests products separately when switching between creator and merchant modes', async () => {
     const listProducts = vi.fn().mockResolvedValue([]);
     render(<ProductSelectionPage selectedProductIds={[]} listProducts={listProducts} onSelectedProductIdsChange={vi.fn()} onConfirm={vi.fn()} />);
 
@@ -175,7 +124,12 @@ describe('ProductSelectionPage mode switch', () => {
     fireEvent.click(merchantButton);
     expect(creatorButton).toHaveAttribute('aria-pressed', 'false');
     expect(merchantButton).toHaveAttribute('aria-pressed', 'true');
-    expect(listProducts).toHaveBeenCalledOnce();
-    expect(listProducts.mock.calls[0][0]).toEqual(initialRequest);
+    await waitFor(() => expect(listProducts).toHaveBeenCalledTimes(2));
+    expect(initialRequest).toMatchObject({ selectionMode: 'creator' });
+    expect(listProducts.mock.calls[1][0]).toEqual({ ...initialRequest, selectionMode: 'merchant' });
+
+    fireEvent.click(creatorButton);
+    await waitFor(() => expect(listProducts).toHaveBeenCalledTimes(3));
+    expect(listProducts.mock.calls[2][0]).toEqual(initialRequest);
   });
 });

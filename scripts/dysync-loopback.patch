@@ -1,0 +1,44 @@
+--- a/Program.cs
++++ b/Program.cs
+@@ -12,7 +12,7 @@
+     public class Program
+     {
+         // 常量定义
+-        private static readonly string DefaultListenUrl = "http://*:10101";
++        private static readonly string DefaultListenUrl = "http://127.0.0.1:10101";
+         private const string SpaRootPath = "app/dist";
+         private const string SpaSourcePath = "app/";
+         private const string SwaggerDocTitle = "dysync.net WebApi Docs";
+@@ -263,6 +263,6 @@
+                 var cookieService = services.GetRequiredService<DouyinCookieService>();
+                 var deploy = Appsettings.Get("deploy");
+-                if (deploy != null && deploy == "docker")//docker环境直接初始化一个默认的配置
++                if (deploy == "docker" || deploy == "windows")
+                 {
+                     cookieService.InitCookie();
+                 }
+--- a/service/DouyinCookieService.cs
++++ b/service/DouyinCookieService.cs
+@@ -66,16 +66,18 @@
+             {
+                 return true;
+             }
++            var isWindowsDeployment = Appsettings.Get("deploy") == "windows";
++            var downloadRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "downloads"));
+             var cookie = new DouyinCookie
+             {
+-                UserName = "douyin2026",
++                UserName = isWindowsDeployment ? "local-pending-authorization" : "douyin2026",
+                 Cookies = "",
+                 SecUserId = "",
+                 Id = IdGener.GetLong().ToString(),
+                 Status = 0,
+-                SavePath = "/app/collect",
+-                FavSavePath = "/app/favorite",
+-                UpSavePath = "/app/uper",
++                SavePath = isWindowsDeployment ? Path.Combine(downloadRoot, "collect") : "/app/collect",
++                FavSavePath = isWindowsDeployment ? Path.Combine(downloadRoot, "favorite") : "/app/favorite",
++                UpSavePath = isWindowsDeployment ? Path.Combine(downloadRoot, "uper") : "/app/uper",
+                 //ImgSavePath="/app/images",
+                 //CollHasSyncd = 0,
+                 //FavHasSyncd = 0,

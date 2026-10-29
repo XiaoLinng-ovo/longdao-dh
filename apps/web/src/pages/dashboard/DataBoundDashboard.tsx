@@ -21,23 +21,23 @@ export function DataBoundDashboard({ Stat }: { Stat: StatComponent }) {
 
   const metrics: Array<[string, string, string, string]> = dashboard
     ? [
-        ['累计 GMV', money(dashboard.gmv), '数据层 · 实时', 'red'],
-        ['广告消耗', money(dashboard.spend), '数据层 · 实时', 'orange'],
-        ['整体 ROI', roi(dashboard.roi), '数据层 · 实时', 'green'],
+        ['累计 GMV', money(dashboard.gmv), '', 'red'],
+        ['广告消耗', money(dashboard.spend), '', 'orange'],
+        ['整体 ROI', roi(dashboard.roi), '', 'green'],
         ['有效商品', String(dashboard.productCount), `${dashboard.activeCampaignCount} 个计划 · ${catalog.length} 个目录商品`, 'blue'],
       ]
     : [
-        ['累计 GMV', '—', '数据层 · 等待加载', 'red'],
-        ['广告消耗', '—', '数据层 · 等待加载', 'orange'],
-        ['整体 ROI', '—', '数据层 · 等待加载', 'green'],
-        ['有效商品', '—', '数据层 · 等待加载', 'blue'],
+        ['累计 GMV', '—', '等待加载', 'red'],
+        ['广告消耗', '—', '等待加载', 'orange'],
+        ['整体 ROI', '—', '等待加载', 'green'],
+        ['有效商品', '—', '等待加载', 'blue'],
       ];
 
   return <>
     <PageHeader
       eyebrow="经营总览 · Data Provider"
       title="数据绑定驾驶舱"
-      description="由 usePlatformData 从 mock-api 或 server-api 拉取 dashboard、catalog 与 campaigns"
+
       actions={<button className="btn outline" onClick={refresh}>刷新数据</button>}
     />
     <div className="stat-grid">{metrics.map(([label, value, trend, tone]) => <Stat key={label} label={label} value={value} trend={trend} tone={tone} />)}</div>
@@ -47,14 +47,14 @@ export function DataBoundDashboard({ Stat }: { Stat: StatComponent }) {
       <div className="dashboard-grid dashboard-summary-grid">
         <div className="card dashboard-summary-card">
           <h3>目录商品</h3>
-          <p>{catalog.length} 条商品已通过资源映射读取。</p>
+          <p>{catalog.length} 条商品</p>
         </div>
         <div className="card dashboard-summary-card">
           <h3>投流计划</h3>
-          <p>{campaigns.length} 条计划已通过资源映射读取。</p>
+          <p>{campaigns.length} 条计划</p>
         </div>
       </div>
     )}
-    <div className="recommend-card card dashboard-recommend-card"><div><span className="task-icon cyan">↗</span><b>返回旧版看板</b><span>旧 DashboardPage 仍保持未修改，可通过 /dashboard/legacy 访问。</span></div><button className="btn outline" onClick={() => navigate('/dashboard/legacy')}>打开原看板</button></div>
+    <div className="recommend-card card dashboard-recommend-card"><div><span className="task-icon cyan">↗</span><b>返回旧版看板</b></div><button className="btn outline" onClick={() => navigate('/dashboard/legacy')}>打开原看板</button></div>
   </>;
 }

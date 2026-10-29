@@ -25,6 +25,10 @@ describe('resolveApiBaseUrl', () => {
 
 
 describe('resolveRuntimeApiBaseUrl', () => {
+  it('resolves the production gateway to the page origin without embedding a tunnel URL', () => {
+    expect(resolveRuntimeApiBaseUrl('same-origin', 'https://new-name.trycloudflare.com/product-selection'))
+      .toBe('https://new-name.trycloudflare.com');
+  });
   it('aligns local API hostname with the page hostname', () => {
     expect(resolveRuntimeApiBaseUrl('http://127.0.0.1:4000', 'http://localhost:5173/product-selection'))
       .toBe('http://localhost:4000');
@@ -35,5 +39,25 @@ describe('resolveRuntimeApiBaseUrl', () => {
   it('does not rewrite non-local API hosts', () => {
     expect(resolveRuntimeApiBaseUrl('https://api.example.com/', 'http://localhost:5173'))
       .toBe('https://api.example.com');
+  });
+
+  it('routes a Quick Tunnel API through the same-origin dev proxy', () => {
+    expect(resolveRuntimeApiBaseUrl(
+      'https://linking-arrangements.trycloudflare.com',
+      'http://localhost:5173/login',
+      true,
+    )).toBe('http://localhost:5173');
+    expect(resolveRuntimeApiBaseUrl(
+      'https://api-tunnel.trycloudflare.com',
+      'https://web-tunnel.trycloudflare.com/login',
+      true,
+    )).toBe('https://web-tunnel.trycloudflare.com');
+  });
+
+  it('keeps Quick Tunnel API URLs when dev proxy routing is disabled', () => {
+    expect(resolveRuntimeApiBaseUrl(
+      'https://api-tunnel.trycloudflare.com',
+      'http://localhost:5173/login',
+    )).toBe('https://api-tunnel.trycloudflare.com');
   });
 });

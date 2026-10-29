@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type PropsWithChildren } from 'react';
-import { apiMode } from '../../services/api-client';
-import { serverAuth, type ServerAuth, type SessionState } from '../../services/server-api';
+import { apiMode } from '../../services/api-config';
+import { serverAuth, type ServerAuth, type SessionState } from '../../services/server-auth';
 
 export type AuthStatus = 'idle' | 'checking' | 'authenticated' | 'anonymous';
 

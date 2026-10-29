@@ -117,8 +117,8 @@ describe('AnalyticsPage', () => {
     render(<AnalyticsPage {...defaultProps} notify={notify} getAnalytics={vi.fn().mockResolvedValue(reportWithData)} />);
     await waitFor(() => expect(screen.getByText('增加国货护肤赛道预算')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('analytics.suggestion'));
-    expect(notify).toHaveBeenCalledWith('建议已应用到投流策略');
-    expect(screen.getByTestId('analytics.suggestion')).toHaveTextContent('已应用');
+    expect(notify).toHaveBeenCalledWith('建议已标记为已阅，尚未修改投流计划');
+    expect(screen.getByTestId('analytics.suggestion')).toHaveTextContent('已阅');
   });
 
   it('renders every suggestion and locks an already applied one', async () => {
@@ -129,7 +129,7 @@ describe('AnalyticsPage', () => {
     expect(screen.getByTestId('analytics.suggestion.s2')).toBeEnabled();
     fireEvent.click(screen.getByTestId('analytics.suggestion.s2'));
     expect(screen.getByTestId('analytics.suggestion.s2')).toBeDisabled();
-    expect(screen.getByTestId('analytics.suggestion.s2')).toHaveTextContent('已应用');
+    expect(screen.getByTestId('analytics.suggestion.s2')).toHaveTextContent('已阅');
   });
 
   it('saves and deletes an analytics view', async () => {
@@ -138,9 +138,10 @@ describe('AnalyticsPage', () => {
     render(<AnalyticsPage {...defaultProps} notify={notify} getViews={getViews} getAnalytics={vi.fn().mockResolvedValue(emptyReport)} />);
     await waitFor(() => expect(screen.getByText('暂无保存的分析视图')).toBeInTheDocument());
 
-    fireEvent.change(screen.getByPlaceholderText('例如：近7天全局 ROI'), { target: { value: '近7天全局 ROI' } });
+    fireEvent.change(screen.getByRole('textbox', { name: '分析视图名称' }), { target: { value: '近7天全局 ROI' } });
     fireEvent.click(screen.getByTestId('analytics.views.save'));
     await waitFor(() => expect(notify).toHaveBeenCalledWith('分析视图已保存'));
+    expect(defaultProps.saveView).toHaveBeenLastCalledWith({ name: '近7天全局 ROI', viewType: 'metric', config: { metric: 'overall_roi', period: '7d' } });
     expect(screen.getByText('近7天全局 ROI')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '删除' }));

@@ -1,0 +1,20 @@
+--- a/extension/ServiceExtension.cs
++++ b/extension/ServiceExtension.cs
+@@ -414,2 +414,2 @@
+-            // 通用忽略SSL的Handler工厂：提取为局部方法，避免重复创建逻辑
+-            static HttpMessageHandler IgnoreSslHandlerFactory()
++            // Use the operating system's standard certificate validation.
++            static HttpMessageHandler ValidatedHandlerFactory()
+@@ -423,5 +423,1 @@
+-                    PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2), // 优化：闲置连接超时，减少内存占用
+-                    SslOptions = new SslClientAuthenticationOptions
+-                    {
+-                        RemoteCertificateValidationCallback = (_, __, ___, ____) => true
+-                    }
++                    PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2) // 优化：闲置连接超时，减少内存占用
+@@ -438,1 +434,1 @@
+-            }).ConfigurePrimaryHttpMessageHandler(IgnoreSslHandlerFactory);
++            }).ConfigurePrimaryHttpMessageHandler(ValidatedHandlerFactory);
+@@ -446,1 +442,1 @@
+-            }).ConfigurePrimaryHttpMessageHandler(IgnoreSslHandlerFactory);
++            }).ConfigurePrimaryHttpMessageHandler(ValidatedHandlerFactory);

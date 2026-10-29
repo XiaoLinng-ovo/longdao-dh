@@ -22,6 +22,7 @@ export const outboxEventTypes = {
   materialApproved: 'material.approved',
   materialRejected: 'material.rejected',
   generationStarted: 'generation.started',
+  generationRequested: 'generation.requested',
   generationSucceeded: 'generation.succeeded',
   generationFailed: 'generation.failed',
   generationCancelled: 'generation.cancelled',

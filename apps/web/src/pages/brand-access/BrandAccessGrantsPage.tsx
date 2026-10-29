@@ -20,7 +20,7 @@ function formatDate(value: string | null | undefined): string {
 }
 
 
-type AccessChoice = { value: string; label: string; description: string };
+type AccessChoice = { value: string; label: string };
 
 function AccessChoiceCards({
   label, value, options, onChange, testIdPrefix,
@@ -34,11 +34,11 @@ function AccessChoiceCards({
   const availableOptions = options.filter((option) => option.value);
   return (
     <label className="selection-module access-choice-field" data-testid={`${testIdPrefix}.group`}>
-      <span className="selection-module-heading"><span>{label}</span><small>选择{label}</small></span>
+      <span className="selection-module-heading"><span>{label}</span></span>
       <select className="ui-select selection-module-select" aria-label={label} data-testid={testIdPrefix} value={value} onChange={(event) => onChange(event.target.value)} disabled={!availableOptions.length}>
         {availableOptions.length ? availableOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>) : <option value="">暂无可选{label}</option>}
       </select>
-      {availableOptions.length ? <small className="selection-module-note">{availableOptions.find((option) => option.value === value)?.description ?? '已选择'}</small> : null}
+      
     </label>
   );
 }
@@ -107,7 +107,7 @@ export function BrandAccessGrantsPage() {
       <PageHeader
         eyebrow="品牌授权"
         title="品牌数据授权"
-        description="将当前工作空间拥有的品牌数据授权给其他工作空间，支持按时间和动作范围控制。"
+        
       />
 
       <form className="toolbar" onSubmit={handleSubmit}>
@@ -115,8 +115,8 @@ export function BrandAccessGrantsPage() {
           label="被授权工作空间"
           value={draft.granteeWorkspaceId}
           options={[
-            { value: '', label: '请选择工作空间', description: '选择接收品牌数据的工作空间' },
-            ...granteeWorkspaces.map((workspace) => ({ value: workspace.id, label: workspace.name, description: '授予品牌数据访问权限' })),
+            { value: '', label: '请选择工作空间' },
+            ...granteeWorkspaces.map((workspace) => ({ value: workspace.id, label: workspace.name })),
           ]}
           onChange={(value) => setDraft((current) => ({ ...current, granteeWorkspaceId: value }))}
           testIdPrefix="brand.access.grantee"
@@ -125,8 +125,8 @@ export function BrandAccessGrantsPage() {
           label="品牌"
           value={draft.brandId}
           options={[
-            { value: '', label: '请选择品牌', description: '选择需要授权的品牌' },
-            ...brands.map((brand) => ({ value: brand.id, label: brand.name, description: '授权该品牌的数据访问范围' })),
+            { value: '', label: '请选择品牌' },
+            ...brands.map((brand) => ({ value: brand.id, label: brand.name })),
           ]}
           onChange={(value) => setDraft((current) => ({ ...current, brandId: value }))}
           testIdPrefix="brand.access.brand"

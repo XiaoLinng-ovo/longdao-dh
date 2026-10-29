@@ -9,7 +9,6 @@ interface Props {
 
 type FilterSelectProps = {
   label: string;
-  hint: string;
   values: readonly string[];
   value: string;
   testId: string;
@@ -17,12 +16,12 @@ type FilterSelectProps = {
   optionLabel?(value: string): string;
 };
 
-function FilterSelect({ label, hint, values, value, testId, onChange, optionLabel = (item) => item }: FilterSelectProps) {
+function FilterSelect({ label, values, value, testId, onChange, optionLabel = (item) => item }: FilterSelectProps) {
   return (
     <label className="video-filter-select-group">
       <span className="video-filter-select-heading">
         <strong>{label}</strong>
-        <small>{hint}</small>
+
       </span>
       <span className="video-filter-select-wrap">
         <select
@@ -52,15 +51,15 @@ export function VideoFilters({ platform, sort, period, creatorLevel, duration, k
               <span className="eyebrow">素材筛选</span>
               <h3>按条件查找合适的视频素材</h3>
             </div>
-            <span className="video-filter-module-hint">点击下拉框选择，可随时调整条件</span>
+
           </div>
 
           <div className="video-filter-selects" aria-label="视频素材筛选条件">
-            <FilterSelect label="平台" hint="素材来源" values={VIDEO_PLATFORMS} value={platform} testId="video.filter" onChange={onPlatformChange} />
-            <FilterSelect label="排序" hint="结果优先级" values={SORT_VALUES} value={sort} testId="video.sort.select" onChange={(value) => onSortChange(value as VideoFiltersType['sort'])} optionLabel={(value) => SORT_LABELS.get(value as VideoFiltersType['sort']) ?? value} />
-            <FilterSelect label="时间" hint="素材周期" values={VIDEO_PERIODS} value={period} testId="video.period.select" onChange={onPeriodChange} />
-            <FilterSelect label="达人层级" hint="创作者范围" values={CREATOR_LEVELS} value={creatorLevel} testId="video.creator.select" onChange={onCreatorLevelChange} />
-            <FilterSelect label="视频时长" hint="内容长度" values={VIDEO_DURATIONS} value={duration} testId="video.duration.select" onChange={onDurationChange} />
+            <FilterSelect label="平台"  values={VIDEO_PLATFORMS} value={platform} testId="video.filter" onChange={onPlatformChange} />
+            <FilterSelect label="排序"  values={SORT_VALUES} value={sort} testId="video.sort.select" onChange={(value) => onSortChange(value as VideoFiltersType['sort'])} optionLabel={(value) => SORT_LABELS.get(value as VideoFiltersType['sort']) ?? value} />
+            <FilterSelect label="时间"  values={VIDEO_PERIODS} value={period} testId="video.period.select" onChange={onPeriodChange} />
+            <FilterSelect label="达人层级"  values={CREATOR_LEVELS} value={creatorLevel} testId="video.creator.select" onChange={onCreatorLevelChange} />
+            <FilterSelect label="视频时长"  values={VIDEO_DURATIONS} value={duration} testId="video.duration.select" onChange={onDurationChange} />
           </div>
 
           <div className="video-filter-tools">
@@ -69,9 +68,9 @@ export function VideoFilters({ platform, sort, period, creatorLevel, duration, k
               <input value={keyword} onChange={(event) => onKeywordChange(event.target.value)} placeholder="搜索标题或达人" />
             </label>
             <div className="video-filter-quick-selects" aria-label="视频素材快捷筛选">
-              <FilterSelect label="收藏状态" hint="偏好素材" values={['false', 'true']} value={favoriteOnly ? 'true' : 'false'} testId="video.favorite.select" onChange={(value) => onFavoriteOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看收藏' : '不筛选'} />
-              <FilterSelect label="版权状态" hint="安全素材" values={['false', 'true']} value={safeOnly ? 'true' : 'false'} testId="video.safe.select" onChange={(value) => onSafeOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看安全素材' : '不筛选'} />
-              <FilterSelect label="内容评分" hint="高分素材" values={['false', 'true']} value={highScoreOnly ? 'true' : 'false'} testId="video.score.select" onChange={(value) => onHighScoreOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看高分素材' : '不筛选'} />
+              <FilterSelect label="收藏状态"  values={['false', 'true']} value={favoriteOnly ? 'true' : 'false'} testId="video.favorite.select" onChange={(value) => onFavoriteOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看收藏' : '不筛选'} />
+              <FilterSelect label="版权状态"  values={['false', 'true']} value={safeOnly ? 'true' : 'false'} testId="video.safe.select" onChange={(value) => onSafeOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看安全素材' : '不筛选'} />
+              <FilterSelect label="内容评分"  values={['false', 'true']} value={highScoreOnly ? 'true' : 'false'} testId="video.score.select" onChange={(value) => onHighScoreOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看高分素材' : '不筛选'} />
             </div>
           </div>
         </div>

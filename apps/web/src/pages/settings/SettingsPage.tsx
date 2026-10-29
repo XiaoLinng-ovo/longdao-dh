@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { advertisingEnabled } from '../../app/module-visibility';
 import { PageHeader } from '../../components/PageHeader';
 import { useAuthSession } from '../../features/auth/auth-session';
 import type {
@@ -20,23 +21,24 @@ const roleLabels: Record<string, string> = {
 
 type SettingsPageKey = 'overview' | 'general' | 'data-sources' | 'api-credentials' | 'ai' | 'platforms' | 'infrastructure' | 'business-rules' | 'security';
 
-const settingsNavigation: Array<{ key: SettingsPageKey; label: string; detail: string; icon: string }> = [
-  { key: 'overview', label: '设置总览', detail: '账号与配置状态', icon: '⌂' },
-  { key: 'general', label: '基础设置', detail: '平台、时区与刷新周期', icon: '⚙' },
-  { key: 'data-sources', label: '数据源设置', detail: '选品与第三方来源', icon: '◇' },
-  { key: 'api-credentials', label: '接口凭证', detail: '平台 Token 与密钥', icon: '钥' },
-  { key: 'ai', label: 'AI 模型', detail: '文本与生成模型', icon: 'AI' },
-  { key: 'platforms', label: '平台连接', detail: '百应、千川与订单', icon: '⇄' },
-  { key: 'infrastructure', label: '运行环境', detail: '数据库、队列与存储', icon: '▤' },
-  { key: 'business-rules', label: '业务规则', detail: 'ROI、归因与裂变', icon: '▦' },
-  { key: 'security', label: '安全与审计', detail: '会话、密码与留痕', icon: '✓' },
-];
+const settingsNavigation = ([
+  { key: 'overview', label: '设置总览', icon: '⌂' },
+  { key: 'general', label: '基础设置', icon: '⚙' },
+  { key: 'data-sources', label: '数据源设置', icon: '◇' },
+  { key: 'api-credentials', label: '接口凭证', icon: '钥' },
+  { key: 'ai', label: 'AI 模型', icon: 'AI' },
+  { key: 'platforms', label: '平台连接', icon: '⇄' },
+  { key: 'infrastructure', label: '运行环境', icon: '▤' },
+  { key: 'business-rules', label: '业务规则', icon: '▦' },
+  { key: 'security', label: '安全与审计', icon: '✓' },
+] satisfies Array<{ key: SettingsPageKey; label: string; icon: string }>).filter(
+  (item) => advertisingEnabled || item.key !== 'platforms',
+);
 
 type FieldOption = { value: string; label: string };
 type FieldDefinition = {
   key: string;
   label: string;
-  hint?: string;
   type: 'text' | 'number' | 'select' | 'boolean';
   options?: FieldOption[];
   min?: number;
@@ -64,7 +66,6 @@ function statusTone(status: string): string {
 
 function SettingsEditor({
   title,
-  description,
   values,
   fields,
   saving,
@@ -72,7 +73,6 @@ function SettingsEditor({
   Card,
 }: {
   title: string;
-  description: string;
   values: object;
   fields: FieldDefinition[];
   saving: boolean;
@@ -84,7 +84,7 @@ function SettingsEditor({
   useEffect(() => setDraft(values as Record<string, unknown>), [values]);
 
   return (
-    <Card title={title} subtitle={description}>
+    <Card title={title}>
       <form
         className="settings-form"
         onSubmit={(event) => {
@@ -99,7 +99,7 @@ function SettingsEditor({
             return (
               <label key={field.key} htmlFor={id} className={field.type === 'boolean' ? 'settings-switch-field' : undefined}>
                 <span>{field.label}</span>
-                {field.hint && <small>{field.hint}</small>}
+
                 {field.type === 'select' ? (
                   <select id={id} value={String(value ?? '')} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))}>
                     {(field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -163,7 +163,7 @@ function OverviewPanel({
   ] : [];
 
   return <>
-    <Card title="当前登录账号" subtitle="设置页只对平台管理员开放写入能力">
+    <Card title="当前登录账号">
       <div className="account-row">
         <span className="account-logo">龙</span>
         <div><b>{session?.displayName ?? '本地演示账号'}</b><small>{session?.email ?? `${roleLabel} · 本地演示`}</small></div>
@@ -180,19 +180,18 @@ function OverviewPanel({
       ))}
     </div>
     {canManage ? (
-      <Card title="配置快捷入口" subtitle="各能力独立维护，避免把密钥和运行时环境混在同一个表单">
+      <Card title="配置快捷入口">
         <div className="settings-link-list">
-          <Link to="/settings/ai"><b>AI 模型</b><span>配置 OpenAI 兼容模型与默认模型</span></Link>
-          <Link to="/settings/platforms"><b>平台连接</b><span>管理抖音营销、订单和素材同步连接</span></Link>
-          <Link to="/settings/infrastructure"><b>运行环境</b><span>检查 PostgreSQL、Redis 和对象存储状态</span></Link>
-          <Link to="/audit"><b>审计日志</b><span>查看设置变更和关键业务操作</span></Link>
+          <Link to="/settings/ai"><b>AI 模型</b></Link>
+          {advertisingEnabled && <Link to="/settings/platforms"><b>平台连接</b></Link>}
+          <Link to="/settings/infrastructure"><b>运行环境</b></Link>
+          <Link to="/audit"><b>审计日志</b></Link>
         </div>
       </Card>
     ) : (
-      <Card title="后端配置权限" subtitle="当前账号为只读访问">
+      <Card title="后端配置权限">
         <div className="settings-permission-note">
           <strong>需要平台管理员账号</strong>
-          <span>后端设置涉及数据源、模型、投流规则和运行环境，请退出当前账号后使用平台管理员登录。</span>
         </div>
       </Card>
     )}
@@ -206,19 +205,19 @@ function InfrastructurePanel({ snapshot, Card, Status, onTest, testingTarget }: 
   onTest(target: 'database' | 'redis' | 'storage'): void;
   testingTarget: string;
 }) {
-  if (!snapshot) return <Card title="运行环境" subtitle="正在读取服务状态"><div className="state-page" role="status">正在加载运行环境...</div></Card>;
+  if (!snapshot) return <Card title="运行环境"><div className="state-page" role="status">正在加载运行环境...</div></Card>;
   const items = [
-    { key: 'database' as const, label: 'PostgreSQL', status: snapshot.system.database.status, detail: '业务事实数据、设置、审计和任务状态', configured: snapshot.system.database.configured },
+    { key: 'database' as const, label: 'PostgreSQL', status: snapshot.system.database.status, detail: '', configured: snapshot.system.database.configured },
     { key: 'redis' as const, label: 'Redis / BullMQ', status: snapshot.system.redis.status, detail: `Worker：${snapshot.system.workers.status}`, configured: snapshot.system.redis.configured },
     { key: 'storage' as const, label: 'S3 / MinIO', status: snapshot.system.storage.configured ? 'configured' : 'not_configured', detail: `${snapshot.system.storage.provider} · ${snapshot.system.storage.bucket}`, configured: snapshot.system.storage.configured },
   ];
 
   return <>
-    <Card title="运行环境" subtitle="连接信息由环境变量和密钥管理，页面只执行健康检查">
+    <Card title="运行环境">
       <div className="settings-env-list">
         {items.map((item) => (
           <div className="settings-env-row" key={item.key}>
-            <div><b>{item.label}</b><small>{item.detail}</small></div>
+            <div><b>{item.label}</b>{item.detail && <small>{item.detail}</small>}</div>
             <Status tone={statusTone(item.status)}>{item.status}</Status>
             <button className="btn outline" type="button" onClick={() => onTest(item.key)} disabled={testingTarget === item.key}>
               {testingTarget === item.key ? '测试中...' : '测试连接'}
@@ -227,9 +226,9 @@ function InfrastructurePanel({ snapshot, Card, Status, onTest, testingTarget }: 
         ))}
       </div>
     </Card>
-    <Card title="异步队列" subtitle="Redis 可用时由 BullMQ 执行后台任务">
+    <Card title="异步队列">
       <div className="settings-queue-grid">
-        {snapshot.system.queues.map((queue) => (
+        {snapshot.system.queues.filter((queue) => advertisingEnabled || !['campaign-sync', 'order-sync'].includes(queue.name)).map((queue) => (
           <div key={queue.name}><b>{queue.name}</b><Status tone={queue.configured ? 'green' : 'orange'}>{queue.configured ? '已启用' : '未启用'}</Status></div>
         ))}
       </div>
@@ -298,11 +297,11 @@ function ApiCredentialsPanel({
 
   const secretHint = (provider: BackendApiCredentialsSnapshot['providers']['juliang_baiying'], key: string) =>
     provider.secrets[key]?.configured
-      ? `已配置：${provider.secrets[key].maskedValue}，留空则保持不变`
+      ? `已配置：${provider.secrets[key].maskedValue}`
       : '尚未配置';
 
   return <>
-    <Card title="巨量百应接口凭证" subtitle="保存后由选品 Provider 优先读取；未保存时回退到服务端环境变量">
+    <Card title="巨量百应接口凭证">
       <form
         className="settings-form"
         onSubmit={(event) => {
@@ -317,7 +316,7 @@ function ApiCredentialsPanel({
         <div className="settings-form-grid">
           <label className="settings-switch-field" htmlFor="juliang-enabled">
             <span>启用巨量百应</span>
-            <small>关闭后不会用于真实选品请求</small>
+
             <input id="juliang-enabled" type="checkbox" checked={juliangEnabled} onChange={(event) => setJuliangEnabled(event.target.checked)} />
           </label>
           <label htmlFor="juliang-base-url">
@@ -342,7 +341,7 @@ function ApiCredentialsPanel({
       </form>
     </Card>
 
-    <Card title="豆包联网采集接口凭证" subtitle="用于联网检索真实商品数据；未配置时直接返回配置错误，不会自动降级为 Mock">
+    <Card title="豆包联网采集接口凭证">
       <form className="settings-form" onSubmit={(event) => {
         event.preventDefault();
         onSave('doubao_search', {
@@ -352,18 +351,18 @@ function ApiCredentialsPanel({
         });
       }}>
         <div className="settings-form-grid">
-          <label className="settings-switch-field" htmlFor="doubao-search-enabled"><span>启用豆包联网采集</span><small>只接收可核验的真实数据，未知字段显示 -</small><input id="doubao-search-enabled" type="checkbox" checked={doubaoEnabled} onChange={(event) => setDoubaoEnabled(event.target.checked)} /></label>
+          <label className="settings-switch-field" htmlFor="doubao-search-enabled"><span>启用豆包联网采集</span><input id="doubao-search-enabled" type="checkbox" checked={doubaoEnabled} onChange={(event) => setDoubaoEnabled(event.target.checked)} /></label>
           <label htmlFor="doubao-search-base-url"><span>Base URL</span><input id="doubao-search-base-url" value={doubaoBaseUrl} onChange={(event) => setDoubaoBaseUrl(event.target.value)} /></label>
           <label htmlFor="doubao-search-endpoint"><span>Endpoint</span><input id="doubao-search-endpoint" value={doubaoEndpoint} onChange={(event) => setDoubaoEndpoint(event.target.value)} /></label>
           <label htmlFor="doubao-search-model"><span>Model</span><input id="doubao-search-model" value={doubaoModel} onChange={(event) => setDoubaoModel(event.target.value)} /></label>
-          <label htmlFor="doubao-search-api-key"><span>API Key</span><small>{doubao.secrets.apiKey?.configured ? `已配置：${doubao.secrets.apiKey.maskedValue}，留空则保持不变` : '尚未配置'}</small><input id="doubao-search-api-key" type="password" value={doubaoApiKey} onChange={(event) => setDoubaoApiKey(event.target.value)} /></label>
+          <label htmlFor="doubao-search-api-key"><span>API Key</span><small>{doubao.secrets.apiKey?.configured ? `已配置：${doubao.secrets.apiKey.maskedValue}` : '尚未配置'}</small><input id="doubao-search-api-key" type="password" value={doubaoApiKey} onChange={(event) => setDoubaoApiKey(event.target.value)} /></label>
           <div className="settings-credential-status"><span>凭证状态</span><Status tone={doubaoEnabled && doubaoBaseUrl.trim() && doubaoModel.trim() && doubao.secrets.apiKey?.configured ? 'green' : 'orange'}>{doubaoEnabled && doubaoBaseUrl.trim() && doubaoModel.trim() && doubao.secrets.apiKey?.configured ? '可用于真实请求' : '待补全'}</Status></div>
         </div>
         <div className="settings-form-actions"><button className="btn primary" type="submit" disabled={saving}>{saving ? '保存中...' : '保存豆包配置'}</button></div>
       </form>
     </Card>
 
-    <Card title="巨量千川接口凭证" subtitle="平台连接、投流命令、指标和订单同步会优先使用这里的配置">
+    {advertisingEnabled && <Card title="巨量千川接口凭证">
       <form
         className="settings-form"
         onSubmit={(event) => {
@@ -386,7 +385,7 @@ function ApiCredentialsPanel({
         <div className="settings-form-grid">
           <label className="settings-switch-field" htmlFor="douyin-marketing-enabled">
             <span>启用巨量千川</span>
-            <small>关闭后投流和订单同步回退环境变量或明确失败</small>
+
             <input id="douyin-marketing-enabled" type="checkbox" checked={douyinEnabled} onChange={(event) => setDouyinEnabled(event.target.checked)} />
           </label>
           <label htmlFor="douyin-marketing-base-url">
@@ -427,7 +426,7 @@ function ApiCredentialsPanel({
           <button className="btn primary" type="submit" disabled={saving}>{saving ? '保存中...' : '保存千川凭证'}</button>
         </div>
       </form>
-    </Card>
+    </Card>}
   </>;
 }
 
@@ -440,7 +439,7 @@ function PasswordChangeCard({ Card, onSave, saving, minLength }: {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   return (
-    <Card title="修改当前账号密码" subtitle={`新密码至少 ${minLength} 位，修改后当前会话继续有效`}>
+    <Card title="修改当前账号密码">
       <form className="settings-form" onSubmit={(event) => {
         event.preventDefault();
         onSave({ currentPassword, newPassword });
@@ -563,8 +562,8 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
   if (!isPlatformAdmin) {
     if (section !== 'overview') {
       return <>
-        <PageHeader eyebrow="系统设置" title="账号与平台设置" description="权限由登录会话决定；当前账号没有访问后端配置的权限。" />
-        <Card title="需要平台管理员权限" subtitle="当前操作已被权限策略拦截">
+        <PageHeader eyebrow="系统设置" title="账号与平台设置" />
+        <Card title="需要平台管理员权限">
           <div className="settings-permission-note">
             <strong>无法打开 {activeItem.label}</strong>
             <span>请退出当前品牌运营账号，使用平台管理员账号登录后重新进入设置中心。</span>
@@ -574,26 +573,26 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
       </>;
     }
     return <>
-      <PageHeader eyebrow="系统设置" title="账号与平台设置" description="权限由登录会话决定；当前账号只能查看自己的登录信息，后端设置仅平台管理员可修改。" />
+      <PageHeader eyebrow="系统设置" title="账号与平台设置" />
       <OverviewPanel snapshot={snapshot} Card={Card} Status={Status} role={role} session={session} canManage={false} />
     </>;
   }
 
   return <>
-    <PageHeader eyebrow="系统设置" title="账号与平台设置" description="按模块集中配置平台运行参数，敏感密钥只显示脱敏状态，不通过普通表单回传浏览器。" />
+    <PageHeader eyebrow="系统设置" title="账号与平台设置" />
     <div className="settings-shell">
       <aside className="settings-nav" aria-label="设置分页">
         {settingsNavigation.map((item) => (
           <Link key={item.key} className={item.key === section ? 'active' : ''} to={`/settings/${item.key}`}>
             <span>{item.icon}</span>
-            <div><strong>{item.label}</strong><small>{item.detail}</small></div>
+            <div><strong>{item.label}</strong></div>
           </Link>
         ))}
       </aside>
       <main className="settings-main">
         <div className="settings-section-heading">
           <div><span>{activeItem.icon}</span><h3>{activeItem.label}</h3></div>
-          <small>{activeItem.detail}</small>
+
         </div>
         {loading && <div className="state-page" role="status">正在加载后端设置...</div>}
         {loadError && !loading && <div className="state-page error" role="alert">{loadError}</div>}
@@ -601,11 +600,11 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
         {snapshot && section === 'general' && (
           <SettingsEditor
             title="基础设置"
-            description="平台名称、时区和金额币种会影响页面的默认展示。"
+
             values={snapshot.sections.general}
             fields={[
               { key: 'platformName', label: '平台名称', type: 'text' },
-              { key: 'timezone', label: '默认时区', type: 'text', hint: '例如 Asia/Shanghai' },
+              { key: 'timezone', label: '默认时区', type: 'text' },
               { key: 'currency', label: '默认币种', type: 'select', options: [{ value: 'CNY', label: '人民币 CNY' }, { value: 'USD', label: '美元 USD' }] },
               { key: 'refreshIntervalMinutes', label: '数据刷新间隔', type: 'number', min: 5, max: 1440, suffix: '分钟' },
             ]}
@@ -618,27 +617,21 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
           <>
             <SettingsEditor
               title="数据源设置"
-              description="设置选品默认来源，页面不会保存完整 Access Token。"
+
               values={snapshot.sections['data-sources']}
               fields={[
                 { key: 'productSelectionSource', label: '选品数据源', type: 'select', options: [{ value: 'mock', label: 'Mock 演示数据' }, { value: 'juliang_baiying', label: '巨量百应' }, { value: 'doubao_search', label: '豆包联网采集' }] },
-                { key: 'thirdPartyEnabled', label: '启用第三方补充源', type: 'boolean', hint: '用于蝉妈妈、飞瓜等后续补充数据源开关' },
+                { key: 'thirdPartyEnabled', label: '启用第三方补充源', type: 'boolean' },
               ]}
               saving={savingSection === 'data-sources'}
               onSave={(values) => save('data-sources', values)}
               Card={Card}
             />
-            <Card title="巨量百应运行状态" subtitle="优先使用工作区接口凭证，未配置时回退服务端环境变量">
+            <Card title="巨量百应运行状态">
               <div className="settings-env-list">
-                <div className="settings-env-row"><div><b>百应开关</b><small>JULIANG_BAIYING_ENABLED</small></div><Status tone={snapshot.dataSourceStatus.juliangBaiying.enabled ? 'green' : 'orange'}>{snapshot.dataSourceStatus.juliangBaiying.enabled ? '已启用' : '未启用'}</Status></div>
-                <div className="settings-env-row"><div><b>Base URL</b><small>服务端接口地址</small></div><Status tone={snapshot.dataSourceStatus.juliangBaiying.baseUrlConfigured ? 'green' : 'orange'}>{snapshot.dataSourceStatus.juliangBaiying.baseUrlConfigured ? '已配置' : '未配置'}</Status></div>
-                <div className="settings-env-row"><div><b>Access Token</b><small>{snapshot.dataSourceStatus.juliangBaiying.accessToken.masked || '不会显示完整 Token'}</small></div><Status tone={snapshot.dataSourceStatus.juliangBaiying.accessToken.configured ? 'green' : 'orange'}>{snapshot.dataSourceStatus.juliangBaiying.accessToken.configured ? '已配置' : '未配置'}</Status></div>
-              </div>
-            </Card>
-            <Card title="运行策略" subtitle="真实数据严格校验，不自动伪装成 Mock">
-              <div className="settings-permission-note">
-                <strong>豆包未配置时直接提示配置错误，不自动降级为 Mock</strong>
-                <span>商品列表使用豆包联网采集；必须保留来源 URL，缺失字段显示 -，不会用估算值补齐。豆包未配置或请求失败时直接显示错误。</span>
+                <div className="settings-env-row"><div><b>百应开关</b></div><Status tone={snapshot.dataSourceStatus.juliangBaiying.enabled ? 'green' : 'orange'}>{snapshot.dataSourceStatus.juliangBaiying.enabled ? '已启用' : '未启用'}</Status></div>
+                <div className="settings-env-row"><div><b>Base URL</b></div><Status tone={snapshot.dataSourceStatus.juliangBaiying.baseUrlConfigured ? 'green' : 'orange'}>{snapshot.dataSourceStatus.juliangBaiying.baseUrlConfigured ? '已配置' : '未配置'}</Status></div>
+                <div className="settings-env-row"><div><b>Access Token</b><small>{snapshot.dataSourceStatus.juliangBaiying.accessToken.masked || '未配置'}</small></div><Status tone={snapshot.dataSourceStatus.juliangBaiying.accessToken.configured ? 'green' : 'orange'}>{snapshot.dataSourceStatus.juliangBaiying.accessToken.configured ? '已配置' : '未配置'}</Status></div>
               </div>
             </Card>
           </>
@@ -653,7 +646,7 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
           />
         )}
         {section === 'ai' && <AiModelConfigSection />}
-        {section === 'platforms' && <PlatformConnectionsPage />}
+        {advertisingEnabled && section === 'platforms' && <PlatformConnectionsPage />}
         {section === 'infrastructure' && (
           <InfrastructurePanel
             snapshot={snapshot}
@@ -666,9 +659,9 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
         {snapshot && section === 'business-rules' && (
           <SettingsEditor
             title="业务规则"
-            description="这些值作为投流、归因和内容裂变的默认参数，单条计划仍可覆盖规则开关。"
+
             values={snapshot.sections['business-rules']}
-            fields={[
+            fields={([
               { key: 'stopLossSpend', label: '止损累计消耗', type: 'number', min: 0, suffix: '元' },
               { key: 'stopLossRoi', label: '止损 ROI 下限', type: 'number', min: 0 },
               { key: 'autoScaleMultiplier', label: '放量 ROI 倍数', type: 'number', min: 1 },
@@ -676,7 +669,7 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
               { key: 'maxFissionCount', label: '单次裂变上限', type: 'number', min: 1, max: 5, suffix: '条' },
               { key: 'attributionClickWindowDays', label: '点击归因窗口', type: 'number', min: 0, max: 90, suffix: '天' },
               { key: 'attributionViewWindowDays', label: '曝光归因窗口', type: 'number', min: 0, max: 30, suffix: '天' },
-            ]}
+            ] satisfies FieldDefinition[]).filter((field) => advertisingEnabled || field.key === 'maxFissionCount')}
             saving={savingSection === 'business-rules'}
             onSave={(values) => save('business-rules', values)}
             Card={Card}
@@ -686,7 +679,7 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
           <>
             <SettingsEditor
               title="安全与审计"
-              description="设置审计和账号最低安全策略。Cookie、CSRF 与 Origin 校验由服务端强制执行。"
+
               values={snapshot.sections.security}
               fields={[
                 { key: 'auditRetentionDays', label: '审计日志保留', type: 'number', min: 30, max: 3650, suffix: '天' },
@@ -696,11 +689,11 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
               onSave={(values) => save('security', values)}
               Card={Card}
             />
-            <Card title="安全能力" subtitle="当前后端已启用的基础保护">
+            <Card title="安全能力">
               <div className="settings-link-list compact">
-                <Link to="/audit"><b>审计日志</b><span>设置变更会写入不可变审计记录</span></Link>
-                <div><b>写请求保护</b><span>Origin/Referer 校验与 CSRF Token 已启用</span></div>
-                <div><b>密钥脱敏</b><span>API Key、Token 只返回配置状态和脱敏值</span></div>
+                <Link to="/audit"><b>审计日志</b></Link>
+                <div><b>写请求保护</b></div>
+                <div><b>密钥脱敏</b></div>
               </div>
             </Card>
             <PasswordChangeCard

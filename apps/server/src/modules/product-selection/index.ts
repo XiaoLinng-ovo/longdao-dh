@@ -8,11 +8,15 @@ import type { ProductSelectionSource } from './types.js';
 
 type QueryValue = string | string[] | undefined;
 type ProductSelectionQuery = {
+  selectionMode?: QueryValue;
   page?: QueryValue;
   pageSize?: QueryValue;
   industry?: QueryValue;
   parentId?: QueryValue;
   categoryPath?: QueryValue;
+  category?: QueryValue;
+  subcategory?: QueryValue;
+  leafCategory?: QueryValue;
   keyword?: QueryValue;
   leaderboard?: QueryValue;
   period?: QueryValue;
@@ -104,7 +108,9 @@ export async function registerProductSelectionRoutes(app: FastifyInstance) {
     const page = positiveInteger(request.query.page, 1, 10_000);
     const pageSize = positiveInteger(request.query.pageSize, 20, 100);
     const source = await sourceOf(user.workspaceId, request.query.source);
-    const result = await withProviderErrors(() => searchProducts({ workspaceId: user.workspaceId, page, pageSize, industry: normalizeValue(request.query.industry), categoryPath: parseList(request.query.categoryPath), keyword: normalizeValue(request.query.keyword), leaderboard: normalizeValue(request.query.leaderboard), period: normalizeValue(request.query.period), gmvRange: normalizeValue(request.query.gmvRange), source }));
+    const result = await withProviderErrors(() => searchProducts({ selectionMode: firstValue(request.query.selectionMode) === 'merchant' ? 'merchant' : 'creator', workspaceId: user.workspaceId, page, pageSize, industry: normalizeValue(request.query.industry), categoryPath: parseList(request.query.categoryPath),
+      category: normalizeValue(request.query.category), subcategory: normalizeValue(request.query.subcategory), leafCategory: normalizeValue(request.query.leafCategory),
+      keyword: normalizeValue(request.query.keyword), leaderboard: normalizeValue(request.query.leaderboard), period: normalizeValue(request.query.period), gmvRange: normalizeValue(request.query.gmvRange), source }));
     return ok(request, { ...result, pageInfo: result.pageInfo ?? pageInfo(result.page, result.pageSize, result.total) });
   };
 

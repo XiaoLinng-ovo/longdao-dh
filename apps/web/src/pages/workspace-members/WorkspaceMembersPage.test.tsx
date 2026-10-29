@@ -55,7 +55,7 @@ describe('WorkspaceMembersPage', () => {
 
   it('keeps single super admin mode and renders AI model config', async () => {
     renderPage();
-    expect(await screen.findByText('单超级管理员模式')).toBeInTheDocument();
+    expect(screen.queryByText('单超级管理员模式')).not.toBeInTheDocument();
     expect(screen.getByText('AI 大模型配置')).toBeInTheDocument();
     expect(await screen.findByText('DeepSeek 默认模型')).toBeInTheDocument();
     expect(screen.queryByText('添加成员')).not.toBeInTheDocument();

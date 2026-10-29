@@ -6,6 +6,7 @@ type Props = {
   allocation?: AdflowBudgetAllocation[];
   suggestedTargetRoi?: number;
   loading?: boolean;
+  allowDemoData?: boolean;
   onSave: () => void;
 };
 
@@ -16,13 +17,11 @@ const fallbackAllocation: AdflowBudgetAllocation[] = [
   { label: '其余素材', percentage: 18, amount: 0, color: '#00b853', reason: '达人素材二次混剪' },
 ];
 
-export function AdflowBudget({ budget, allocation, suggestedTargetRoi, loading, onSave }: Props) {
-  const items = (allocation?.length ? allocation : fallbackAllocation).map((item) => ({
-    ...item,
-    amount: item.amount || Math.round(budget * item.percentage / 100),
-  }));
-  return <Card title="AI 预算分配方案" subtitle={loading ? '正在按素材预测效果重新分配…' : '按素材预测效果自动分配'}>
+export function AdflowBudget({ budget, allocation, suggestedTargetRoi, loading, onSave, allowDemoData = false }: Props) {
+  const items = allocation ?? (allowDemoData ? fallbackAllocation.map((item) => ({ ...item, amount: Math.round(budget * item.percentage / 100) })) : []);
+  return <Card title="AI 预算分配方案" subtitle={loading ? '正在按素材预测效果重新分配…' : undefined}>
     {suggestedTargetRoi ? <div className="status blue">建议目标 ROI：{suggestedTargetRoi.toFixed(2)}</div> : null}
+    {!items.length && <div className="empty" role="status">{loading ? '正在生成预算建议…' : '暂无预算建议'}</div>}
     <div className="budget-bars">
       {items.map((item) => (
         <div key={item.label}>
@@ -31,6 +30,6 @@ export function AdflowBudget({ budget, allocation, suggestedTargetRoi, loading, 
         </div>
       ))}
     </div>
-    <button className="btn primary full" onClick={onSave}>保存预算方案</button>
+    <button className="btn primary full" onClick={onSave} disabled={(!allowDemoData && loading) || !items.length}>保存预算方案</button>
   </Card>;
 }

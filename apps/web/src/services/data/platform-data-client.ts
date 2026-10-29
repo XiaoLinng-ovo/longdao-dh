@@ -70,6 +70,12 @@ import type {
   AiModelConfigUpdateInput,
   AiModelTestModelsInput,
   AiModelTestModelsResult,
+  PlatformAdminUser,
+  PlatformAdminUserUpdateInput,
+  PlatformAiConfig,
+  PlatformAiCapability,
+  PlatformAiCapabilityConfig,
+  PlatformAiCapabilityInput,
 } from '../../features/workspace/types';
 import type {
   Budget,
@@ -182,7 +188,7 @@ export interface PlatformDataResourceMap {
   analytics: {
     get(input?: Partial<AnalyticsQuery>): Promise<AnalyticsReport>;
     campaignPerformance(options?: MockRequestOptions): Promise<CampaignPerformanceReport>;
-    export(period: string, options?: MockRequestOptions): Promise<string>;
+    export(period: string, options?: MockRequestOptions & { productId?: string }): Promise<string>;
     aiCost(options?: MockRequestOptions): Promise<AiCostReport>;
     views: {
       list(input?: AnalyticsViewListInput & MockRequestOptions): Promise<AnalyticsView[]>;
@@ -210,6 +216,7 @@ export interface PlatformDataResourceMap {
   assets: {
     list(options?: MockRequestOptions): Promise<PlatformAsset[]>;
     uploadUrl(input: PlatformAssetUploadInput): Promise<PlatformAssetUploadUrl>;
+    uploadVideo(file: File, productId: string, title: string): Promise<VideoMaterial>;
     updateStatus(id: string, input: PlatformAssetStatusInput): Promise<PlatformAsset>;
   };
   workflows: {
@@ -266,6 +273,20 @@ export interface PlatformDataResourceMap {
       list(input?: RbacAuditLogListInput): Promise<PaginatedResult<RbacAuditLog>>;
     };
   };
+  admin?: {
+    users: {
+      list(): Promise<PlatformAdminUser[]>;
+      update(userId: string, input: PlatformAdminUserUpdateInput): Promise<PlatformAdminUser>;
+    };
+    aiConfig: {
+      get(): Promise<PlatformAiConfig>;
+      save(input: { baseUrl: string; apiKey?: string; model: string; enabled: boolean }): Promise<{ saved: boolean }>;
+    };
+    aiCapabilities: {
+      list(): Promise<PlatformAiCapabilityConfig[]>;
+      save(capability: PlatformAiCapability, input: PlatformAiCapabilityInput): Promise<{ saved: boolean; config: PlatformAiCapabilityConfig }>;
+    };
+  };
 }
 
 export type PlatformDataClient = PlatformDataResourceMap & {
@@ -299,6 +320,7 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
   const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/$/, '');
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const api = resolveLegacyApi(options, mode, baseUrl, fetchImpl);
+  const adminApi = 'admin' in api ? api.admin as NonNullable<PlatformDataResourceMap['admin']> : undefined;
 
   return {
     dashboard: {
@@ -401,6 +423,7 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
     assets: {
       list: (requestOptions) => api.assets.list(requestOptions),
       uploadUrl: (input) => api.assets.uploadUrl(input),
+      uploadVideo: (file, productId, title) => api.assets.uploadVideo(file, productId, title),
       updateStatus: (id, input) => api.assets.updateStatus(id, input),
     },
     workflows: {
@@ -451,6 +474,20 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
         list: (input) => api.rbac.auditLogs.list(input),
       },
     },
+    admin: adminApi ? {
+      users: {
+        list: () => adminApi.users.list(),
+        update: (userId, input) => adminApi.users.update(userId, input),
+      },
+      aiConfig: {
+        get: () => adminApi.aiConfig.get(),
+        save: (input) => adminApi.aiConfig.save(input),
+      },
+      aiCapabilities: {
+        list: () => adminApi.aiCapabilities.list(),
+        save: (capability, input) => adminApi.aiCapabilities.save(capability, input),
+      },
+    } : undefined,
   };
 }
 

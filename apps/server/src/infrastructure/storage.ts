@@ -1,5 +1,7 @@
 import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, PutObjectCommand, S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { isManagedLocalStorage, withLocalStorageRecovery } from './local-storage.js';
+import { Readable } from 'node:stream';
 
 export type AssetType = 'image' | 'video' | 'audio' | 'document' | 'thumbnail';
 
@@ -74,10 +76,35 @@ export class S3CompatibleStorage implements ObjectStorage {
     return { url, expiresAt: new Date(Date.now() + expiresInSeconds * 1000).toISOString(), provider: this.provider, bucket, objectKey };
   }
 
+  /** Stream authenticated previews without exposing private storage endpoints. */
+  async openObject(bucket: string, objectKey: string, range?: string) {
+    const object = await withLocalStorageRecovery(() => this.getClient().send(new GetObjectCommand({
+      Bucket: bucket, Key: objectKey, Range: range,
+    })));
+    if (!(object.Body instanceof Readable)) throw new Error('STORAGE_BODY_UNAVAILABLE');
+    return { body: object.Body, contentLength: object.ContentLength, contentRange: object.ContentRange };
+  }
+
+  /** Bounded reads for validating uploaded material; coordinates come from server-owned jobs. */
+  async readObject(bucket: string, objectKey: string, maxBytes: number): Promise<Buffer> {
+    const object = await withLocalStorageRecovery(() => this.getClient().send(new GetObjectCommand({ Bucket: bucket, Key: objectKey })));
+    if (!object.Body || (object.ContentLength ?? 0) > maxBytes) throw new Error('文件为空或超过大小限制');
+    const chunks: Buffer[] = []; let size = 0;
+    try {
+      for await (const chunk of object.Body as AsyncIterable<Uint8Array>) {
+        size += chunk.byteLength;
+        if (size > maxBytes) throw new Error('文件超过大小限制');
+        chunks.push(Buffer.from(chunk));
+      }
+    } finally { (object.Body as { destroy?: () => void }).destroy?.(); }
+    if (!size || (object.ContentLength !== undefined && size !== object.ContentLength)) throw new Error('上传文件为空或不完整');
+    return Buffer.concat(chunks);
+  }
+
   async deleteObject(bucket: string, objectKey: string): Promise<boolean> {
     try {
       const client = this.getClient();
-      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: objectKey }));
+      await withLocalStorageRecovery(() => client.send(new DeleteObjectCommand({ Bucket: bucket, Key: objectKey })));
       return true;
     } catch {
       return false;
@@ -89,13 +116,13 @@ export class S3CompatibleStorage implements ObjectStorage {
     const bucket = request.bucket ?? this.bucket;
     const client = this.getClient();
     const body = request.body;
-    await client.send(new PutObjectCommand({
+    await withLocalStorageRecovery(() => client.send(new PutObjectCommand({
       Bucket: bucket,
       Key: request.objectKey,
       Body: body,
       ContentType: request.mimeType,
       CacheControl: request.cacheControl,
-    }));
+    })));
     const byteSize = typeof body === 'string' ? Buffer.byteLength(body) : body.byteLength;
     return { bucket, objectKey: request.objectKey, byteSize };
   }
@@ -103,21 +130,33 @@ export class S3CompatibleStorage implements ObjectStorage {
   /** 判断对象是否真实存在，避免为失效的历史对象签发 404 预览链接。 */
   async headObject(bucket: string, objectKey: string): Promise<boolean> {
     try {
-      await this.getClient().send(new HeadObjectCommand({ Bucket: bucket, Key: objectKey }));
-      return true;
+      return await this.checkObject(bucket, objectKey);
     } catch {
       return false;
+    }
+  }
+
+  /** Authentication and network failures must not be confused with missing objects. */
+  async checkObject(bucket: string, objectKey: string): Promise<boolean> {
+    try {
+      await withLocalStorageRecovery(() => this.getClient().send(new HeadObjectCommand({ Bucket: bucket, Key: objectKey })));
+      return true;
+    } catch (error) {
+      const failure = error as { $metadata?: { httpStatusCode?: number } };
+      if (failure.$metadata?.httpStatusCode === 404) return false;
+      throw error;
     }
   }
 
   async ensureBucket(bucket = this.bucket): Promise<string> {
     const client = this.getClient();
     try {
-      await client.send(new HeadBucketCommand({ Bucket: bucket }));
+      await withLocalStorageRecovery(() => client.send(new HeadBucketCommand({ Bucket: bucket })));
       return bucket;
-    } catch {
+    } catch (error) {
+      if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode !== 404) throw error;
       try {
-        await client.send(new CreateBucketCommand({ Bucket: bucket }));
+        await withLocalStorageRecovery(() => client.send(new CreateBucketCommand({ Bucket: bucket })));
       } catch (error) {
         const name = error instanceof Error ? error.name : '';
         if (name !== 'BucketAlreadyOwnedByYou' && name !== 'BucketAlreadyExists') throw error;
@@ -131,6 +170,7 @@ export class S3CompatibleStorage implements ObjectStorage {
       throw new Error('STORAGE_CREDENTIALS_NOT_CONFIGURED');
     }
     this.client ??= new S3Client({
+      ...(isManagedLocalStorage() ? { maxAttempts: 2, requestHandler: { connectionTimeout: 3000, socketTimeout: 30000 } } : {}),
       region: process.env.STORAGE_REGION ?? 'us-east-1',
       endpoint: process.env.STORAGE_ENDPOINT || undefined,
       forcePathStyle: this.provider === 'minio',

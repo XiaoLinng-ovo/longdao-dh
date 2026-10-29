@@ -70,15 +70,45 @@ test('短视频评分按严格大于档位，5万粉以上不臆造分数', () =
   assert.ok(unspecifiedFollowerRule.missingFields.includes('creatorFollowersRuleAbove50000Unspecified'));
 });
 
-test('类目效率按结算金额/千次播放重新排名，不复用视频榜单rank', () => {
+test('各行业独立按结算金额/千次播放排名，不复用视频榜单rank或跨行业排名', () => {
   const products = [
     { id: 'low-eff', workspaceId: 'w', title: 'A', categoryPath: ['家居'], categoryIds: [], industry: '家居', price: null, gmv: null, sales: null, commissionRate: null, settlement: null, conversionRate: null, growth: null, roi: null, score: null, imageUrl: null, source: 'doubao_search' as const, rank: 1, tags: [], metrics: { recentMonthSettlementWan: 200, recentWeekSettlementWan: 60, categorySettlementWan: 10, totalPlayCountK: 10 }, metadata: {} },
-    { id: 'high-eff', workspaceId: 'w', title: 'B', categoryPath: ['家居'], categoryIds: [], industry: '家居', price: null, gmv: null, sales: null, commissionRate: null, settlement: null, conversionRate: null, growth: null, roi: null, score: null, imageUrl: null, source: 'doubao_search' as const, rank: 20, tags: [], metrics: { recentMonthSettlementWan: 200, recentWeekSettlementWan: 60, categorySettlementWan: 10, totalPlayCountK: 1 }, metadata: {} },
+    { id: 'high-eff', workspaceId: 'w', title: 'B', categoryPath: ['食品', '饮料'], categoryIds: [], industry: '食品', price: null, gmv: null, sales: null, commissionRate: null, settlement: null, conversionRate: null, growth: null, roi: null, score: null, imageUrl: null, source: 'doubao_search' as const, rank: 20, tags: [], metrics: { recentMonthSettlementWan: 200, recentWeekSettlementWan: 60, categorySettlementWan: 10, totalPlayCountK: 1 }, metadata: {} },
   ];
   const scored = scoreProductSelectionPool(products);
   assert.equal(scored.find((product) => product.id === 'high-eff')?.metrics.categoryEfficiencyRank, 1);
-  assert.equal(scored.find((product) => product.id === 'low-eff')?.metrics.categoryEfficiencyRank, 2);
+  assert.equal(scored.find((product) => product.id === 'low-eff')?.metrics.categoryEfficiencyRank, 1);
   assert.equal(scored.find((product) => product.id === 'high-eff')?.score, 74.5);
+  assert.equal(scored.find((product) => product.id === 'low-eff')?.score, 74.5);
+  const narrowed = scoreProductSelectionPool(scored.filter((product) => product.industry === '家居'))[0];
+  assert.equal(narrowed.metrics.categoryEfficiencyRank, 1);
+  assert.equal(narrowed.score, 74.5);
+  assert.deepEqual(products.map((product) => product.score), [null, null]);
+
+  const base = products[0];
+  const invalid = scoreProductSelectionPool([
+    { ...base, id: 'zero-plays', metrics: { ...base.metrics, totalPlayCountK: 0, categoryEfficiencyRank: 1 } },
+    { ...base, id: 'missing-settlement', metrics: { ...base.metrics, categorySettlementWan: null, categoryEfficiencyRank: 1 } },
+    ...products,
+  ]);
+  assert.deepEqual(invalid.map((product) => product.metrics.categoryEfficiencyRank), [null, null, 1, 1]);
+  assert.deepEqual(invalid.slice(0, 2).map((product) => product.score), [null, null]);
+  assert.deepEqual(scoreProductSelectionPool([]), []);
+});
+
+test('同一父类目下的不同叶子统一排名，同效率用商品ID稳定排序，前十名外得分为零', () => {
+  const products = Array.from({ length: 12 }, (_, index) => ({
+    id: String(index).padStart(2, '0'), workspaceId: 'w', title: 'Product',
+    categoryPath: ['家居', '日用', String(index)], categoryIds: [], industry: '家居',
+    price: null, gmv: null, sales: null, commissionRate: null, settlement: null, conversionRate: null,
+    growth: null, roi: null, score: null, imageUrl: null, source: 'doubao_search' as const, rank: null, tags: [],
+    metrics: { recentMonthSettlementWan: 200, recentWeekSettlementWan: 60, categorySettlementWan: 10, totalPlayCountK: 1 }, metadata: {},
+  }));
+  const scored = scoreProductSelectionPool(products);
+  assert.deepEqual(scored.map((product) => product.metrics.categoryEfficiencyRank), Array.from({ length: 12 }, (_, index) => index + 1));
+  assert.deepEqual(scored.slice(9).map((product) => product.metadata.scoring.categoryEfficiencyScore), [10, 0, 0]);
+  const reversed = scoreProductSelectionPool([...products].reverse());
+  assert.deepEqual(reversed.map((product) => product.metrics.categoryEfficiencyRank), scored.map((product) => product.metrics.categoryEfficiencyRank).reverse());
 });
 
 test('总播放量按完整去重视频列表相加；达人数量按作者去重', () => {

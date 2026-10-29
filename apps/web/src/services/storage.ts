@@ -74,7 +74,7 @@ const sanitizeFission = (input: unknown, fallback: FissionState): FissionState =
     storyboardStatus: persistentStatus(input.storyboardStatus),
     generatedVideoStatus: persistentStatus(input.generatedVideoStatus),
     generatedVideoVersion: Math.max(0, Math.floor(numberValue(input.generatedVideoVersion, 0))),
-    count: Math.min(20, Math.max(1, Math.floor(numberValue(input.count, fallback.count)))),
+    count: Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(numberValue(input.count, fallback.count)))),
     advancedOpen: booleanValue(input.advancedOpen, false),
     analysisByFrame,
     results,

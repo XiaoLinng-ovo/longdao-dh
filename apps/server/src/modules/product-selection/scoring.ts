@@ -1,3 +1,5 @@
+import { parseCollectedNumber } from './creator-importer.js';
+import { csvProductValues } from './collected-values.js';
 import type { ProductSelectionProduct } from './types.js';
 
 export type ProductSelectionScoreInput = {
@@ -5,6 +7,8 @@ export type ProductSelectionScoreInput = {
   recentMonthSettlementWan?: number | null;
   /** 近一周结算金额，单位：万元。 */
   recentWeekSettlementWan?: number | null;
+  /** Collected week/month ratio when the weekly amount itself is unavailable. */
+  recentWeekShare?: number | null;
   /** 类目结算金额，单位：万元。 */
   categorySettlementWan?: number | null;
   /** 总播放量，单位：千次。例如 1000 万播放传 10000。 */
@@ -23,6 +27,11 @@ export type ProductSelectionScoreBreakdown = {
   categoryEfficiencyScore: number | null;
   total: number | null;
   missingFields: string[];
+  /** Collected settlement text exists, but does not provide an exact scoring input. */
+  nonExactFields?: string[];
+  /** Inputs explicitly estimated using the collected settlement lower bounds. */
+  estimatedFields?: string[];
+  settlementCalculationMode?: 'lower_bound';
 };
 
 export type ShortVideoScoreInput = {
@@ -69,13 +78,17 @@ export function computeProductSelectionScore(input: ProductSelectionScoreInput):
 
   let weekShare: number | null = null;
   let weekShareScore: number | null = null;
-  if (month === null || week === null || month === 0) {
+  const collectedShare = finitePositive(input.recentWeekShare);
+  if (month !== null && month > 0 && week !== null) {
+    weekShare = week / month;
+    weekShareScore = weekShare < 0.25 ? 0 : Math.min(100, 50 + Math.floor((weekShare - 0.25 + 1e-10) / 0.03) * 10);
+  } else if (collectedShare !== null && collectedShare <= 1) {
+    weekShare = collectedShare;
+    weekShareScore = weekShare < 0.25 ? 0 : Math.min(100, 50 + Math.floor((weekShare - 0.25 + 1e-10) / 0.03) * 10);
+  } else {
     if (week === null) missingFields.push('recentWeekSettlementWan');
     if (month === null) missingFields.push('recentMonthSettlementWan');
     if (month === 0) missingFields.push('recentMonthSettlementWanMustBePositive');
-  } else {
-    weekShare = week / month;
-    weekShareScore = weekShare < 0.25 ? 0 : Math.min(100, 50 + Math.floor((weekShare - 0.25 + 1e-10) / 0.03) * 10);
   }
 
   let settlementPerThousand: number | null = null;
@@ -148,44 +161,89 @@ export function computeShortVideoScore(input: ShortVideoScoreInput): ShortVideoS
   };
 }
 
-function metric(product: ProductSelectionProduct, key: string): number | null {
+export function productScoreMetric(product: ProductSelectionProduct, key: string): number | null {
   const value = product.metrics[key];
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-/**
- * 对当前已采集的商品池按“类目结算金额/千次播放量”重新排名，
- * 并计算图二综合分。该排序不复用爆款视频自身的榜单 rank。
- */
+/** Restore immutable collected inputs before scoring or reading a saved score. */
+export function normalizeProductScoreInputs(product: ProductSelectionProduct): ProductSelectionProduct {
+    if (product.metadata.collectionFormat !== 'buyin-csv-v1') return product;
+    const raw = (product.metadata.rawCollection ?? {}) as Record<string, unknown>;
+    const values = csvProductValues((raw.rawCsv ?? {}) as Record<string, unknown>);
+    const { estimatedFields, ...metrics } = values;
+    return { ...product, gmv: values.gmv, settlement: values.settlement, sales: values.salesCount,
+      commissionRate: values.commissionRate,
+      metrics: { ...product.metrics, ...metrics, recentWeekSettlementWan: null },
+      metadata: { ...product.metadata, ...values, recentWeekSettlementWan: null,
+        gmvCalculationMode: 'settlement_div_commission_estimate', sourceRank: raw.categoryRank ?? product.metadata.sourceRank ?? product.rank } };
+}
+
+export function productScoreIndustry(product: ProductSelectionProduct): string {
+  return product.categoryPath[0]?.trim() || product.industry?.trim() || '未分类';
+}
+
+/** 对完整商品库按所属行业分别排名，必须在搜索、筛选和分页之前调用。 */
 export function scoreProductSelectionPool(products: ProductSelectionProduct[], categoryTopN = 10): ProductSelectionProduct[] {
-  const groups = new Map<string, Array<{ index: number; efficiency: number }>>();
+  products = products.map(normalizeProductScoreInputs);
+  const industries = new Map<string, Array<{ index: number; efficiency: number }>>();
   products.forEach((product, index) => {
-    const settlementWan = metric(product, 'categorySettlementWan');
-    const playCountK = metric(product, 'totalPlayCountK');
+    const settlementWan = productScoreMetric(product, 'categorySettlementWan');
+    const playCountK = productScoreMetric(product, 'totalPlayCountK');
     if (settlementWan === null || playCountK === null || playCountK === 0) return;
-    const categoryKey = product.categoryPath.filter(Boolean).join(' / ') || product.industry || '未分类';
-    const entries = groups.get(categoryKey) ?? [];
+    const industry = productScoreIndustry(product);
+    const entries = industries.get(industry) ?? [];
     entries.push({ index, efficiency: settlementWan * 10_000 / playCountK });
-    groups.set(categoryKey, entries);
+    industries.set(industry, entries);
   });
 
   const ranks = new Map<number, number>();
-  for (const entries of groups.values()) {
-    entries.sort((a, b) => b.efficiency - a.efficiency || a.index - b.index);
+  for (const entries of industries.values()) {
+    entries.sort((a, b) => b.efficiency - a.efficiency || products[a.index].id.localeCompare(products[b.index].id));
     entries.forEach((entry, index) => ranks.set(entry.index, index + 1));
   }
 
   return products.map((product, index) => {
     const categoryEfficiencyRank = ranks.get(index) ?? null;
     const scoring = computeProductSelectionScore({
-      recentMonthSettlementWan: metric(product, 'recentMonthSettlementWan'),
-      recentWeekSettlementWan: metric(product, 'recentWeekSettlementWan'),
-      categorySettlementWan: metric(product, 'categorySettlementWan'),
-      totalPlayCountK: metric(product, 'totalPlayCountK'),
+      recentMonthSettlementWan: productScoreMetric(product, 'recentMonthSettlementWan'),
+      recentWeekSettlementWan: productScoreMetric(product, 'recentWeekSettlementWan'),
+      recentWeekShare: productScoreMetric(product, 'recentWeekShare'),
+      categorySettlementWan: productScoreMetric(product, 'categorySettlementWan'),
+      totalPlayCountK: productScoreMetric(product, 'totalPlayCountK'),
       categoryEfficiencyRank,
       categoryTopN,
     });
     const rawMetadata = product.metadata ?? {};
+    // Distinguish permitted lower-bound estimates from unsupported collected values
+    // and genuinely absent inputs. A ratio of two bounds is an estimate, not a bound.
+    const record = (value: unknown): Record<string, unknown> =>
+      value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    const periods = record(record(rawMetadata.rawCollection).periodMetrics);
+    const estimatedFields: string[] = rawMetadata.collectionFormat === 'buyin-creator-v1'
+      ? ([['recentMonthSettlementWan', '30d'], ['recentWeekSettlementWan', '7d']] as const)
+        .filter(([field, period]) => {
+          const parsed = parseCollectedNumber(record(periods[period]).settlement);
+          return parsed.exact === null && parsed.lowerBound !== null && productScoreMetric(product, field) !== null;
+        }).map(([field]) => field)
+      : rawMetadata.collectionFormat === 'buyin-csv-v1' && Array.isArray(rawMetadata.estimatedFields)
+        ? rawMetadata.estimatedFields.map(String) : [];
+    if (estimatedFields.length) {
+      scoring.estimatedFields = estimatedFields;
+      scoring.settlementCalculationMode = 'lower_bound';
+    }
+    const nonExactFields: string[] = rawMetadata.collectionFormat === 'buyin-creator-v1'
+      ? ([['recentMonthSettlementWan', '30d'], ['recentWeekSettlementWan', '7d']] as const)
+        .filter(([field, period]) => {
+          const raw = record(periods[period]).settlement;
+          const text = raw === null || raw === undefined ? '' : String(raw).trim();
+          return scoring.missingFields.includes(field) && text !== '' && !/^(?:未采集|暂无|无|--?|N\/A)$/i.test(text);
+        }).map(([field]) => field)
+      : [];
+    if (nonExactFields.length) {
+      scoring.nonExactFields = nonExactFields;
+      scoring.missingFields = scoring.missingFields.filter((field) => !nonExactFields.includes(field));
+    }
     const priorMissing = Array.isArray(rawMetadata.missingFields) ? rawMetadata.missingFields.map(String) : [];
     const missingFields = [...new Set([...priorMissing.filter((field) => !['recentMonthSettlementWan', 'recentWeekSettlementWan', 'categorySettlementWan', 'totalPlayCountK', 'categoryEfficiencyRank'].includes(field)), ...scoring.missingFields])];
     return {
@@ -201,7 +259,7 @@ export function scoreProductSelectionPool(products: ProductSelectionProduct[], c
         ...rawMetadata,
         scoring,
         missingFields,
-        dataQuality: missingFields.length ? 'partial' : 'complete',
+        dataQuality: missingFields.length || nonExactFields.length || estimatedFields.length ? 'partial' : 'complete',
       },
     };
   });

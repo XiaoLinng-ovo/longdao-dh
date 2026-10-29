@@ -31,7 +31,7 @@ export function AuditLogsPage() {
         <div>
           <span className="eyebrow">审计日志</span>
           <h2>关键操作追踪</h2>
-          <p>按操作与资源类型筛选审计日志，保留权限变更、数据写入等关键动作记录。</p>
+          
         </div>
       </div>
 

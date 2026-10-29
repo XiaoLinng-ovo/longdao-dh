@@ -80,11 +80,11 @@ export function AdAccountsPage() {
       <PageHeader
         eyebrow="广告账户"
         title="广告账户管理"
-        description="维护各投放平台的外部广告账户，投流计划将引用这些账户进行预算与消耗核销。"
+        
       />
 
       <section className="card">
-        <div className="card-header"><div><h3>新增广告账户</h3><span>同一工作空间内，平台 + 外部账户 ID 必须唯一</span></div></div>
+        <div className="card-header"><div><h3>新增广告账户</h3></div></div>
         <div className="card-body">
           <form className="toolbar" onSubmit={handleCreate}>
             <label>
@@ -93,11 +93,11 @@ export function AdAccountsPage() {
             </label>
             <label>
               外部账户 ID
-              <input aria-label="外部账户ID" required value={draft.externalAccountId} onChange={(event) => setDraft((current) => ({ ...current, externalAccountId: event.target.value }))} placeholder="dy-ad-1001" />
+              <input aria-label="外部账户ID" required value={draft.externalAccountId} onChange={(event) => setDraft((current) => ({ ...current, externalAccountId: event.target.value }))} />
             </label>
             <label>
               展示名
-              <input aria-label="账户展示名" required value={draft.displayName} onChange={(event) => setDraft((current) => ({ ...current, displayName: event.target.value }))} placeholder="抖音主账户" />
+              <input aria-label="账户展示名" required value={draft.displayName} onChange={(event) => setDraft((current) => ({ ...current, displayName: event.target.value }))} />
             </label>
             <button className="btn primary" type="submit" disabled={createMutation.isPending}>
               {createMutation.isPending ? '创建中...' : '创建账户'}

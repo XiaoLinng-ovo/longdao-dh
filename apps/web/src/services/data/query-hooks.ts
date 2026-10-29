@@ -169,7 +169,7 @@ export function useCampaignsQuery(options: { requestOptions?: MockRequestOptions
   });
 }
 
-export function useVideoMaterialsQuery(options: { filters?: Partial<VideoFilters>; enabled?: boolean } = {}) {
+export function useVideoMaterialsQuery(options: { filters?: Partial<VideoFilters>; enabled?: boolean; refetchInterval?: number } = {}) {
   const { client } = usePlatformDataContext();
   const filters: VideoFilters = { ...defaultVideoFilters, ...options.filters };
   const enabled = options.enabled !== false;
@@ -177,6 +177,7 @@ export function useVideoMaterialsQuery(options: { filters?: Partial<VideoFilters
     queryKey: dataQueryKeys.videoMaterials(filters),
     queryFn: () => client.videoMaterials.list(filters),
     enabled,
+    refetchInterval: options.refetchInterval,
   });
 }
 

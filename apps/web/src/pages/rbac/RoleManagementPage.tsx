@@ -75,7 +75,7 @@ export function RoleManagementPage() {
         <div>
           <span className="eyebrow">权限管理</span>
           <h2>角色与授权</h2>
-          <p>查看平台角色并为工作区成员创建角色绑定，权限变更会写入审计日志。</p>
+          
         </div>
       </div>
 

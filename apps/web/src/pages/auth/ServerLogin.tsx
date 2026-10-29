@@ -6,10 +6,10 @@ type AuthMode = 'login' | 'register';
 export function ServerLogin() {
   const { status, session, error, clearError, login, register } = useAuthSession();
   const [mode, setMode] = useState<AuthMode>('login');
-  const [email, setEmail] = useState('admin@longdao.local');
+  const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [workspaceName, setWorkspaceName] = useState('');
-  const [password, setPassword] = useState('admin123');
+  const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -23,8 +23,8 @@ export function ServerLogin() {
       setDisplayName('');
       setWorkspaceName('');
       setConfirmPassword('');
-      setEmail('admin@longdao.local');
-      setPassword('admin123');
+      setEmail('');
+      setPassword('');
     } else {
       setEmail('');
       setPassword('');

@@ -4,6 +4,7 @@ import type { AdflowAudienceInsight } from '../../features/workspace/types';
 type Props = {
   insight?: AdflowAudienceInsight;
   loading?: boolean;
+  allowDemoData?: boolean;
 };
 
 const defaultInsight: AdflowAudienceInsight = {
@@ -14,10 +15,11 @@ const defaultInsight: AdflowAudienceInsight = {
   basis: ['静态演示策略'],
 };
 
-export function AdflowAudience({ insight, loading }: Props) {
-  const data = insight ?? defaultInsight;
+export function AdflowAudience({ insight, loading, allowDemoData = false }: Props) {
+  const data = insight ?? (allowDemoData ? defaultInsight : undefined);
+  if (!data) return <Card title="AI 人群画像分析" ><div className="empty" role="status">{loading ? '正在生成投放建议…' : '暂无人群建议'}</div></Card>;
   const toneFor = (index: number): 'red' | 'orange' | 'blue' | 'gray' => ['red', 'orange', 'blue', 'gray'][index % 4] as 'red' | 'orange' | 'blue' | 'gray';
-  return <Card title="AI 人群画像分析" subtitle={loading ? '正在基于商品与素材重新生成…' : '基于爆款产品 + 源视频数据自动生成'}>
+  return <Card title="AI 人群画像分析" subtitle={loading ? '正在基于商品与素材重新生成…' : undefined}>
     <div className="audience">
       <div className="audience-ring">{data.genderRatio}%<small>女性</small></div>
       <div>
