@@ -1,3 +1,5 @@
+import { useOperationFeedback } from '../../components/useOperationFeedback';
+import { OperationProgress } from '../../components/OperationProgress';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PageHeader } from '../../components/PageHeader';
 import { platformDataClient } from '../../services/data/platform-data-client';
@@ -40,6 +42,7 @@ function PromptChoiceCards({
 }
 
 export function PromptManagementPage() {
+  const { operation, run } = useOperationFeedback();
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -120,11 +123,12 @@ export function PromptManagementPage() {
   const variablesText = selected?.latestVersion?.variables?.length ? selected.latestVersion.variables.join(', ') : selected?.versions?.[0]?.variables?.join(', ') ?? '';
 
   return <>
+    <OperationProgress active={loading || Boolean(operation)} title={operation || '正在加载提示词模板'} />
     <PageHeader
       eyebrow="提示词管理"
       title="统一维护生成链路中的提示词版本"
       
-      actions={<button className="btn" onClick={create}>＋ 新建模板</button>}
+      actions={<button className="btn" onClick={() => void run('正在新建提示词模板', create)} disabled={Boolean(operation)}>＋ 新建模板</button>}
     />
     <div className="filter-card">
       <div className="filter-row prompt-filter-row">
@@ -180,8 +184,8 @@ export function PromptManagementPage() {
             <h4>变量</h4>
             <p className="prompt-meta">{variablesText || '无变量'}</p>
             <div className="page-actions">
-              {selected.status === 'active' && <button className="btn outline" onClick={() => void archive(selected.id)}>归档模板</button>}
-              <button className="btn outline danger" onClick={() => void remove(selected.id)}>删除模板</button>
+              {selected.status === 'active' && <button className="btn outline" onClick={() => void run('正在归档模板', () => archive(selected.id))} disabled={Boolean(operation)}>归档模板</button>}
+              <button className="btn outline danger" onClick={() => void run('正在删除模板', () => remove(selected.id))} disabled={Boolean(operation)}>删除模板</button>
             </div>
           </> : <div className="empty" role="status">选择模板查看详情</div>}
         </div>
@@ -194,7 +198,7 @@ export function PromptManagementPage() {
         <label className="span-2">用户提示词<textarea value={versionDraft.userPrompt} onChange={(event) => setVersionDraft({ ...versionDraft, userPrompt: event.target.value })} rows={3} /></label>
         <label>变量<input value={versionDraft.variables?.join(', ') ?? ''} onChange={(event) => setVersionDraft({ ...versionDraft, variables: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} /></label>
         <label>变更说明<input value={versionDraft.changelog ?? ''} onChange={(event) => setVersionDraft({ ...versionDraft, changelog: event.target.value })} /></label>
-        <div className="page-actions span-2"><button className="btn" onClick={() => void createVersion()} disabled={!selected}>创建新版本</button></div>
+        <div className="page-actions span-2"><button className="btn" onClick={() => void run('正在创建提示词新版本', createVersion)} disabled={!selected || Boolean(operation)}>创建新版本</button></div>
       </div>
     </section>
 

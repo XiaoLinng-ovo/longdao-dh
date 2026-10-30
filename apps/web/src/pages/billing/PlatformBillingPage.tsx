@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
@@ -63,10 +64,12 @@ export function PlatformBillingPage() {
     setUntil(localDate(row.subscriptionUntil)); setAccountStatus(row.status ?? 'active'); setReason(''); setNotice('');
   }
   if (mode !== 'server') return <p>商业化管理需要连接正式服务。</p>;
-  if (isPending) return <p role="status">正在加载商业化管理…</p>;
+  if (isPending) return <OperationProgress title="正在加载商业化管理…" />;
   if (error || !data) return <section className="billing-page"><h2>商业化管理</h2><p role="alert">{error?.message ?? '加载失败'}</p><Link to="/billing">返回费用中心</Link></section>;
   const selectedPending = data.pending.find(row => row.id === reconcileId);
   return <div className="billing-page">
+      <OperationProgress active={busy} title="正在保存商业化设置" />
+    <OperationProgress active={isFetching&&!isPending&&!busy} title="正在刷新管理数据" />
     <header className="billing-heading"><div><h2><ShieldCheck size={22} />商业化管理</h2><p>客户开通 · 人工到账核验 · 算力对账</p></div><div className="billing-actions"><Link to="/billing" className="btn outline"><ArrowLeft size={16} />费用中心</Link><button className="billing-icon" aria-label="刷新管理数据" title="刷新管理数据" disabled={isFetching || busy} onClick={() => void refetch()}><RefreshCw size={18} /></button></div></header>
     {notice && <p className={failed ? 'billing-error' : 'billing-notice'} role={failed ? 'alert' : 'status'}>{notice}</p>}
     <div className="billing-tabs" role="tablist" aria-label="管理视图">{[['customers', '客户账户'], ['orders', '到账核验'], ['catalog', '套餐与计价'], ['pending', `待核对 ${data.pending.length}`], ['invitations', '邀请开户']].map(([key, label]) => <button id={`platform-tab-${key}`} key={key} role="tab" aria-selected={tab === key} aria-controls="platform-billing-panel" onClick={() => setTab(key)}>{label}</button>)}</div>

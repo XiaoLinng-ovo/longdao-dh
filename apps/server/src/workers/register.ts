@@ -146,7 +146,7 @@ export function registerWorkers() {
           return processOutboxDispatchJob(job);
         }
 
-        await job.updateProgress(10);
+        await job.updateProgress(0);
         await job.log(`${queueName} placeholder worker picked up job ${job.id}`);
         await job.updateProgress(100);
         return { queueName, jobId: job.id, processedAt: new Date().toISOString() };

@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import { PageHeader } from '../../components/PageHeader';
 import { DataTable } from '../../components/DataTable';
@@ -53,7 +54,7 @@ export function FinancePage({ Card, Stat, getFinance = apiClient.finance.get }: 
         <Stat key={label} label={label} value={value} trend={trend} tone={index === 1 ? 'orange' : index === 2 ? 'green' : index === 3 ? 'blue' : 'red'} />
       ))}
     </div>
-    {loading && <div className="empty" role="status">正在加载财务数据...</div>}
+    {loading && <OperationProgress title="正在加载财务数据..." />}
     {error && !loading && <div className="empty error" role="alert">{error}</div>}
     <Card title="计划资金明细">
       {!loading && !error && items.length === 0 && <div className="empty">暂无计划资金明细。</div>}

@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useRef, useState } from 'react';
 import type { VideoMaterial } from '../../features/workspace/types';
 import { apiMode } from '../../services/api-config';
@@ -139,6 +140,7 @@ export function VideoPreviewModal({ video, onClose, previewApi = defaultApi }: P
         </div>
       </div>
       {!minimized && <>
+
         <div className="floating-video-preview__stage" aria-busy={state === 'loading' || busy}>
           {state === 'ready' ? (
             <video ref={player} key={`${mediaUrl}:${reload}`} controls autoPlay={!resume.current?.paused} playsInline preload="metadata" src={mediaUrl} poster={coverUrl} data-testid="video.preview.media" onLoadedMetadata={(event) => {
@@ -154,8 +156,10 @@ export function VideoPreviewModal({ video, onClose, previewApi = defaultApi }: P
             }} />
           ) : (
             <div className="floating-video-preview__empty" data-testid="video.preview.empty">
-              <span className={state === 'loading' || busy ? 'preview-spinner' : 'preview-state-icon'} aria-hidden="true">{state === 'loading' || busy ? '' : state === 'error' ? '!' : '▷'}</span>
-              <strong role="status" aria-live="polite">{status}</strong>
+              {state === 'loading' || busy ? <OperationProgress title={status} /> : <>
+                <span className="preview-state-icon" aria-hidden="true">{state === 'error' ? '!' : '▷'}</span>
+                <strong role="status" aria-live="polite">{status}</strong>
+              </>}
               {error && <p role="alert">{error}</p>}
               {!busy && state !== 'loading' && <button className="btn outline small" type="button" onClick={() => setReload((value) => value + 1)} data-testid="video.preview.retry">↻ 刷新播放地址</button>}
             </div>

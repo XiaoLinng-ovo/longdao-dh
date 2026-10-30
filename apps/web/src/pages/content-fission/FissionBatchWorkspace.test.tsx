@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,7 +11,7 @@ vi.mock('../../features/auth/auth-session',()=>({useAuthSession:()=>({session:{i
 vi.mock('../../services/api-client',()=>({apiBaseUrl:'',apiMode:'server',apiClient:{videos:{getFissionSource:vi.fn(async(id:string)=>({material:{id,title:'Source '+id}}))}}}));
 vi.mock('../../services/data/query-hooks',()=>({useVideoMaterialsQuery:()=>({data:[]})}));
 vi.mock('./FissionResults',()=>({FissionResults:()=>null}));
-vi.mock('./ContentFissionPage',()=>({ContentFissionPage:(props:any)=><section>
+vi.mock('./ContentFissionPage',()=>({ContentFissionPage:(props:any)=><section data-testid="batch-child" data-pending-stage={props.batchActions.pendingStage}>
   <h3>{props.videoId}</h3><span>{props.persistedFission.analysisByFrame?.['0']?.hook??'No saved draft'}</span>
   <button onClick={()=>props.onDraftChange({analysisByFrame:{'0':{hook:'Draft '+props.videoId}}})}>编辑当前草稿</button>
   <button onClick={()=>props.onUnsavedChange(true)}>口播未保存</button>
@@ -25,6 +25,43 @@ const makeBatch=():FissionBatch=>({id:'batch',status:'waiting',paused:false,stop
 let batch:FissionBatch;
 function open(){const client=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});return render(<MemoryRouter><QueryClientProvider client={client}><FissionBatchWorkspace state={{...defaultPersistedWorkflow,selectedVideoIds:['video0','video1']}} notify={vi.fn()}/></QueryClientProvider></MemoryRouter>);}
 describe('多素材裂变工作台',()=>{
+  it.each(['prepare','storyboard','generate'] as const)('%s 核对与确认提交期间显示真实等待进度', async stage=>{
+    let resolvePlan!:(value:any)=>void,resolveCommit!:(value:FissionBatch)=>void;
+    vi.mocked(fissionBatchApi.plan).mockReturnValue(new Promise(resolve=>{resolvePlan=resolve;}));
+    vi.mocked(fissionBatchApi.commit).mockReturnValue(new Promise(resolve=>{resolveCommit=resolve;}));
+    open();await screen.findByText('素材标题0');
+    const button=stage==='prepare'?'批量分析':stage==='storyboard'?'生成所选分镜':'确认批量生成';
+    fireEvent.click(screen.getByRole('button',{name:button}));
+    await waitFor(()=>expect(fissionBatchApi.plan).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
+    expect(document.querySelector('.loading-phone')).not.toBeNull();
+    expect(screen.getByTestId('batch-child')).toHaveAttribute('data-pending-stage',stage);
+    await act(async()=>resolvePlan({operationId:'pending-operation',stage,total:1,durationSeconds:5,maxCredits:0,available:null,committed:false,
+      specs:[{itemId:'item0',stage,variant:1}],skipped:[]}));
+    const dialog=screen.getByRole('dialog');
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button',{name:'确认并开始'}));
+    await waitFor(()=>expect(fissionBatchApi.commit).toHaveBeenCalledTimes(1));
+    expect(within(dialog).getByRole('progressbar',{name:'正在提交并启动批次任务进度'})).not.toHaveAttribute('aria-valuenow');
+    expect(within(dialog).getByRole('button',{name:'取消'})).toBeDisabled();
+    await act(async()=>resolveCommit(makeBatch()));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+  });
+
+  it('批次提交失败后清除加载并允许重试，不伪装完成',async()=>{
+    let rejectPlan!:(reason:Error)=>void;
+    vi.mocked(fissionBatchApi.plan).mockReturnValue(new Promise((_resolve,reject)=>{rejectPlan=reject;}));
+    open();await screen.findByText('素材标题0');
+    fireEvent.click(screen.getByRole('button',{name:'批量分析'}));
+    await waitFor(()=>expect(fissionBatchApi.plan).toHaveBeenCalled());
+    expect(screen.getByRole('progressbar')).toBeInTheDocument();
+    await act(async()=>rejectPlan(new Error('服务暂不可用')));
+    expect(screen.getByRole('alert')).toHaveTextContent('服务暂不可用');
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'批量分析'})).toBeEnabled();
+  });
+
   beforeEach(()=>{
     vi.clearAllMocks();batch=makeBatch();
     vi.mocked(fissionBatchApi.restore).mockImplementation(async()=>structuredClone(batch));

@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiMode } from '../../services/api-client';
 import { campaignProducts, campaignVideos, type CampaignProduct, type CampaignVideo } from '../../features/campaigns/campaign-context';
@@ -498,7 +499,7 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
     {candidateError ? <div className="status amber" role="alert">{candidateError}</div> : null}
     {campaignError ? <div className="status amber" role="alert">{campaignError}</div> : null}
     {serverCandidateEmpty ? <div className="status amber" role="status">暂无可用视频素材</div> : null}
-    {apiMode === 'server' && candidateLoading ? <div className="status blue" role="status">正在加载可投放商品与可用素材...</div> : null}
+    {apiMode === 'server' && candidateLoading ? <OperationProgress title="正在加载可投放商品与可用素材..." /> : null}
     <div className="adflow-layout">
       <div className="adflow-top-grid">
         <AdflowForm

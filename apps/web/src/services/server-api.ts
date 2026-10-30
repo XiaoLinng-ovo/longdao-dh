@@ -294,6 +294,7 @@ type ServerGenerationTask = {
     type: string;
     status: string;
     progress: number;
+    progressInfo?: unknown;
     idempotencyKey: string;
     productId: string | null;
     videoId: string | null;
@@ -902,6 +903,7 @@ function mapGenerationTask(record: ServerGenerationTask): GenerationTask {
     type: record.type,
     status: record.status,
     progress: asNumber(record.progress),
+    progressInfo: record.progressInfo,
     productId: record.productId ?? '',
     videoId: record.videoId ?? '',
     createdAt: record.createdAt,

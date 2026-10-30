@@ -1,3 +1,5 @@
+import { useOperationFeedback } from '../../components/useOperationFeedback';
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { logOperation } from '../../services/operation-log';
 import { useOptionalPlatformState } from '../../app/usePlatformState';
@@ -15,6 +17,7 @@ import type { AnalysisFramePreview } from './FissionAnalysis';
 import { FissionPipelinePanel, type Transcript, type ShotMatch } from './FissionPipelinePanel';
 import { TranscriptReviewPanel } from './TranscriptReviewPanel';
 import { fissionPipelineApi, type TranscriptReview } from '../../services/fission-pipeline-api';
+import { taskProgress, taskProgressInfo } from '../../components/task-progress';
 import { FissionValidationModal } from './FissionValidationModal';
 import { FissionStageActivity, type FissionStage, type FissionStageTask } from './FissionStageActivity';
 import { methodLogicSteps, normalizeLogicSteps, normalizeProductionTips, type LogicStep } from './script-presentation';
@@ -37,13 +40,13 @@ type ContentFissionPageProps = {
   onFissionChange?: (fission: PersistedFission) => void;
   onDraftChange?: (draft: Partial<PersistedFission>) => void;
   onUnsavedChange?: (dirty:boolean) => void;
-  batchActions?: { busy: boolean; tasks?: Array<FissionStageTask & { stage: string }>; paused?: boolean; storyboardConfirmed?: boolean; analyze: () => void; storyboard: () => void; generate: () => void; saveStoryboard?: (detail: StoryboardDetail) => void; confirmStoryboard?: () => void };
+  batchActions?: { pendingStage?: 'prepare' | 'storyboard' | 'generate' | 'retry'; busy: boolean; tasks?: Array<FissionStageTask & { stage: string }>; paused?: boolean; storyboardConfirmed?: boolean; analyze: () => void; storyboard: () => void; generate: () => void; saveStoryboard?: (detail: StoryboardDetail) => void; confirmStoryboard?: () => void };
   onCountChange: (count: number) => void;
   onApprovedChange: (approved: boolean) => void;
   onNotify: (message: string) => void;
   startAction?: (title: string, detail?: string) => void;
   finishAction?: () => void;
-  updateAction?: (progress: number, detail?: string) => void;
+  updateAction?: (progress: number | null, detail?: string) => void;
   onPushToAdflow: () => void;
   onChangeVideo?: () => void;
 };
@@ -195,6 +198,7 @@ function PageHeader({ actions }: { actions?: ReactNode }) {
 }
 
 export function ContentFissionPage({ count, approved, persistedFission, productId, videoId, sourceMaterial, sourceLoading = false, sourceError = '', autoAnalyze = false, selectedVideoCount = 1, generate = apiClient.content.generate, generatedMaterials = [], onGeneratedMaterialsChange, onOpenReview, onFissionChange, onDraftChange, onUnsavedChange, batchActions, onCountChange, onApprovedChange, onNotify, startAction: startActionProp, finishAction: finishActionProp, updateAction: updateActionProp, onPushToAdflow, onChangeVideo }: ContentFissionPageProps) {
+  const { operation: savingAnalysis, run: runSave } = useOperationFeedback();
   const platformState = useOptionalPlatformState();
   const startAction = startActionProp ?? platformState?.startAction ?? (() => undefined);
   const finishAction = finishActionProp ?? platformState?.finishAction ?? (() => undefined);
@@ -202,7 +206,7 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
   const [running, setRunning] = useState(false);
   const [localTasks, setLocalTasks] = useState<Partial<Record<FissionStage, FissionStageTask>>>({});
   const trackTask = (stage: FissionStage, task: AnalysisTask) => setLocalTasks(current => ({
-    ...current, [stage]: { id: task.id, status: task.status, progress: task.progress, error: task.errorMessage ?? undefined },
+    ...current, [stage]: { id: task.id, status: task.status, progress: task.progress, progressInfo: task.progressInfo ?? taskProgressInfo(task), error: task.errorMessage ?? undefined },
   }));
   const [videoLimit, setVideoLimit] = useState<number | undefined>(undefined);
   useEffect(() => {
@@ -295,9 +299,12 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
   const pipelineBusy = analysisBusy || storyboardLoading || running || Boolean(batchActions?.busy);
   const stageTasks = (stage: FissionStage) => batchActions ? batchActions.tasks?.filter(t => t.stage === stage) ?? [] : localTasks[stage] ? [localTasks[stage]!] : [];
   const stageRunning = (stage: FissionStage) => stageTasks(stage).some(t => t.status === 'running');
+  const stagePending = (stage: FissionStage) => batchActions?.pendingStage === stage ||
+    (batchActions?.pendingStage === 'prepare' && (stage === 'analysis' || stage === 'transcript'));
   const stageActivity = (stage: FissionStage, loading: boolean) => {
     const tasks = stageTasks(stage);
-    return tasks.length || loading ? <FissionStageActivity stage={stage} state={{ tasks, paused: batchActions?.paused }} loading={loading} /> : undefined;
+    const submitting = loading || stagePending(stage);
+    return tasks.length || submitting ? <FissionStageActivity stage={stage} state={{ tasks, paused: batchActions?.paused }} loading={submitting} submitting={stagePending(stage)} /> : undefined;
   };
   const speechAnalysisTaskId = transcriptTaskId ?? savedAnalysisTaskId;
 
@@ -377,14 +384,14 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
       // 遮罩层会持续展示到模拟处理完成，期间按钮仍保持“生成中”状态。
       setStoryboard(true);
       await new Promise<void>((resolve) => window.setTimeout(resolve, 700));
-      updateAction(88, '正在整理生成结果…');
+      updateAction(null, '正在整理生成结果…');
       persist({ storyboard: true, storyboardVersion: (persistedFission?.storyboardVersion ?? 0) + 1 });
       logOperation('content.storyboard.generate');
       setStoryboardLoading(false);
       finishAction();
       return;
     }
-    updateAction(24, '正在提交 AI 生成任务…');
+    updateAction(null, '正在提交 AI 生成任务…');
     if (!productId || !videoId) {
       const message = '请先完成商品选品和视频素材选择，再执行 AI 生成';
       setStepError(message);
@@ -409,10 +416,10 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
         parameters: { analysis, frameIndex: frame, source: 'content-fission', renderMode: 'ai-original', analysisTaskId: transcriptTaskId ?? savedAnalysisTaskId, storyboardTaskId, count, appendStoryboard: Boolean(storyboardTaskId && storyboardCount > 0 && storyboardCount < count), sourceVideo: sourceVideoMetadata(sourceMaterial) },
         async: true,
       });
-      updateAction(42, '任务已提交，正在处理素材…');
+      updateAction(null, '任务已提交，正在处理素材…');
       trackTask('storyboard', task);
-      const finished = await waitForGenerationTask(task.id, 1125, (_progress, current) => trackTask('storyboard', current));
-      updateAction(78, '正在整理生成结果…');
+      const finished = await waitForGenerationTask(task.id, 1125, (_progress, current) => { trackTask('storyboard', current); const measured = taskProgress(current); updateAction(measured.value, measured.label); });
+      updateAction(null, '正在读取生成结果…');
       if (finished.status === 'failed') {
         const detail = finished.errorMessage ?? finished.errorCode;
         throw new Error(detail ? `生成失败：${detail}` : 'AI 分镜脚本生成失败，请到生成任务中心查看');
@@ -510,8 +517,9 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
             hasSavedTranscript = false; setTranscript(null);
           }
           const label = stage === 'reading' ? '正在读取原视频与抽帧' : stage === 'transcribing' ? '正在识别口播与时间戳' : stage === 'proofreading' ? '正在核查品牌名称、错字与语句逻辑' : stage === 'matching' ? metadata?.transcriptReused ? '已复用保存的口播，正在重试镜头匹配' : '口播已保存，正在匹配镜头与卖点' : '口播分析任务排队中';
-          setStatus(`${label} ${progress}%`);
-        } else setStatus(`${visualSourceAvailable ? '原视频抽帧与画面分析' : '素材信息分析'}中 ${progress}%`);
+          const measured = taskProgress(task);
+          setStatus(measured.value === null ? label : label + ' · ' + measured.label);
+        } else setStatus(taskProgress(task).label);
       }, controller.signal);
       terminalTask = finished.status === 'failed' || finished.status === 'cancelled';
       if (terminalTask) {
@@ -638,7 +646,7 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
     }
     setRunning(true);
     startAction('正在批量裂变生成', `正在生成 ${count} 条差异化视频内容…`);
-    updateAction(18, '正在准备生成参数…');
+    updateAction(null, '正在准备生成参数…');
     const input: FissionInput = {
       productId: productId ?? '',
       videoId: videoId ?? '',
@@ -647,17 +655,14 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
       ...(apiMode === 'server' ? { renderMode: 'ai-original' as const, analysisTaskId: transcriptTaskId ?? savedAnalysisTaskId ?? undefined, storyboardTaskId } : {}),
     };
     try {
-      const [generated] = await Promise.all([
-        generate(input),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 900)),
-      ]);
-      updateAction(68, '正在整理裂变结果…');
+      const generated = await generate(input);
+      updateAction(null, '正在读取裂变任务…');
       let nextResults: string[];
       const submittedBatchTaskId = apiMode === 'server' ? generated[0]?.id : undefined;
       if (apiMode === 'server' && !submittedBatchTaskId) throw new Error('生成服务未返回任务，未生成任何视频');
       if (submittedBatchTaskId) { setBatchTaskId(submittedBatchTaskId); persist({ batchTaskId: submittedBatchTaskId, results: [] }); }
       if (apiMode === 'server' && generated.length > 0) {
-        const task = await waitForGenerationTask(generated[0].id, 1125, (_progress, current) => trackTask('generate', current));
+        const task = await waitForGenerationTask(generated[0].id, 1125, (_progress, current) => { trackTask('generate', current); const measured = taskProgress(current); updateAction(measured.value, measured.label); });
         if (task.status === 'succeeded') {
           nextResults = Array.from({ length: count }, (_, index) => `裂变视频 ${index + 1} · 已完成`);
           setPendingReview(true);
@@ -724,9 +729,9 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
           persist({ storyboard: false, generatedVideoReady: false, storyboardTaskId: undefined, storyboardOutput: undefined, productVideoTaskId: undefined, batchTaskId: undefined, results: [] });
           onNotify('核查文字已保存，请使用最新文字重新生成分镜');
         }} /> : undefined} />}
-        <details className="fission-visual-adjustment" open={!transcript || analysisLoading || stageRunning('analysis')}>
+        <details className="fission-visual-adjustment" open={!transcript || analysisLoading || stagePending('analysis') || stageTasks('analysis').some(t=>['queued','running'].includes(t.status))}>
           <summary>原视频画面分析与微调</summary>
-        <FissionAnalysis frame={frame} analysis={analysis} frames={analysisFrames} visualEvidence={visualEvidence} metadataOnly={apiMode === 'server' && !visualSourceAvailable && !visualEvidence} sourceMaterial={sourceMaterial} sourceLoading={sourceLoading} selectedVideoCount={selectedVideoCount} activity={stageActivity('analysis', analysisLoading)} status={batchActions && stageTasks('analysis').length ? '' : analysisStatus} error={inputError || analysisError} disabled={Boolean(inputError) || sourceLoading || pipelineBusy} setFrame={(v) => { setFrame(v); logOperation('content.frame.switch', String(v + 1)); }} setAnalysis={(draft) => setAnalysis((current) => ({ ...current, ...draft }))} analysisLoading={analysisLoading || stageRunning('analysis')} onAnalyze={() => void runFrameAnalysis(resumeAnalysis ? savedAnalysisTaskId ?? undefined : undefined)} onCancel={() => { setAnalysis(savedAnalysis); logOperation('content.analysis.cancel'); onNotify('分析修改已取消'); }} onSave={() => void saveManualEdit()} />
+        <FissionAnalysis frame={frame} analysis={analysis} frames={analysisFrames} visualEvidence={visualEvidence} metadataOnly={apiMode === 'server' && !visualSourceAvailable && !visualEvidence} sourceMaterial={sourceMaterial} sourceLoading={sourceLoading} selectedVideoCount={selectedVideoCount} activity={<><OperationProgress active={sourceLoading} title="正在加载原视频素材" />{stageActivity('analysis', analysisLoading)}<OperationProgress active={Boolean(savingAnalysis)} title={savingAnalysis} /></>} status={batchActions && stageTasks('analysis').length ? '' : analysisStatus} error={inputError || analysisError} disabled={Boolean(inputError) || sourceLoading || pipelineBusy} setFrame={(v) => { setFrame(v); logOperation('content.frame.switch', String(v + 1)); }} setAnalysis={(draft) => setAnalysis((current) => ({ ...current, ...draft }))} analysisLoading={analysisLoading || stageRunning('analysis')} onAnalyze={() => void runFrameAnalysis(resumeAnalysis ? savedAnalysisTaskId ?? undefined : undefined)} onCancel={() => { setAnalysis(savedAnalysis); logOperation('content.analysis.cancel'); onNotify('分析修改已取消'); }} onSave={() => void runSave('正在保存画面分析微调', saveManualEdit)} />
         </details>
         {apiMode === 'server' && <OriginalCreativePanel onDirtyChange={setProductDirty} onVideoLimitChange={setVideoLimit} productId={productId} method={creativeMethod} busy={pipelineBusy} onReady={setOriginalReady} onProductSaved={() => {
           setStoryboard(false); setVideoReady(false); setStoryboardOutput(undefined); setStoryboardTaskId(undefined); setProductVideoTaskId(undefined); setBatchTaskId(undefined); setResults([]); setPendingReview(false);

@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { PageHeader } from '../../components/PageHeader';
@@ -62,6 +63,7 @@ export function BrandsPage() {
 
   return (
     <div className="page-card">
+      <OperationProgress active={createMutation.isPending} title="正在创建品牌" />
       <PageHeader
         eyebrow="品牌目录"
         title="品牌资产"
@@ -90,7 +92,7 @@ export function BrandsPage() {
       {actionError && <div className="state-page error" role="alert">{actionError}</div>}
       {success && <div className="state-page" role="status">{success}</div>}
 
-      {brandsQuery.isLoading && <div className="empty" role="status">正在加载品牌...</div>}
+      {brandsQuery.isLoading && <OperationProgress title="正在加载品牌..." />}
       {brandsQuery.isError && !brandsQuery.isLoading && <div className="empty" role="alert">品牌数据暂时无法加载，请稍后重试。</div>}
       {!brandsQuery.isLoading && !brandsQuery.isError && brands.length === 0 && <div className="empty">当前工作空间暂无品牌。</div>}
       {!brandsQuery.isLoading && !brandsQuery.isError && brands.length > 0 && (

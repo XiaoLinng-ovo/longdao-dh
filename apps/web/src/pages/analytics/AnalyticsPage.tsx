@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useMemo, useState } from 'react';
 import { logOperation } from '../../services/operation-log';
 import { PageHeader } from '../../components/PageHeader';
@@ -294,7 +295,7 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
       </div>
     </Card>
 
-    {loading && <div className="empty" role="status">正在加载分析数据...</div>}
+    {loading && <OperationProgress title="正在加载分析数据..." />}
     {error && !loading && <div className="empty error" role="alert">{error}</div>}
 
     <div className="stat-grid">{metrics.map(([label, value]) => (

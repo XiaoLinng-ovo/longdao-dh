@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Clapperboard, RefreshCw } from 'lucide-react';
 import { Card } from '../../components/ui';
@@ -77,7 +78,7 @@ export function FissionTasks({ storyboard, activity, aiOriginal = false, disable
   const updateDraftShot = (index: number, patch: Partial<StoryboardShot>) => setDraftDetail(current => current ? { ...current, shots: (current.shots ?? []).map((shot, shotIndex) => shotIndex === index ? { ...shot, ...patch } : shot) } : current);
   return <>
     <Card title="AI 分镜脚本"  className="mt generation-stage">
-      {activity}
+      {activity ?? <OperationProgress active={storyboardLoading} title="正在生成 AI 分镜脚本" />}
       <div className="task-panel" data-run-state={storyboardBusy ? 'running' : storyboard ? 'succeeded' : 'idle'}>
         <div className="storyboard-toolbar">
           {!activity && <GenerationStatus status={storyboardBusy ? 'running' : storyboard ? 'succeeded' : 'idle'}>

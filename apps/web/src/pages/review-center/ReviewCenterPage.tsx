@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import './review-center.css';
@@ -114,6 +115,7 @@ export function ReviewCenterPage() {
 
   return (
     <div className="page-card review-center-page run-monitor">
+      <OperationProgress active={approveCampaignMutation.isPending || rejectCampaignMutation.isPending || withdrawCampaignMutation.isPending || cancelGenerationTaskMutation.isPending || retryGenerationTaskMutation.isPending} title="正在处理审核与任务操作" />
       <div className="page-header">
         <div>
           <span className="eyebrow">{advertisingEnabled ? '审核与成本中心' : '任务与成本中心'}</span>
@@ -122,7 +124,7 @@ export function ReviewCenterPage() {
         </div>
       </div>
 
-      {advertisingEnabled && summaryQuery.isLoading && <div className="state-page" role="status">正在加载审核汇总...</div>}
+      {advertisingEnabled && summaryQuery.isLoading && <OperationProgress title="正在加载审核汇总..." />}
       {advertisingEnabled && summaryQuery.isError && !summaryQuery.isLoading && <div className="state-page error" role="alert">审核汇总暂时无法加载，请稍后重试。</div>}
       {advertisingEnabled && !summaryQuery.isLoading && !summaryQuery.isError && summary && (
         <div className="metric-grid">
@@ -138,7 +140,7 @@ export function ReviewCenterPage() {
         <div className="table-panel">
           <div className="table-heading"><strong>可用视频素材</strong></div>
           {draftMessage ? <div className="status blue" role="status">{draftMessage}</div> : null}
-          {readyVideosQuery.isLoading ? <div className="state-page" role="status">正在加载可用素材...</div> : null}
+          {readyVideosQuery.isLoading ? <OperationProgress title="正在加载可用素材..." /> : null}
           {readyVideosQuery.isError && !readyVideosQuery.isLoading ? <div className="state-page error" role="alert">可用素材加载失败。</div> : null}
           {!readyVideosQuery.isLoading && !readyVideosQuery.isError && readyVideosQuery.data ? (
             readyVideosQuery.data.filter((video) => video.assetId && video.sourceUrl && video.mediaRendered !== false).length ? (
@@ -165,7 +167,7 @@ export function ReviewCenterPage() {
 
         <div className="table-panel">
           <div className="table-heading"><strong>已通过投流计划</strong></div>
-          {approvedCampaignsQuery.isLoading ? <div className="state-page" role="status">正在加载已通过投流计划...</div> : null}
+          {approvedCampaignsQuery.isLoading ? <OperationProgress title="正在加载已通过投流计划..." /> : null}
           {approvedCampaignsQuery.isError && !approvedCampaignsQuery.isLoading ? <div className="state-page error" role="alert">已通过投流计划加载失败。</div> : null}
           {!approvedCampaignsQuery.isLoading && !approvedCampaignsQuery.isError && approvedCampaignsQuery.data ? (
             approvedCampaignsQuery.data.filter((campaign) => campaign.status === 'ready').length ? (
@@ -193,7 +195,7 @@ export function ReviewCenterPage() {
 
       {advertisingEnabled && <div className="table-panel">
         <div className="table-heading"><strong>待审核投流计划</strong></div>
-        {campaignsQuery.isLoading && <div className="state-page" role="status">正在加载待审核投流计划...</div>}
+        {campaignsQuery.isLoading && <OperationProgress title="正在加载待审核投流计划..." />}
         {campaignsQuery.isError && !campaignsQuery.isLoading && <div className="state-page error" role="alert">待审核投流计划加载失败。</div>}
         {!campaignsQuery.isLoading && !campaignsQuery.isError && campaignsQuery.data && (
           campaignsQuery.data.length ? (
@@ -224,7 +226,7 @@ export function ReviewCenterPage() {
 
       <div className="table-panel">
         <div className="table-heading"><strong>生成任务运行监控</strong></div>
-        {generationsQuery.isLoading && <div className="state-page" role="status">正在加载生成任务...</div>}
+        {generationsQuery.isLoading && <OperationProgress title="正在加载生成任务..." />}
         {generationsQuery.isError && !generationsQuery.isLoading && <div className="state-page error" role="alert">生成任务加载失败。</div>}
         {!generationsQuery.isLoading && !generationsQuery.isError && generationsQuery.data && (
           generationsQuery.data.length ? (
@@ -236,7 +238,7 @@ export function ReviewCenterPage() {
                     <td>{task.id}</td>
                     <td>{task.type}</td>
                     <td><GenerationStatus status={task.status} /></td>
-                    <td><GenerationProgress value={task.progress} status={task.status} /></td>
+                    <td><GenerationProgress value={task.progress} status={task.status} progressInfo={task.progressInfo} /></td>
                     <td>{task.productId || '—'}</td>
                     <td>{task.outputAssetId || '—'}</td>
                     <td>{task.provider ? `${task.provider}/${task.model || '默认模型'}` : '—'}</td>
@@ -255,7 +257,7 @@ export function ReviewCenterPage() {
         )}
       </div>
 
-      {costQuery.isLoading && <div className="state-page" role="status">正在加载 AI 成本...</div>}
+      {costQuery.isLoading && <OperationProgress title="正在加载 AI 成本..." />}
       {costQuery.isError && !costQuery.isLoading && <div className="state-page error" role="alert">AI 成本暂时无法加载。</div>}
       {!costQuery.isLoading && !costQuery.isError && costQuery.data && (
         <>

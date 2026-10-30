@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { advertisingEnabled } from '../../app/module-visibility';
@@ -205,7 +206,7 @@ function InfrastructurePanel({ snapshot, Card, Status, onTest, testingTarget }: 
   onTest(target: 'database' | 'redis' | 'storage'): void;
   testingTarget: string;
 }) {
-  if (!snapshot) return <Card title="运行环境"><div className="state-page" role="status">正在加载运行环境...</div></Card>;
+  if (!snapshot) return <Card title="运行环境"><OperationProgress title="正在加载运行环境..." /></Card>;
   const items = [
     { key: 'database' as const, label: 'PostgreSQL', status: snapshot.system.database.status, detail: '', configured: snapshot.system.database.configured },
     { key: 'redis' as const, label: 'Redis / BullMQ', status: snapshot.system.redis.status, detail: `Worker：${snapshot.system.workers.status}`, configured: snapshot.system.redis.configured },
@@ -594,7 +595,8 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
           <div><span>{activeItem.icon}</span><h3>{activeItem.label}</h3></div>
 
         </div>
-        {loading && <div className="state-page" role="status">正在加载后端设置...</div>}
+        <OperationProgress active={Boolean(savingSection || savingCredential || changingPassword || testingTarget)} title={testingTarget ? '正在测试服务连接' : changingPassword ? '正在修改密码' : '正在保存设置'} />
+        {loading && <OperationProgress title="正在加载后端设置..." />}
         {loadError && !loading && <div className="state-page error" role="alert">{loadError}</div>}
         {snapshot && section === 'overview' && <OverviewPanel snapshot={snapshot} Card={Card} Status={Status} role={role} session={session} canManage />}
         {snapshot && section === 'general' && (

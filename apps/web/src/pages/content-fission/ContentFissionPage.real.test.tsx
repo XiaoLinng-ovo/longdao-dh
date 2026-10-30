@@ -52,7 +52,7 @@ describe('ContentFissionPage 真实大模型链路', () => {
 
   it('批次状态显示在各自模块顶部，进度改变不会只更新工作台顶部', async () => {
     const tasks = [
-      {id:'visual-live',stage:'analysis',status:'running',progress:30},
+      {id:'visual-live',stage:'analysis',status:'running',progress:30,progressInfo:{kind:'units',stage:'已处理画面',completed:3,total:10}},
       {id:'audio-live',stage:'transcript',status:'queued',progress:0},
       {id:'board-live',stage:'storyboard',status:'queued',progress:0},
       {id:'video-one',stage:'generate',variant:1,status:'succeeded',progress:100},
@@ -74,10 +74,24 @@ describe('ContentFissionPage 真实大模型链路', () => {
     expect(screen.queryByText('待分析')).not.toBeInTheDocument();
     expect(screen.queryByText('待转写')).not.toBeInTheDocument();
     expect(screen.getByRole('progressbar',{name:'原视频画面分析进度'})).toHaveAttribute('aria-valuenow','30');
-    expect(screen.getByRole('progressbar',{name:'裂变视频生成进度'})).toHaveAttribute('aria-valuenow','70');
-    view.rerender(<ContentFissionPage {...props} batchActions={{...props.batchActions,tasks:tasks.map(t=>t.id==='visual-live'?{...t,progress:75}:t)}} />);
+    expect(screen.getByRole('progressbar',{name:'裂变视频生成进度'})).toHaveAttribute('aria-valuenow','50');
+    view.rerender(<ContentFissionPage {...props} batchActions={{...props.batchActions,tasks:tasks.map(t=>t.id==='visual-live'?{...t,progress:75,progressInfo:{kind:'units',stage:'已处理画面',completed:3,total:4}}:t)}} />);
     expect(screen.getByRole('progressbar',{name:'原视频画面分析进度'})).toHaveAttribute('aria-valuenow','75');
     expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['prepare','storyboard','generate'] as const)('%s 提交阶段显示在对应模块，不能沿用上次已完成的进度',async pendingStage=>{
+    const tasks=[{id:'old-board',stage:'storyboard',status:'succeeded',progress:100},{id:'old-generate',stage:'generate',status:'succeeded',progress:100}];
+    await act(async()=>{render(<ContentFissionPage count={1} approved={false} productId="p1" videoId={readySource.id} sourceMaterial={readySource}
+      onCountChange={vi.fn()} onApprovedChange={vi.fn()} onNotify={vi.fn()} onPushToAdflow={vi.fn()}
+      batchActions={{busy:true,pendingStage,tasks,analyze:vi.fn(),storyboard:vi.fn(),generate:vi.fn()}} />);});
+    const stages=pendingStage==='prepare'?['analysis','transcript']:[pendingStage];
+    for(const stage of stages){
+      const activity=screen.getByTestId('content.stage.'+stage);
+      expect(activity).toHaveAttribute('data-state','submitting');
+      expect(within(activity).getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
+      expect(activity.querySelector('.loading-phone')).not.toBeNull();
+    }
   });
 
   it.each([2, 7, 21])('增加至 %i 版后保留脚本一，提交补齐请求并展示所有版本', async count => {

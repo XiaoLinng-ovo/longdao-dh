@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 import { useAuthSession } from '../../features/auth/auth-session';
 
@@ -77,7 +78,7 @@ export function ServerLogin() {
             <h1>正在连接服务</h1>
             <p>正在校验登录会话，请稍候…</p>
           </div>
-          <div className="login-loading-bar" aria-hidden="true"><i /></div>
+          <OperationProgress title="正在校验登录会话" />
         </section>
       </main>
     );
@@ -108,6 +109,7 @@ export function ServerLogin() {
         </div>
 
         <form className="login-form" onSubmit={submit}>
+          <OperationProgress active={submitting} title={isRegister ? '正在创建账号' : '正在登录'} />
           {isRegister && (
             <>
               <label>

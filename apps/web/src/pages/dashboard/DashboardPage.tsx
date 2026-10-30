@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
@@ -60,7 +61,7 @@ export function DashboardPage({ Stat, getDashboard = apiClient.dashboard.get }: 
   return <>
     <PageHeader eyebrow="经营总览" title="品牌增长驾驶舱"  actions={<button className="btn primary" onClick={() => navigate('/product-selection')}>开始新流程 ↗</button>} />
     <div className="stat-grid">{metrics.map(([label, value, trend, tone]) => <Stat key={label} label={label} value={value} trend={trend} tone={tone} />)}</div>
-    {loading && <div className="empty" role="status">正在加载经营数据...</div>}
+    {loading && <OperationProgress title="正在加载经营数据..." />}
     {error && !loading && <div className="empty error" role="alert">{error}</div>}
     <DashboardWidgets />
   </>;

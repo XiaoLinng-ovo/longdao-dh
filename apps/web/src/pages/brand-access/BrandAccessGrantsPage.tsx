@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { PageHeader } from '../../components/PageHeader';
@@ -104,6 +105,7 @@ export function BrandAccessGrantsPage() {
 
   return (
     <div className="page-card">
+      <OperationProgress active={createMutation.isPending || revokeMutation.isPending} title="正在更新品牌授权" />
       <PageHeader
         eyebrow="品牌授权"
         title="品牌数据授权"
@@ -157,7 +159,7 @@ export function BrandAccessGrantsPage() {
         </label>
       </div>
 
-      {query.isLoading && <div className="state-page" role="status">正在加载品牌授权...</div>}
+      {query.isLoading && <OperationProgress title="正在加载品牌授权..." />}
       {query.isError && !query.isLoading && <div className="state-page error" role="alert">品牌授权暂时无法加载，请稍后重试。</div>}
       {!query.isLoading && !query.isError && grantRecords.length === 0 && <div className="state-page">暂无品牌授权记录。</div>}
 

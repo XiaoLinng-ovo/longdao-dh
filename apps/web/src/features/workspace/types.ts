@@ -432,6 +432,7 @@ export interface GenerationTask {
   type: string;
   status: string;
   progress: number;
+  progressInfo?: unknown;
   productId: string;
   videoId: string;
   createdAt: string;

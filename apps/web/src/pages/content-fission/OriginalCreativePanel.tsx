@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Card } from '../../components/ui';
 import { originalFissionApi, type ProductBrief, type VideoConfiguration } from '../../services/fission-pipeline-api';
@@ -62,6 +63,8 @@ export function OriginalCreativePanel({ productId, busy, method, onReady, onProd
     finally { setResourceSavingId(null); }
   }
   return <Card title="原创改编与真实商品资料"  className="mt fission-original-panel">
+    <OperationProgress active={working || Boolean(resourceSavingId)} title={working ? '正在保存商品资料与生成配置' : '正在保存商品图片'} />
+    <OperationProgress active={!loaded&&!error} title="正在加载商品资料与视频配置" />
     <div className="fission-original-grid">
       <section className="fission-original-method" aria-label="视频表现方法">
         {method ? <div className="storyboard-detail"><h4>已拆解的表现方法</h4>{Object.entries(methodLabels).map(([key, label]) => {

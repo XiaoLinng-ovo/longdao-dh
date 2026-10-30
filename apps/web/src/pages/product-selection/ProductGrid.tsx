@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import type { Product } from '../../features/workspace/types';
 import { leaderboardDescription, leaderboardLabel } from './product-selection-data';
@@ -319,7 +320,7 @@ export function ProductGrid({
         {!loading && !error && <span className="status green" data-testid="product.selection.page-count">本页已选 {selectedOnPage} / {products.length}</span>}
       </div>
     </div>
-    {loading && <div className="empty" role="status">正在加载商品数据...</div>}
+    {loading && <OperationProgress title="正在加载商品数据..." />}
     {error && <div className="empty" role="alert">{error}</div>}
     {!loading && !error && fallback && <div className="selection-fallback" role="status"><strong>已为你展示推荐商品</strong><span>{fallbackReason ?? '当前精确条件暂无数据，已展示同类推荐'}</span></div>}
     {!loading && !error && products.length === 0 && <div className="empty" role="status">当前筛选暂无商品，请放宽关键词或清除类目条件。</div>}

@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { Fragment, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataQueryKeys } from '../../services/data/query-hooks';
@@ -34,7 +35,7 @@ function GenerationVersionList({ taskId }: { taskId: string }) {
   });
   const versions = versionsQuery.data ?? [];
 
-  if (versionsQuery.isLoading) return <div className="state-page" role="status">正在加载版本历史...</div>;
+  if (versionsQuery.isLoading) return <OperationProgress title="正在加载版本历史..." />;
   if (versionsQuery.isError) return <div className="state-page error" role="alert">版本历史加载失败。</div>;
   if (versions.length === 0) return <div className="state-page">该任务暂无版本记录。</div>;
 
@@ -145,6 +146,7 @@ export function GenerationTasksPage() {
 
   return (
     <div className="page-card run-monitor generation-tasks-page">
+      <OperationProgress active={cancelMutation.isPending || retryMutation.isPending} title="正在更新生成任务" />
       <div className="page-header">
         <div>
           <span className="eyebrow">生成任务</span>
@@ -175,7 +177,7 @@ export function GenerationTasksPage() {
         </div>
       </div>
 
-      {listQuery.isLoading && <div className="state-page" role="status">正在加载生成任务...</div>}
+      {listQuery.isLoading && <OperationProgress title="正在加载生成任务..." />}
       {listQuery.isError && !listQuery.isLoading && <div className="state-page error" role="alert">生成任务暂时无法加载，请稍后重试。</div>}
       {!listQuery.isLoading && !listQuery.isError && tasks.length === 0 && <div className="state-page">暂无生成任务。</div>}
 
@@ -211,7 +213,7 @@ export function GenerationTasksPage() {
                     <td><span className="generation-task-id" title={task.id}>{task.id}</span></td>
                     <td><span title={task.type}>{TASK_TYPE_OPTIONS.find(option => option.value === task.type)?.label ?? task.type}</span></td>
                     <td><GenerationStatus status={task.status} /></td>
-                    <td><GenerationProgress value={task.progress} status={task.status} /></td>
+                    <td><GenerationProgress value={task.progress} status={task.status} progressInfo={task.progressInfo} /></td>
                     <td>
                       <div>{task.productId || '—'}</div>
                       <small>{task.videoId || ''}</small>

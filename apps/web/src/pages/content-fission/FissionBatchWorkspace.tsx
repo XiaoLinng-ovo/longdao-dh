@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronLeft, ChevronRight, Layers, Pause, Play, Plus, RotateCcw, ScanSearch, Square } from 'lucide-react';
@@ -35,6 +36,7 @@ export function FissionBatchWorkspace({state,notify}:Props) {
   const [view,setView]=useState<'current'|'all'>('current');
   const [busy,setBusy]=useState(false), [error,setError]=useState(''),[plan,setPlan]=useState<BatchPlan|null>(null);
   const [saveState,setSaveState]=useState('');
+  const [operation,setOperation]=useState<{title:string;stage?:BatchStage}|null>(null);
   const dialogRef=useRef<HTMLElement>(null),cancelRef=useRef<HTMLButtonElement>(null);
   const busyRef=useRef(busy);busyRef.current=busy;
   useEffect(()=>{
@@ -88,9 +90,11 @@ export function FissionBatchWorkspace({state,notify}:Props) {
     const beforeUnload=(e:BeforeUnloadEvent)=>{if(unsavedChild.current||pending.current.size){e.preventDefault();e.returnValue='';}};
     window.addEventListener('beforeunload',beforeUnload);return()=>window.removeEventListener('beforeunload',beforeUnload);
   },[]);
-  const perform=async(run:()=>Promise<void>)=>{
-    if(busy)return;setBusy(true);setError('');
-    try{await flush();await run();}catch(e){setError(e instanceof Error?e.message:'操作失败');}finally{setBusy(false);}
+  const perform=async(run:()=>Promise<void>,feedback:{title:string;stage?:BatchStage}={title:'正在保存并同步批次'})=>{
+    if(busyRef.current)return;
+    busyRef.current=true;setBusy(true);setOperation(feedback);setError('');
+    try{await flush();await run();}catch(e){setError(e instanceof Error?e.message:'操作失败');}
+    finally{busyRef.current=false;setBusy(false);setOperation(null);}
   };
   const selectItem=(next:string)=>void perform(async()=>{
     if(unsavedChild.current)throw new Error('当前商品资料或口播有未保存修改，请先保存后再切换素材');
@@ -101,7 +105,7 @@ export function FissionBatchWorkspace({state,notify}:Props) {
     if(!batchRef.current||!itemIds.length)return;
     const next=await fissionBatchApi.plan(batchRef.current.id,stage,itemIds,crypto.randomUUID());
     setPlan(next);
-  });
+  },{stage,title:stage==='prepare'?'正在核对分析素材':stage==='storyboard'?'正在准备分镜任务':stage==='generate'?'正在核对视频生成计划':'正在核对失败任务'});
   const sourceQuery=useQuery({queryKey:[...key,'source',item?.sourceVideoId,item?.productId],
     queryFn:()=>apiClient.videos.getFissionSource(item!.sourceVideoId,[item!.productId]),enabled:Boolean(item?.productId&&item.source?.available),retry:false});
   const productIds=[...new Set(batch?.items.map(i=>i.productId).filter(Boolean)??[])];
@@ -121,7 +125,7 @@ export function FissionBatchWorkspace({state,notify}:Props) {
   });
   const control=(action:'pause'|'resume'|'stop'|'retry')=>void perform(async()=>{if(batchRef.current)update(await fissionBatchApi.control(batchRef.current.id,action,action==='retry'?selectionIds:undefined));});
   if(!ids.length)return <section className="state-page"><h2>尚未选择短视频素材</h2><button className="btn primary" onClick={()=>navigate('/video-materials')}>选择素材</button></section>;
-  if(!batch)return <section className="state-page" role={restored.isError?'alert':'status'}>{restored.isError?restored.error.message:'正在恢复裂变批次…'}{restored.isError&&<div className="inline-actions"><button className="btn outline" onClick={()=>void restored.refetch()}>重试</button><button className="btn primary" onClick={()=>navigate('/video-materials')}>重新选择素材</button></div>}</section>;
+  if(!batch)return <section className="state-page" role={restored.isError?'alert':undefined}>{restored.isError?restored.error.message:<OperationProgress title="正在恢复裂变批次…" />}{restored.isError&&<div className="inline-actions"><button className="btn outline" onClick={()=>void restored.refetch()}>重试</button><button className="btn primary" onClick={()=>navigate('/video-materials')}>重新选择素材</button></div>}</section>;
   const currentBusy=Boolean(item?.tasks.some(t=>['running','queued'].includes(t.status)));
   const focusedPosition=batch.items.findIndex(i=>i.id===item?.id);
   const taskSnapshot=item?.tasks.filter(t=>t.status==='succeeded').map(t=>t.id).join(':')??'';
@@ -142,6 +146,8 @@ export function FissionBatchWorkspace({state,notify}:Props) {
       <label className="batch-mobile-source">当前素材<select value={item?.id} onChange={e=>selectItem(e.target.value)}>{batch.items.map(i=><option value={i.id} key={i.id}>{i.position+1}. {i.source?.title} · {labels[i.state]}</option>)}</select></label>
       {item&&<label className="batch-mobile-include"><input type="checkbox" checked={selectionIds.includes(item.id)} onChange={e=>setSelected(e.target.checked?[...selectionIds,item.id]:selectionIds.filter(id=>id!==item.id))}/>将当前素材纳入批量操作</label>}
     </section>
+    <OperationProgress active={Boolean(operation)&&!plan} title={operation?.title??''} />
+    <OperationProgress active={!busy&&['保存中','待保存'].includes(saveState)} title="正在保存裂变配置" />
     <div className="batch-toolbar" aria-label="批量操作">
       {(batch.stopped||batch.completed===batch.planned)&&<button className="btn outline" disabled={busy} onClick={()=>void perform(async()=>{
         const next=await fissionBatchApi.restore(ids,crypto.randomUUID(),undefined,undefined,true);update(next);setActiveBatchId(next.id);setActiveId(undefined);setSelected(null);setPlan(null);
@@ -160,13 +166,14 @@ export function FissionBatchWorkspace({state,notify}:Props) {
     {item&&<ContentFissionPage key={restoreKey} count={item.count} approved={false} persistedFission={item.draft} productId={item.productId} videoId={item.sourceVideoId}
       sourceMaterial={sourceQuery.data?.material} sourceLoading={sourceQuery.isPending&&Boolean(item.source?.available)} sourceError={item.source?.available?sourceQuery.error?.message??'':'原视频文件缺失，请返回素材页补充文件'}
       generatedMaterials={[]} onFissionChange={draftChanged} onDraftChange={draftChanged} onUnsavedChange={dirty=>{unsavedChild.current=dirty;}} onCountChange={count=>setCount(count,[item.id])} onApprovedChange={()=>undefined} onNotify={notify} onPushToAdflow={()=>undefined}
-      batchActions={{busy:currentBusy||busy||batch.paused||batch.stopped,tasks:item.tasks,paused:batch.paused,storyboardConfirmed:item.storyboardConfirmed,saveStoryboard:(detail)=>draftChanged({storyboardOutput:detail as unknown as Record<string, unknown>,storyboard:true}),confirmStoryboard:boardConfirmed,analyze:()=>prepare('prepare',[item.id]),storyboard:()=>prepare('storyboard',[item.id]),generate:()=>prepare('generate',[item.id])}} />}
+      batchActions={{pendingStage:busy?operation?.stage:undefined,busy:currentBusy||busy||batch.paused||batch.stopped,tasks:item.tasks,paused:batch.paused,storyboardConfirmed:item.storyboardConfirmed,saveStoryboard:(detail)=>draftChanged({storyboardOutput:detail as unknown as Record<string, unknown>,storyboard:true}),confirmStoryboard:boardConfirmed,analyze:()=>prepare('prepare',[item.id]),storyboard:()=>prepare('storyboard',[item.id]),generate:()=>prepare('generate',[item.id])}} />}
     <div className="batch-result-tabs" role="tablist" aria-label="成片范围"><button role="tab" aria-selected={view==='current'} onClick={()=>setView('current')}>当前素材结果</button><button role="tab" aria-selected={view==='all'} onClick={()=>setView('all')}>全部成片 ({outputs.length})</button></div>
     <FissionResults results={[]} serverMode generatedMaterials={visibleOutputs} onNotify={notify} onPush={()=>undefined} onExportJson={()=>{const blob=new Blob([JSON.stringify(visibleOutputs,null,2)],{type:'application/json'});saveExport(blob,'批次素材.json');}} />
     {plan&&<div className="batch-modal-backdrop"><section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="batch-plan-title" className="batch-plan-dialog"><h3 id="batch-plan-title">{plan.stage==='retry'?'确认恢复失败任务':plan.stage==='generate'?'确认批量视频生成':plan.stage==='storyboard'?'确认分镜生成':'确认素材分析'}</h3>
       <dl><div><dt>本次素材</dt><dd>{new Set(plan.specs.map(s=>s.itemId)).size} 条</dd></div><div><dt>{plan.stage==='generate'?'成片总数':'阶段任务'}</dt><dd>{plan.stage==='generate'?plan.total:plan.specs.length}</dd></div>{plan.stage==='generate'&&<div><dt>每条时长</dt><dd>{plan.durationSeconds} 秒</dd></div>}{plan.available!==null&&<><div><dt>最多预占算力</dt><dd>{plan.maxCredits} 点</dd></div><div><dt>当前可用</dt><dd>{plan.available} 点</dd></div></>}</dl>
       <ul>{[...new Set(plan.specs.map(s=>s.itemId))].map(id=><li key={id}>素材 {(batch.items.find(i=>i.id===id)?.position??0)+1}：{plan.stage==='generate'?plan.specs.filter(s=>s.itemId===id).length+' 版':batch.items.find(i=>i.id===id)?.source?.title}</li>)}</ul>
       {plan.skipped.length>0&&<div className="batch-plan-skipped"><strong>未纳入本次</strong>{plan.skipped.map(s=><p key={s.itemId}>素材 {(batch.items.find(i=>i.id===s.itemId)?.position??0)+1}：{s.reason}</p>)}</div>}
+      <OperationProgress active={busy} title="正在提交并启动批次任务" />
       <footer><button ref={cancelRef} className="btn outline" disabled={busy} onClick={()=>setPlan(null)}>取消</button><button className="btn primary" disabled={busy||!plan.specs.length} onClick={()=>void perform(async()=>{update(await fissionBatchApi.commit(batch.id,plan.operationId));setPlan(null);notify('已确认并加入批次队列');})}><Check size={16}/>{busy?'提交中…':'确认并开始'}</button></footer>
     </section></div>}
   </div>;

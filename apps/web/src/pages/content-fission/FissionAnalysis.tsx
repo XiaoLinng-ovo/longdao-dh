@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { Card } from '../../components/ui';
 import type { ReactNode } from 'react';
 import type { AnalysisDraft } from '../../app/types';
@@ -29,7 +30,7 @@ type Props = {
 export function FissionAnalysis({ frame, analysis, metadataOnly = false, frames = [], visualEvidence = false, sourceMaterial, sourceLoading = false, selectedVideoCount = 1, status = '', activity, error = '', disabled = false, setFrame, setAnalysis, analysisLoading = false, onAnalyze, onSave, onCancel }: Props) {
   const preview = frames[frame] ?? frames[0];
   return <Card title={metadataOnly ? '源视频素材信息分析' : '原视频关键帧分析'} >
-    {activity}
+    {activity ?? <OperationProgress active={analysisLoading || sourceLoading} title="正在分析原视频画面" />}
     {status && <p className="fission-analysis-status" role="status" data-testid="content.analysis.status">{status}</p>}
     {error && <div className="form-error" role="alert">{error}</div>}
     <div className="analysis-grid">

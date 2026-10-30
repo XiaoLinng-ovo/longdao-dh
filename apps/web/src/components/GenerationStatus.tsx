@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import { CheckCircle2, Circle, Clock3, LoaderCircle, XCircle } from 'lucide-react';
 import '../styles/task-monitor.css';
+import { LoadingProgress } from './LoadingProgress';
+import { taskProgress } from './task-progress';
 
 const states = {
   queued: { label: '排队中', Icon: Clock3 },
@@ -27,12 +29,10 @@ export function GenerationStatus({ status, children }: { status: string; childre
   </span>;
 }
 
-export function GenerationProgress({ value, status }: { value: number; status: string }) {
-  const width = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+export function GenerationProgress({ status, progressInfo }: { value: number; status: string; progressInfo?: unknown }) {
+  const { value, label } = taskProgress({ status, progressInfo });
   return <div className="run-progress" data-run-state={status}>
-    <span className="run-progress-track" role="progressbar" aria-label="生成进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={width}>
-      <span style={{ width: `${width}%` }} />
-    </span>
-    <span className="run-progress-value">{value}%</span>
+    <LoadingProgress value={value} label="生成进度" active={status === 'running' || status === 'queued'} compact showValue={false} />
+    <span className="run-progress-value" title={label}>{value === null || status === 'queued' ? label : value + '%'}{value !== null && status === 'running' && <small>{label}</small>}</span>
   </div>;
 }

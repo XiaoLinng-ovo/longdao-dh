@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useRef, useState } from 'react';
 import { ScanText, Trash2 } from 'lucide-react';
 import { FissionScriptTable } from './FissionScriptTable';
@@ -57,6 +58,7 @@ export function TranscriptReviewPanel({ taskId, review, sourceUrl, busy, onConfi
         <button type="button" className="btn primary small" disabled={disabled || !valid || (active.confirmed && !dirty)} onClick={() => void confirm()}>{saving ? '正在确认…' : '确认文字并保存'}</button>
       </div>
     </div>
+    <OperationProgress active={checking || saving} title={checking ? '正在核查品牌、错字与语句' : '正在确认并保存口播文字'} />
     {active.proofread && <details className="transcript-proofread-report">
       <summary>{active.proofread.status === 'completed' ? 'AI 核查完成' : 'AI 核查未完成'} · {active.proofread.corrections.length} 处修正 · {active.proofread.issues.length} 项待核实</summary>
       <div className="transcript-proofread-content">

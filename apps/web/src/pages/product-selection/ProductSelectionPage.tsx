@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Product, ProductFilters, ProductSelectionCategories, ProductSelectionFilterOptions, ProductSelectionPage as ProductSelectionPageResult, ProductSelectionSnapshot } from '../../features/workspace/types';
 import { apiClient } from '../../services/api-client';
@@ -118,8 +119,9 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
   const selectionScopeKey = useMemo(() => JSON.stringify(filters), [filters]);
   const platformState = useOptionalPlatformState();
   const startAction = platformState?.startAction ?? (() => undefined);
-  const updateAction = platformState?.updateAction ?? (() => undefined);
-  const finishAction = platformState?.finishAction ?? (() => undefined);
+  const finishAction = platformState?.finishAction;
+  const selectionAction = useRef(false);
+  useEffect(() => () => { if (selectionAction.current) { selectionAction.current = false; finishAction?.(); } }, [finishAction]);
 
   useEffect(() => {
     let active = true;
@@ -188,9 +190,13 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
         // 真实数据源未配置时必须明确告知，禁止伪装成“暂无数据”。
         setError(reason instanceof Error && reason.message ? `商品数据暂时无法加载：${reason.message}` : '商品数据暂时无法加载，请稍后重试。');
       })
-      .finally(() => { if (active) setLoading(false); });
+      .finally(() => {
+        if (!active) return;
+        setLoading(false);
+        if (selectionAction.current) { selectionAction.current = false; finishAction?.(); }
+      });
     return () => { active = false; };
-  }, [filters, listProducts, page, started, productsReloadKey]);
+  }, [filters, listProducts, page, started, productsReloadKey, finishAction]);
 
   // Changing filters/reloading/unmounting invalidates any in-flight bulk request.
   useEffect(() => {
@@ -309,10 +315,11 @@ export function ProductSelectionPage({ selectedProductIds, listProducts = apiCli
       onPriceRangeChange={(value) => { setPriceRange(value); logOperation('product.filter.gmv', value); }}
       onKeywordChange={setKeyword} onClearCategory={() => { resetCategory(); logOperation('product.filter.category.clear'); }}
     />
-    <ProductStartCard category={industry} onStart={async () => { startAction('正在开始选品', '正在加载商品池并同步当前筛选条件…'); updateAction(38, '正在读取商品数据…'); setStarted(true); setProductsReloadKey((value) => value + 1); logOperation('product.start'); await new Promise<void>((resolve) => window.setTimeout(resolve, 650)); updateAction(88, '正在整理商品列表…'); finishAction(); }} />
+    <ProductStartCard category={industry} onStart={() => { selectionAction.current = true; startAction('正在开始选品', '正在读取商品数据…'); setStarted(true); setProductsReloadKey((value) => value + 1); logOperation('product.start'); }} />
     {started && <>
       <ProductGrid products={products} selectedProductIds={selectedProductIds} period={period} leaderboard={leaderboard} loading={loading} error={error} fallback={fallback} fallbackReason={fallbackReason} total={total} page={page} totalPages={totalPages} onPageChange={setPage} onToggleProduct={toggleProduct} />
-      <section className="snapshot-panel"><div className="inline-actions"><strong>选品快照</strong><button type="button" className="btn outline" onClick={loadSnapshots} disabled={snapshotsLoading}>{snapshots.length ? '刷新优选快照' : '加载优选快照'}</button></div>{snapshotsError && <div className="empty error" role="alert">{snapshotsError}</div>}{snapshots.length > 0 && <div className="tag-list">{snapshots.map((snapshot) => <button key={snapshot.id} type="button" className="tag" onClick={() => changeSelection(snapshot.productIds)}>{snapshot.name ?? snapshot.createdAt} · {snapshot.productIds.length} 个商品</button>)}{onApplySnapshot && snapshots.map((snapshot) => <button key={`apply-${snapshot.id}`} type="button" className="tag primary" onClick={() => onApplySnapshot(snapshot.productIds)} data-testid={`product.snapshot.apply.${snapshot.id}`}>进入素材推荐 · {snapshot.productIds.length} 个商品</button>)}</div>}</section>
+      <OperationProgress active={savingSnapshot || snapshotsLoading || selectAllLoading} title={savingSnapshot ? '正在保存选品快照' : snapshotsLoading ? '正在加载选品快照' : '正在读取当前榜单全部商品'} />
+    <section className="snapshot-panel"><div className="inline-actions"><strong>选品快照</strong><button type="button" className="btn outline" onClick={loadSnapshots} disabled={snapshotsLoading}>{snapshots.length ? '刷新优选快照' : '加载优选快照'}</button></div>{snapshotsError && <div className="empty error" role="alert">{snapshotsError}</div>}{snapshots.length > 0 && <div className="tag-list">{snapshots.map((snapshot) => <button key={snapshot.id} type="button" className="tag" onClick={() => changeSelection(snapshot.productIds)}>{snapshot.name ?? snapshot.createdAt} · {snapshot.productIds.length} 个商品</button>)}{onApplySnapshot && snapshots.map((snapshot) => <button key={`apply-${snapshot.id}`} type="button" className="tag primary" onClick={() => onApplySnapshot(snapshot.productIds)} data-testid={`product.snapshot.apply.${snapshot.id}`}>进入素材推荐 · {snapshot.productIds.length} 个商品</button>)}</div>}</section>
       {selectAllError && <div className="empty error" role="alert">{selectAllError}</div>}
       <ProductConfirmBar selectedCount={selectedProductIds.length} saving={savingSnapshot} snapshotSaved={snapshotSaved} allSelected={allSelectedForCurrentLeaderboard} selectAllLoading={selectAllLoading} selectAllDisabled={loading || Boolean(error) || total === 0} onSelectAll={selectAllCurrentLeaderboard} onSaveSnapshot={saveSnapshot} onConfirm={onConfirm} />
     </>}

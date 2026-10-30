@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { Workflow, WorkflowStepRecord } from '@longdao/contracts';
@@ -122,6 +123,7 @@ export function WorkflowCenterPage() {
 
   return (
     <div className="page-card">
+      <OperationProgress active={createWorkflowMutation.isPending} title="正在创建并启动工作流" />
       <div className="page-header">
         <div>
           <span className="eyebrow">工作流中心</span>
@@ -165,7 +167,7 @@ export function WorkflowCenterPage() {
         </div>
       )}
 
-      {workflowsQuery.isLoading && <div className="state-page" role="status">正在加载工作流...</div>}
+      {workflowsQuery.isLoading && <OperationProgress title="正在加载工作流..." />}
       {workflowsQuery.isError && !workflowsQuery.isLoading && <div className="state-page error" role="alert">工作流暂时无法加载，请稍后重试。</div>}
       {!workflowsQuery.isLoading && !workflowsQuery.isError && workflows.length === 0 && <div className="state-page">暂无工作流任务。</div>}
       {error && <div className="state-page error" role="alert">{error}</div>}

@@ -1,3 +1,4 @@
+import { OperationProgress } from '../components/OperationProgress';
 import { advertisingEnabled, isHiddenModulePath } from './module-visibility';
 import { lazy, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
@@ -57,7 +58,7 @@ export function PlatformRouter() {
   }, [isServerMode, session?.role, setRole, status]);
 
   if (status !== 'authenticated') {
-    if (status === 'checking') return <div className="state-page"><span className="state-icon">⌛</span><h2>正在连接服务</h2><p>正在校验登录会话…</p></div>;
+    if (status === 'checking') return <div className="state-page"><OperationProgress title="正在连接服务" detail="正在校验登录会话…" /></div>;
     if (location.pathname !== '/') return <Navigate to="/" replace />;
     return <ServerLogin />;
   }
@@ -70,7 +71,7 @@ export function PlatformRouter() {
 
   return <AppShell role={accountRole} state={state} notify={notify} resetPlatformState={reset}>
     <CreditConfirmation />
-    <ActionProgressOverlay open={Boolean(actionProgress)} title={actionProgress?.title ?? ''} detail={actionProgress?.detail} progress={actionProgress?.progress ?? 0} />
+    <ActionProgressOverlay open={Boolean(actionProgress)} title={actionProgress?.title ?? ''} detail={actionProgress?.detail} progress={actionProgress?.progress ?? null} />
     {toast && <div className="toast" role="status">{toast}</div>}
     <Routes>
       <Route path="/billing" element={<BillingPage />} />

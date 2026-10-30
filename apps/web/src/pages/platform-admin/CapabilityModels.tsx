@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Save } from 'lucide-react';
@@ -48,6 +49,7 @@ export function CapabilityModelForm({ config, onSaved }: { config: PlatformAiCap
 
   return <form className="platform-admin-capability" onSubmit={submit} onChange={() => setMessage('')} aria-label={`${label.title}配置`}>
     <header className="platform-admin-capability-heading"><div><h4>{label.title}</h4><span>{config.enabled ? '专用共享已启用' : '专用共享未启用'}{enabled !== config.enabled ? enabled ? '（启用待保存）' : '（停用待保存）' : ''} · {label.protocol}</span></div><label className="platform-admin-capability-toggle"><input type="checkbox" checked={enabled} disabled={save.isPending} onChange={event => { setEnabled(event.target.checked); setMessage(''); }} aria-label={`允许其他用户共用${label.title}`} />允许其他用户共用</label></header>
+    <OperationProgress active={save.isPending} title={'正在保存' + label.title + '配置'} />
     <fieldset className="platform-admin-config" disabled={save.isPending}>
       <label className="platform-admin-source"><span>已有模型连接</span><select value={sourceConfigId} onChange={event => selectSource(event.target.value)}>
         <option value="">{config.configured ? '平台已保存配置 / 手动填写' : '手动填写'}</option>

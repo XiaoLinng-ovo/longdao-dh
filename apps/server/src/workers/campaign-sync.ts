@@ -77,7 +77,7 @@ export async function processCampaignSyncJob(job: Job<CampaignSyncPayload>) {
     });
 
     await setCampaignSyncStatus(campaignId, workspaceId, 'syncing');
-    await job.updateProgress(10);
+    await job.updateProgress(0);
 
     await withTransaction(async (client) => {
       await upsertCampaignMetrics(

@@ -101,6 +101,7 @@ async function job(response: Response): Promise<VideoJob> {
 export async function generateOriginalClip(input: {
   config: VideoConfig; prompt: string; reference: Buffer; seconds: number; existingJobId?: string;
   onSubmitted: (id: string) => Promise<void>; onProgress?: () => Promise<void>;
+  onProviderProgress?: (value: number | null) => Promise<void>;
   pollIntervalMs?: number; timeoutMs?: number; retryDelayMs?: number; requestTimeoutMs?: number;
 }) {
   exactVideoClipSeconds(input.seconds, input.config.model);
@@ -127,12 +128,18 @@ export async function generateOriginalClip(input: {
     current = await request(input.config, '', { ...options, stage: 'submit', body: form }, job);
     await input.onSubmitted(current.id);
   }
+  const reportProgress = async (value: VideoJob) => {
+    const progress = typeof value.progress === 'number' && Number.isFinite(value.progress) && value.progress >= 0 && value.progress <= 100 ? value.progress : null;
+    await input.onProviderProgress?.(progress);
+  };
   checkDuration(current);
+  await reportProgress(current);
   while (current.status !== 'completed' && current.status !== 'failed') {
     if (Date.now() >= options.deadline) throw timeoutError('poll');
     await sleep(Math.min(input.pollIntervalMs ?? 4000, options.deadline - Date.now()));
     current = await request(input.config, '/' + encodeURIComponent(current.id), { ...options, stage: 'poll' }, job);
     checkDuration(current);
+    await reportProgress(current);
   }
   if (current.status === 'failed') {
     throw new VideoProviderError('VIDEO_PROVIDER_JOB_FAILED', '视频服务生成该镜头失败，请检查模型限制；不会使用参考视频画面代替', 'poll');

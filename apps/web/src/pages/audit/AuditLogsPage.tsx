@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 import type { RbacAuditLogListInput } from '../../features/workspace/types';
 import { useAuditLogsQuery } from '../../services/data/query-hooks';
@@ -47,7 +48,7 @@ export function AuditLogsPage() {
         <button className="btn.primary" type="submit">筛选日志</button>
       </form>
 
-      {query.isLoading && <div className="state-page" role="status">正在加载审计日志...</div>}
+      {query.isLoading && <OperationProgress title="正在加载审计日志..." />}
       {query.isError && !query.isLoading && <div className="state-page error" role="alert">审计日志暂时无法加载，请稍后重试。</div>}
       {!query.isLoading && !query.isError && logs.length === 0 && <div className="state-page">暂无审计日志。</div>}
 

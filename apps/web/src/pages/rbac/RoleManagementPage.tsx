@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 
 const DEFAULT_WORKSPACE_ID = '20000000-0000-0000-0000-000000000001';
@@ -71,6 +72,7 @@ export function RoleManagementPage() {
 
   return (
     <div className="page-card">
+      <OperationProgress active={createRoleMutation.isPending || createBindingMutation.isPending} title="正在保存角色权限" />
       <div className="page-header">
         <div>
           <span className="eyebrow">权限管理</span>
@@ -100,7 +102,7 @@ export function RoleManagementPage() {
         <button className="btn.primary" type="submit" disabled={createRoleMutation.isPending}>{createRoleMutation.isPending ? '创建中...' : '创建角色'}</button>
       </form>
 
-      {rolesQuery.isLoading && <div className="state-page" role="status">正在加载角色...</div>}
+      {rolesQuery.isLoading && <OperationProgress title="正在加载角色..." />}
       {rolesQuery.isError && !rolesQuery.isLoading && <div className="state-page error" role="alert">角色列表暂时无法加载，请稍后重试。</div>}
       {!rolesQuery.isLoading && !rolesQuery.isError && roles.length === 0 && <div className="state-page">暂无角色。</div>}
 
@@ -146,7 +148,7 @@ export function RoleManagementPage() {
         <button className="btn.primary" type="submit" disabled={createBindingMutation.isPending}>{createBindingMutation.isPending ? '创建中...' : '创建绑定'}</button>
       </form>
 
-      {bindingsQuery.isLoading && <div className="state-page" role="status">正在加载角色绑定...</div>}
+      {bindingsQuery.isLoading && <OperationProgress title="正在加载角色绑定..." />}
       {bindingsQuery.isError && !bindingsQuery.isLoading && <div className="state-page error" role="alert">角色绑定暂时无法加载，请稍后重试。</div>}
       {!bindingsQuery.isLoading && !bindingsQuery.isError && bindings.length === 0 && <div className="state-page">暂无角色绑定。</div>}
 

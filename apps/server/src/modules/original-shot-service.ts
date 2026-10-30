@@ -9,7 +9,7 @@ import {generateOriginalClip,type VideoConfig} from '../infrastructure/ai-provid
 import {originalClipSeconds,type OriginalShot,type ProductBrief} from '../infrastructure/original-plan.js';
 import {exactVideoClipSeconds} from '../infrastructure/ai-providers/video-duration.js';
 
-export async function originalShot(input:{workspaceId:string;taskId:string;variantIndex:number;shot:OriginalShot;brief:ProductBrief;reference:Buffer;config:VideoConfig;onProgress:()=>Promise<void>}) {
+export async function originalShot(input:{workspaceId:string;taskId:string;variantIndex:number;shot:OriginalShot;brief:ProductBrief;reference:Buffer;config:VideoConfig;onProgress:()=>Promise<void>;onProviderProgress?:(value:number|null)=>Promise<void>}) {
   const {workspaceId,taskId,variantIndex,shot}=input;
   const legacyHash=createHash('sha256').update(JSON.stringify({shot,brief:input.brief,model:input.config.model,configId:input.config.configId,size:input.config.size})).digest('hex');
   const requestedSeconds=originalClipSeconds(shot.durationSeconds);
@@ -24,7 +24,7 @@ export async function originalShot(input:{workspaceId:string;taskId:string;varia
   if(state.assetId){const a=(await query<{bucket:string;objectKey:string}>(`SELECT bucket,object_key AS "objectKey" FROM assets WHERE id=$1 AND workspace_id=$2 AND status='ready' AND deleted_at IS NULL`,[state.assetId,workspaceId]))?.rows[0];if(!a)throw new Error('已生成镜头已被移除，请创建新任务');return{bytes:await storage.readObject(a.bucket,a.objectKey,100*1024*1024),providerJobId:state.providerJobId!,generatedAssetId:state.assetId,generatedSeconds:clipSeconds};}
   if(!inserted?.rowCount&&!state.providerJobId)throw new Error('上次镜头提交结果不明确，为避免重复付费，请检查服务商任务后创建新任务');
   const prompt=JSON.stringify({instruction:'Create a NEW product advertising shot. Preserve the exact product identity from the product reference image. No subtitles, text overlays, logos added, dialogue or voiceover. Do not recreate another creator or existing reference footage.',product:{name:input.brief.name,appearance:input.brief.appearance,facts:shot.factIds.map(i=>input.brief.facts[i-1]),prohibitedClaims:input.brief.prohibitedClaims},scene:shot.videoPrompt,visual:shot.visual});
-  const clip=await generateOriginalClip({config:input.config,prompt,reference:input.reference,seconds:clipSeconds,existingJobId:state.providerJobId??undefined,onProgress:input.onProgress,onSubmitted:async id=>{await query(`UPDATE fission_original_shots SET provider_job_id=$5,updated_at=now() WHERE workspace_id=$1 AND task_id=$2 AND variant_index=$3 AND shot_index=$4`,[workspaceId,taskId,variantIndex,shot.index,id]);}});
+  const clip=await generateOriginalClip({config:input.config,prompt,reference:input.reference,seconds:clipSeconds,existingJobId:state.providerJobId??undefined,onProgress:input.onProgress,onProviderProgress:input.onProviderProgress,onSubmitted:async id=>{await query(`UPDATE fission_original_shots SET provider_job_id=$5,updated_at=now() WHERE workspace_id=$1 AND task_id=$2 AND variant_index=$3 AND shot_index=$4`,[workspaceId,taskId,variantIndex,shot.index,id]);}});
   const directory = await mkdtemp(join(tmpdir(), 'longdao-shot-check-'));
   try {
     const path = join(directory, 'scene.mp4');

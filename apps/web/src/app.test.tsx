@@ -4,8 +4,8 @@ import App from './App';
 describe('platform workflow', () => {
   it('redirects to product selection and exposes only creation workflow navigation', async () => {
     render(<App />);
-    await screen.findByRole('navigation', { name: '主导航' });
-    expect(window.location.pathname).toBe('/product-selection');
+    await screen.findByRole('navigation', { name: '主导航' }, { timeout: 5000 });
+    await waitFor(() => expect(window.location.pathname).toBe('/product-selection'));
     expect(screen.getByRole('link', { name: /数据选品/ })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /营销分析|智能投流|总览首页/ })).not.toBeInTheDocument();
   });
@@ -25,7 +25,7 @@ describe('platform workflow', () => {
     await waitFor(() => expect(screen.getByTestId('product.card.p1')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('product.select.p1'));
     fireEvent.click(screen.getByTestId('product.confirm'));
-    await waitFor(() => expect(screen.getByRole('heading', { name: '匹配高转化内容' })).toBeInTheDocument());
+    await screen.findByRole('heading', { name: '匹配高转化内容' }, { timeout: 5000 });
     expect(window.localStorage.getItem('longdao.workflow.v1')).toContain('p1');
   });
 

@@ -11,23 +11,18 @@
 .fission-stage-heading > svg { flex-shrink: 0; }
 .fission-stage-heading strong { font-size: 14px; font-weight: 650; }
 .fission-stage-heading > span { color: #52776f; font-size: 12px; }
-.fission-stage-heading > b { margin-left: auto; font-size: 16px; font-variant-numeric: tabular-nums; }
-.fission-stage-progress { position: relative; height: 7px; margin-top: 20px; border-radius: 4px; background: #dbeae6; }
-.fission-stage-progress > span { display: block; height: 100%; border-radius: inherit; background: #438f84; transition: width 350ms ease; }
-.fission-stage-progress > i { position: absolute; top: -20px; transform: translateX(-50%); transition: left 350ms ease; }
-.fission-stage-progress > i svg { display: block; animation: fission-phone-sway 800ms ease-in-out infinite alternate; }
+.fission-stage-heading > b { margin-left: auto; font-size: 14px; font-variant-numeric: tabular-nums; max-width: 100%; overflow-wrap: anywhere; }
+.fission-stage-detail { margin: 6px 0 0; font-size: 13px; }
 .stage-spinner { animation: fission-stage-spin 1s linear infinite; }
 .app .fission-stage-activity[data-state=queued] { background: #f6f8fa; border-color: #dce3e9; color: #566779; }
 .app .fission-stage-activity[data-state=failed] { background: #fff5f4; border-color: #edc7c5; color: #a3333b; }
 .app .fission-stage-activity[data-state=cancelled] { background: #f6f7f8; border-color: #dce0e4; color: #69717b; }
 .fission-stage-error { margin: 10px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 @keyframes fission-stage-spin { to { transform: rotate(360deg); } }
-@keyframes fission-phone-sway { from { transform: rotate(-12deg); } to { transform: rotate(12deg); } }
 @media (max-width: 640px) {
   .app .fission-stage-activity { padding: 12px 12px 16px; }
   .fission-stage-heading strong { font-size: 13px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .fission-stage-activity .stage-spinner, .fission-stage-progress > i svg { animation: none; }
-  .fission-stage-progress > span, .fission-stage-progress > i { transition: none; }
+  .fission-stage-activity .stage-spinner { animation: none; }
 }

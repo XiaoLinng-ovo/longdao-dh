@@ -1,4 +1,5 @@
 import type { Job } from 'bullmq';
+import { saveGenerationProgress } from './generation-progress.js';
 import type { PoolClient } from 'pg';
 import { isDatabaseConfigured, query, withTransaction } from '../infrastructure/postgres.js';
 import { generationTaskTypes, type GenerationTaskType } from '../modules/generation-state.js';
@@ -235,13 +236,15 @@ async function markProviderFailure(
   );
 }
 
-async function saveAnalysisProgress(taskId: string, workspaceId: string, progress: number, metadata: Record<string, unknown>) {
+async function saveAnalysisProgress(taskId: string, workspaceId: string, metadata: Record<string, unknown>) {
+  const stages: Record<string, string> = { reading: '读取原视频与抽帧', transcribing: '识别口播与时间戳', proofreading: '核查品牌名称、错字与语句逻辑', matching: '匹配镜头与卖点' };
+  metadata = { ...metadata, progressInfo: { kind: 'indeterminate', stage: stages[String(metadata.analysisStage)] ?? '正在分析原视频' } };
   const saved = await query(
     `UPDATE generation_tasks SET progress=$3,
        provider_result=COALESCE(provider_result,'{}'::jsonb) ||
          jsonb_build_object('metadata',COALESCE(provider_result->'metadata','{}'::jsonb) || $4::jsonb),
        updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status='running' RETURNING id`,
-    [taskId, workspaceId, progress, safeJsonStringify(metadata)],
+    [taskId, workspaceId, 0, safeJsonStringify(metadata)],
   );
   if (!saved?.rowCount) throw new Error('任务已停止，终止分析');
 }
@@ -376,7 +379,7 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
     `UPDATE generation_tasks
         SET status = 'running',
             started_at = now(),
-            progress = 10,
+            progress = 0,
             error_code = NULL,
             error_message = NULL,
             updated_at = now()
@@ -404,7 +407,8 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
     return { taskId, workspaceId, action: 'skipped' };
   }
 
-  await job.updateProgress(10);
+  await job.updateProgress(0);
+  await saveGenerationProgress(taskId, workspaceId, { kind: 'indeterminate', stage: '准备生成任务' });
 
   const stopHeartbeat = startGenerationHeartbeat(taskId, workspaceId, task.timeoutSeconds ?? 1800);
   try {
@@ -560,7 +564,7 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
         const source = isRecordLike(parameters.sourceVideo) ? parameters.sourceVideo : {};
         const sourceId = optionalString(task.videoId) ?? optionalString(source.id);
         if (!sourceId) throw Object.assign(new Error('未选择可读取的原视频素材'), { code: 'SOURCE_VIDEO_FILE_REQUIRED' });
-        if (parameters.transcribeAudio === true) await saveAnalysisProgress(taskId, workspaceId, 10, { analysisStage: 'reading', analysisEvidence: null, providerFailure: null });
+        await saveAnalysisProgress(taskId, workspaceId, { analysisStage: 'reading', analysisEvidence: null, providerFailure: null });
         const prepared = await prepareVideoFrameAnalysis(workspaceId, taskId, sourceId);
         task.inputAssetId = prepared.evidence.inputAssetId;
         task.videoId = prepared.evidence.videoId;
@@ -571,23 +575,22 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
           const binding = transcriptBinding(prepared.sourceBytes, prepared.evidence.videoId, prepared.evidence.inputAssetId, duration, config);
           const checkpoint = task.providerResult?.metadata?.transcriptCheckpoint;
           const cached = restoreTranscriptCheckpoint(checkpoint, binding, duration);
-          await saveAnalysisProgress(taskId, workspaceId, 20, { analysisStage: 'transcribing', transcriptCheckpoint: cached ? checkpoint : null });
+          await saveAnalysisProgress(taskId, workspaceId, { analysisStage: 'transcribing', transcriptCheckpoint: cached ? checkpoint : null });
           const speech = cached ? { audioAnalyzed: true, transcript: cached, asrTranscript: cached, transcriptReviewRequired: true, transcriptSource: 'asr' } : await collectTranscriptEvidence(prepared.sourceBytes, duration, config);
           analysisEvidence = { ...analysisEvidence, ...speech };
-          await saveAnalysisProgress(taskId, workspaceId, 25, {
+          await saveAnalysisProgress(taskId, workspaceId, {
             analysisStage: 'proofreading', analysisEvidence,
             transcriptCheckpoint: { binding, transcript: speech.asrTranscript }, transcriptReused: Boolean(cached),
           });
           const checked = await runTranscriptProofread({ workspaceId, taskId, transcript: speech.asrTranscript, product: context.product, video: context.video });
           analysisEvidence = { ...analysisEvidence, transcript: checked.transcript, transcriptProofread: checked.report, transcriptSource: 'proofread' };
-          await saveAnalysisProgress(taskId, workspaceId, 30, {
+          await saveAnalysisProgress(taskId, workspaceId, {
             analysisStage: 'matching', analysisEvidence,
             transcriptCheckpoint: { binding, transcript: speech.asrTranscript }, transcriptReused: Boolean(cached),
           });
         }
         generationParameters = { ...generationParameters, visualFrames: prepared.visualFrames, analysisEvidence };
-        await job.updateProgress(30);
-        await query("UPDATE generation_tasks SET progress=30,updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status='running'", [taskId, workspaceId]);
+        await saveGenerationProgress(taskId, workspaceId, { kind: 'indeterminate', stage: '等待视觉模型分析结果' });
       } catch (error) {
         const errorCode = isRecordLike(error) ? optionalString(error.code) ?? 'VIDEO_FRAME_EXTRACTION_FAILED' : 'VIDEO_FRAME_EXTRACTION_FAILED';
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -608,6 +611,7 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
     generationParameters,
   );
 
+  await saveGenerationProgress(taskId, workspaceId, { kind: 'indeterminate', stage: jobType === 'frame-analysis' ? '等待视觉模型分析结果' : jobType === 'storyboard' ? '等待分镜生成结果' : '准备生成视频内容' });
   let result: AiGenerateResult;
   const originalResume = original && jobType !== 'storyboard' ? {
     productRevision: original.brief.revision,
@@ -654,9 +658,7 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
       : storyboard ? { status: 'succeeded', outputReferences: { structured: storyboard }, metadata: { storyboardTaskId: parameters.storyboardTaskId } }
       : original && ['storyboard', 'batch-fission'].includes(jobType)
         ? await generateOriginalPlans(aiProvider, generationInput, Number(parameters.count ?? 1), existingOriginalPlans, async index => {
-          const progress = Math.round(15 + 15 * (index - 1) / Number(parameters.count ?? 1));
-          const active = await query(`UPDATE generation_tasks SET progress=$3,updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status='running' RETURNING id`, [taskId, workspaceId, progress]);
-          if (!active?.rowCount) throw new Error('任务已停止，终止分镜生成');
+          await saveGenerationProgress(taskId, workspaceId, { kind: 'units', stage: '已收到分镜脚本', completed: index - 1, total: Number(parameters.count ?? 1), unit: '版' });
         })
         : await aiProvider.generate(generationInput);
   } catch (error) {
@@ -674,7 +676,7 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
     const errorCode = optionalString(metadata.errorCode) ?? 'AI_PROVIDER_FAILED';
     const detail = optionalString(metadata.errorMessage) ?? `AI provider "${provider}" returned a failed result`;
     const errorMessage = analysisEvidence?.audioAnalyzed === true ? `口播转写已保存，后续镜头匹配模型调用失败；可重试镜头匹配。${detail}` : detail;
-    if (jobType === 'frame-analysis') await saveAnalysisProgress(taskId, workspaceId, 30, { providerFailure: { errorCode, httpStatus: metadata.httpStatus, attempts: metadata.attempts } });
+    if (jobType === 'frame-analysis') await saveAnalysisProgress(taskId, workspaceId, { providerFailure: { errorCode, httpStatus: metadata.httpStatus, attempts: metadata.attempts } });
     await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, errorCode, errorMessage, result.providerRequestId);
     await job.log(`generation task ${taskId} provider failed result: ${errorCode}`);
     return { taskId, workspaceId, action: 'failed', errorCode, reason: errorMessage, provider, model };
@@ -708,6 +710,7 @@ export async function processGenerationJob(job: Job<GenerationJobPayload>) {
   const costAmountNumber = result.costAmountNumber ?? null;
   const costCurrency = result.costCurrency ?? 'CNY';
 
+  await saveGenerationProgress(taskId, workspaceId, { kind: 'indeterminate', stage: '校验生成内容与保存结果' });
   // 先持久化产物，再标记任务成功；避免媒体渲染或落库失败时仍显示 succeeded。
   try {
     if (originalResume) {
@@ -809,10 +812,19 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
       assertVideoPlanDurations(plans, videoModel);
       if(config){
         const reference=await prepareProductReference(original.images[0].bytes,config.size);let totalBytes=0;
+        const totalShots = plans.reduce((sum, plan) => sum + plan.shots.length, 0);
+        let completedShots = 0;
+        let currentPercent: number | undefined;
         for(const[index,plan]of plans.entries()){
-          let completed=0;
-          const onProgress=async()=>{const progress=Math.round(35+55*(index+completed/plan.shots.length)/plans.length);const r=await query(`UPDATE generation_tasks SET progress=$3,updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status='running' RETURNING id`,[taskId,workspaceId,progress]);if(!r?.rowCount)throw new Error('任务已停止，终止原创视频生成');};
-          const media=await renderOriginalScenes({shots:plan.shots,speech:original.speech,size:config.size,durationSeconds,onProgress,generate:async(shot)=>{const clip=await originalShot({workspaceId,taskId,variantIndex:index+1,shot,brief:original.brief,reference,config,onProgress});completed++;return clip;}});
+          const onProgress = async () => saveGenerationProgress(taskId, workspaceId, {
+            kind: 'units', stage: '镜头生成', completed: completedShots, total: totalShots, unit: '个', currentPercent,
+          });
+          const media=await renderOriginalScenes({shots:plan.shots,speech:original.speech,size:config.size,durationSeconds,onProgress,generate:async(shot)=>{
+            currentPercent = undefined; await onProgress();
+            const clip=await originalShot({workspaceId,taskId,variantIndex:index+1,shot,brief:original.brief,reference,config,onProgress,
+              onProviderProgress: async value => { currentPercent = value ?? undefined; await onProgress(); }});
+            completedShots++; currentPercent = undefined; await onProgress(); return clip;
+          }});
           totalBytes+=media.buffer.length;if(totalBytes>300*1024*1024)throw new Error('批量成片超过300MB，请减少版本');originalRendered.push(media);
         }
       }
@@ -832,18 +844,20 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
       if (new Set(plans.map(plan => JSON.stringify(plan))).size !== plans.length) throw new Error('模型返回重复脚本，请重新生成不同版本');
       if (row.taskType !== 'storyboard') {
         let totalBytes = 0;
+        const totalShots = plans.reduce((sum, shots) => sum + shots.length, 0);
+        let finishedShots = 0;
         for (const [index, shots] of plans.entries()) {
           const media = await renderSourceRemix({ source: remix.source.bytes, shots, speech: remix.speech, durationSeconds: params.durationSeconds === 5 ? 5 : undefined, onProgress: async (completed, total) => {
-            const progress = Math.round(35 + 55 * (index + completed / total) / plans.length);
-            const running = await query(`UPDATE generation_tasks SET progress=$3,updated_at=now() WHERE id=$1 AND workspace_id=$2 AND status='running' RETURNING id`, [taskId, workspaceId, progress]);
-            if (!running?.rowCount) throw new Error('任务已取消或停止，终止视频合成');
+            await saveGenerationProgress(taskId, workspaceId, { kind: 'units', stage: '已处理剪辑镜头', completed: finishedShots + completed, total: totalShots, unit: '个' });
           } });
           totalBytes += media.buffer.length;
           if (totalBytes > 300 * 1024 * 1024) throw new Error('批量成片超过 300MB，请减少版本数量');
           rendered.push(media);
+          finishedShots += shots.length;
         }
       }
     }
+    await saveGenerationProgress(taskId, workspaceId, { kind: 'indeterminate', stage: '保存生成结果与素材文件' });
     await withTransaction(async (client: PoolClient) => {
       const found = await client.query<GenerationTaskRow>(
         `SELECT id,

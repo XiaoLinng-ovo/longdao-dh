@@ -164,7 +164,10 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
       const current = found.rows[0];
       if (!current) throw new HttpError(404, 'TASK_NOT_FOUND');
       if (current.status !== 'running') throw new HttpError(409, 'INVALID_TRANSITION', 'progress can only be updated while running');
-      const updated = await client.query(`UPDATE generation_tasks SET progress=$3, updated_at=now() WHERE id=$1 AND workspace_id=$2 RETURNING ${fields}`, [current.id, user.workspaceId, progress]);
+      const info = { kind: 'units', stage: '任务执行进度', completed: progress, total: 100, unit: '' };
+      const updated = await client.query(`UPDATE generation_tasks SET progress=$3,
+        provider_result=jsonb_set(COALESCE(provider_result,'{}'::jsonb),'{metadata}',COALESCE(provider_result->'metadata','{}'::jsonb) || $4::jsonb),
+        updated_at=now() WHERE id=$1 AND workspace_id=$2 RETURNING ${fields}`, [current.id, user.workspaceId, progress, JSON.stringify({progressInfo: info})]);
       await audit(client, user.workspaceId, user.id, 'task.progress', 'generation_task', current.id, request.requestId);
       return updated.rows[0];
     });

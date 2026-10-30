@@ -2,7 +2,7 @@ import { billingRequest } from './billing-api';
 import type { PersistedFission } from '../app/types';
 
 export type BatchStage = 'prepare' | 'storyboard' | 'generate' | 'retry';
-export type BatchTask = { id:string; stage:string; variant:number; status:string; progress:number; error?:string; errorCode?:string };
+export type BatchTask = { id:string; stage:string; variant:number; status:string; progress:number; progressInfo?:unknown; error?:string; errorCode?:string };
 export type FissionBatchItem = { id:string; sourceVideoId:string; productId:string; position:number; count:number; revision:number;
   draft:PersistedFission; state:string; completed:number; readiness:string; storyboardToken:string|null; storyboardConfirmed:boolean;
   source?:{title:string;creatorName:string;platform:string;productName:string;available:boolean;metadata?:Record<string,unknown>}; tasks:BatchTask[] };

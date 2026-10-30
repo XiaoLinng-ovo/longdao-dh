@@ -148,6 +148,8 @@
 .app .run-monitor .run-progress[data-run-state="succeeded"] .run-progress-track > span { background: #42916a; }
 .app .run-monitor .run-progress[data-run-state="failed"] .run-progress-track > span { background: #c15a64; }
 .app .run-monitor .run-progress-value { color: #626b77; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.app .run-monitor .run-progress-value { max-width: 130px; white-space: normal; overflow-wrap: anywhere; }
+.run-progress-value small { display: block; font-size: inherit; }
 
 .app .card.generation-stage { min-width: 0; padding: 18px 20px; border: 1px solid #e4e6e9; border-radius: 6px; background: #fff; box-shadow: none; color: #252a31; }
 .app .card.generation-stage:hover { border-color: #e4e6e9; box-shadow: none; }

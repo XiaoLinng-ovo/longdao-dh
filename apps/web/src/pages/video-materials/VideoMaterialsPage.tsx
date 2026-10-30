@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { advertisingEnabled } from '../../app/module-visibility';
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
@@ -178,7 +179,7 @@ export function VideoMaterialsPage({
       {unmatchedProductCount > 0 && <p>未匹配商品：{unmatchedProductCount} 个</p>}
       {videos.length > 0 && visibleVideos.length === 0 && <p>当前筛选已隐藏 {videos.length} 条关联素材</p>}
     </div>}
-    {loading && !videos.length && <div className="empty" role="status">正在加载视频素材...</div>}
+    {loading && <OperationProgress title="正在加载视频素材..." detail={videos.length ? '已加载 ' + videos.length + ' 条，继续读取中' : undefined} />}
     {error && <div className="empty error" role="alert">{error}
         <p><button type="button" className="btn outline small" onClick={() => setReload(value => value + 1)}><RefreshCw size={14} aria-hidden="true" /> 重新加载</button></p>
         {matchingSelection && !approvedOnly && <p><button type="button" className="btn outline small" onClick={() => changeView('library')}>查看全部素材库</button></p>}

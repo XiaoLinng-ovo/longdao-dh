@@ -1,3 +1,5 @@
+import { useOperationFeedback } from '../../components/useOperationFeedback';
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import { advertisingEnabled } from '../../app/module-visibility';
 import { useQueryClient } from '@tanstack/react-query';
@@ -41,6 +43,7 @@ function Empty({ label }: { label: string }) {
 }
 
 export function ResourceCenterPage() {
+  const { operation, run } = useOperationFeedback();
   const { client } = usePlatformDataContext();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<ResourceTab>('categories');
@@ -128,6 +131,7 @@ export function ResourceCenterPage() {
         title="素材与选品资源"
       />
 
+      <OperationProgress active={uploading || Boolean(refundingId) || Boolean(operation)} title={uploading ? '正在上传视频并入库' : refundingId ? '正在处理退款' : operation} />
       <div className="tab-bar">
         {visibleTabs.map((key) => (
           <button key={key} className={'tab ' + (tab === key ? 'on' : '')} onClick={() => setTab(key)}>{tabLabels[key]}</button>
@@ -151,10 +155,10 @@ export function ResourceCenterPage() {
               value={objectKey}
               onChange={(event) => setObjectKey(event.target.value)}
             />
-            <button className="btn outline" onClick={() => void requestUploadUrl()} disabled={!objectKey.trim()}>申请上传授权</button>
+            <button className="btn outline" onClick={() => void run('正在申请上传授权', requestUploadUrl)} disabled={!objectKey.trim()}>申请上传授权</button>
             {uploadUrl && <span className="muted" role="status">上传地址已生成</span>}
           </div>
-          {assetsQuery.isLoading && <div className="empty" role="status">正在加载素材资产...</div>}
+          {assetsQuery.isLoading && <OperationProgress title="正在加载素材资产..." />}
           {assetsQuery.isError && !assetsQuery.isLoading && <div className="empty" role="alert">素材资产暂时无法加载，请稍后重试。</div>}
           {!assetsQuery.isLoading && !assetsQuery.isError && assetsQuery.data?.length === 0 && <Empty label="素材资产" />}
           {!assetsQuery.isLoading && !assetsQuery.isError && assetsQuery.data && assetsQuery.data.length > 0 && (
@@ -164,8 +168,8 @@ export function ResourceCenterPage() {
                 <tr key={asset.id}>
                   <td>{asset.id}</td><td>{asset.assetType}</td><td>{asset.mimeType}</td><td>{asset.byteSize.toLocaleString('zh-CN')}</td><td>{asset.durationSeconds}</td><td>{asset.status}</td><td>{asset.resourceCenterSaved ? '已保存' : '未保存'}</td><td>{asset.sourceAssetId}</td>
                   <td>
-                    {asset.status !== 'ready' && <button className="btn outline" onClick={() => void updateAssetStatus(asset.id, 'ready')}>标记可用</button>}
-                    {asset.status !== 'failed' && asset.status !== 'invalid' && <button className="btn outline" onClick={() => void updateAssetStatus(asset.id, 'failed')}>标记失败</button>}
+                    {asset.status !== 'ready' && <button className="btn outline" onClick={() => void run('正在更新素材状态', () => updateAssetStatus(asset.id, 'ready'))}>标记可用</button>}
+                    {asset.status !== 'failed' && asset.status !== 'invalid' && <button className="btn outline" onClick={() => void run('正在更新素材状态', () => updateAssetStatus(asset.id, 'failed'))}>标记失败</button>}
                   </td>
                 </tr>
               ))}</tbody>
@@ -176,7 +180,7 @@ export function ResourceCenterPage() {
       {tab === 'categories' && (
         <section className="table-panel">
           <div className="card-header"><div><h3>类目资源</h3></div></div>
-          {categoriesQuery.isLoading && <div className="empty" role="status">正在加载类目...</div>}
+          {categoriesQuery.isLoading && <OperationProgress title="正在加载类目..." />}
           {categoriesQuery.isError && !categoriesQuery.isLoading && <div className="empty" role="alert">类目暂时无法加载，请稍后重试。</div>}
           {!categoriesQuery.isLoading && !categoriesQuery.isError && categoriesQuery.data?.length === 0 && <Empty label="类目" />}
           {!categoriesQuery.isLoading && !categoriesQuery.isError && categoriesQuery.data && categoriesQuery.data.length > 0 && (
@@ -195,7 +199,7 @@ export function ResourceCenterPage() {
       {tab === 'channels' && (
         <section className="table-panel">
           <div className="card-header"><div><h3>渠道资源</h3></div></div>
-          {channelsQuery.isLoading && <div className="empty" role="status">正在加载渠道...</div>}
+          {channelsQuery.isLoading && <OperationProgress title="正在加载渠道..." />}
           {channelsQuery.isError && !channelsQuery.isLoading && <div className="empty" role="alert">渠道暂时无法加载，请稍后重试。</div>}
           {!channelsQuery.isLoading && !channelsQuery.isError && channelsQuery.data?.length === 0 && <Empty label="渠道" />}
           {!channelsQuery.isLoading && !channelsQuery.isError && channelsQuery.data && channelsQuery.data.length > 0 && (
@@ -214,7 +218,7 @@ export function ResourceCenterPage() {
       {tab === 'creators' && (
         <section className="table-panel">
           <div className="card-header"><div><h3>达人资源</h3></div></div>
-          {creatorsQuery.isLoading && <div className="empty" role="status">正在加载达人...</div>}
+          {creatorsQuery.isLoading && <OperationProgress title="正在加载达人..." />}
           {creatorsQuery.isError && !creatorsQuery.isLoading && <div className="empty" role="alert">达人暂时无法加载，请稍后重试。</div>}
           {!creatorsQuery.isLoading && !creatorsQuery.isError && creatorsQuery.data?.length === 0 && <Empty label="达人" />}
           {!creatorsQuery.isLoading && !creatorsQuery.isError && creatorsQuery.data && creatorsQuery.data.length > 0 && (
@@ -233,7 +237,7 @@ export function ResourceCenterPage() {
       {tab === 'orders' && (
         <section className="table-panel">
           <div className="card-header"><div><h3>订单资源</h3></div></div>
-          {ordersQuery.isLoading && <div className="empty" role="status">正在加载订单...</div>}
+          {ordersQuery.isLoading && <OperationProgress title="正在加载订单..." />}
           {ordersQuery.isError && !ordersQuery.isLoading && <div className="empty" role="alert">订单暂时无法加载，请稍后重试。</div>}
           {!ordersQuery.isLoading && !ordersQuery.isError && ordersQuery.data?.length === 0 && <Empty label="订单" />}
           {!ordersQuery.isLoading && !ordersQuery.isError && ordersQuery.data && ordersQuery.data.length > 0 && (
@@ -256,7 +260,7 @@ export function ResourceCenterPage() {
       {tab === 'budgets' && (
         <section className="table-panel">
           <div className="card-header"><div><h3>预算资源</h3></div></div>
-          {budgetsQuery.isLoading && <div className="empty" role="status">正在加载预算...</div>}
+          {budgetsQuery.isLoading && <OperationProgress title="正在加载预算..." />}
           {budgetsQuery.isError && !budgetsQuery.isLoading && <div className="empty" role="alert">预算暂时无法加载，请稍后重试。</div>}
           {!budgetsQuery.isLoading && !budgetsQuery.isError && budgetsQuery.data?.length === 0 && <Empty label="预算" />}
           {!budgetsQuery.isLoading && !budgetsQuery.isError && budgetsQuery.data && budgetsQuery.data.length > 0 && (

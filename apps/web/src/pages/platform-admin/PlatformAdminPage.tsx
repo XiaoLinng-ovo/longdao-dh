@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Save, RefreshCw, ShieldAlert } from 'lucide-react';
@@ -63,6 +64,7 @@ export function PlatformAdminPage() {
   if (!adminApi) return <div className="state-page"><ShieldAlert size={42} aria-hidden="true" /><h2>仅服务端模式可用</h2><p>平台管理员控制台需要连接服务端 API。</p></div>;
 
   return <div className="platform-admin-page">
+      <OperationProgress active={saveConfigMutation.isPending} title="正在保存平台配置" />
     <div className="page-header">
       <div><span className="eyebrow">平台管理</span><h2>用户与模型控制台</h2></div>
       <button className="btn ghost" type="button" onClick={() => { void usersQuery.refetch(); void configQuery.refetch(); void capabilitiesQuery.refetch(); }} disabled={usersQuery.isFetching || configQuery.isFetching || capabilitiesQuery.isFetching}><RefreshCw size={15} aria-hidden="true" />刷新数据</button>
@@ -75,7 +77,7 @@ export function PlatformAdminPage() {
         {(capabilitiesQuery.data ?? []).map(config => <option key={config.capability} value={config.capability}>{capabilityLabels[config.capability].title} · {config.enabled ? '已启用' : '未启用'}</option>)}
         <option value="fallback">通用文本模型（备用）</option>
       </select></label>
-      {capabilitiesQuery.isPending ? <p role="status">正在加载模型配置…</p> : capabilitiesQuery.error ? <div className="platform-admin-error-panel" role="alert">{capabilitiesQuery.error instanceof Error ? capabilitiesQuery.error.message : '专用模型加载失败'}</div> : null}
+      {capabilitiesQuery.isPending ? <OperationProgress title="正在加载模型配置…" /> : capabilitiesQuery.error ? <div className="platform-admin-error-panel" role="alert">{capabilitiesQuery.error instanceof Error ? capabilitiesQuery.error.message : '专用模型加载失败'}</div> : null}
       {configQuery.error && <div className="platform-admin-error-panel" role="alert">{configQuery.error instanceof Error ? configQuery.error.message : '模型配置加载失败'}</div>}
       <div id="platform-model-panel" hidden={!selectedModel}>
         {/* Keep independent model drafts mounted when switching purposes. */}
@@ -95,7 +97,7 @@ export function PlatformAdminPage() {
 
     <section className="platform-admin-section" aria-labelledby="platform-users-title">
       <header className="platform-admin-section-heading"><h3 id="platform-users-title">用户管理</h3><span>共 {usersQuery.data?.length ?? 0} 个账号</span></header>
-      {usersQuery.isPending ? <div className="state-page compact-state"><p role="status">正在加载用户…</p></div> : usersQuery.error ? <div className="platform-admin-error-panel" role="alert">{usersQuery.error instanceof Error ? usersQuery.error.message : '用户列表加载失败'}</div> : <UserManagement users={usersQuery.data ?? []} />}
+      {usersQuery.isPending ? <div className="state-page compact-state"><OperationProgress title="正在加载用户…" /></div> : usersQuery.error ? <div className="platform-admin-error-panel" role="alert">{usersQuery.error instanceof Error ? usersQuery.error.message : '用户列表加载失败'}</div> : <UserManagement users={usersQuery.data ?? []} />}
     </section>
   </div>;
 }

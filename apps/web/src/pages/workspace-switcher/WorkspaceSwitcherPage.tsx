@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { PageHeader } from '../../components/PageHeader';
@@ -50,6 +51,7 @@ export function WorkspaceSwitcherPage() {
 
   return (
     <div className="page-card">
+      <OperationProgress active={switchMutation.isPending} title="正在切换工作空间" />
       <PageHeader
         eyebrow="工作空间"
         title="工作空间切换"
@@ -60,7 +62,7 @@ export function WorkspaceSwitcherPage() {
 
       <section className="table-panel">
         <div className="table-heading"><strong>可选工作空间</strong></div>
-        {workspacesQuery.isLoading && <div className="state-page" role="status">正在加载工作空间...</div>}
+        {workspacesQuery.isLoading && <OperationProgress title="正在加载工作空间..." />}
         {workspacesQuery.isError && !workspacesQuery.isLoading && <div className="state-page error" role="alert">工作空间暂时无法加载，请稍后重试。</div>}
         {!workspacesQuery.isLoading && !workspacesQuery.isError && workspacesQuery.data?.length === 0 && <div className="empty" role="status">暂无可用工作空间</div>}
         {!workspacesQuery.isLoading && !workspacesQuery.isError && workspacesQuery.data && workspacesQuery.data.length > 0 && (

@@ -2761,32 +2761,16 @@ body {
   }
 }
 
-/* 统一确认类操作的进度反馈：清新浅色遮罩 + 沿进度条移动的小手机 */
+/* Action feedback uses measured progress and the shared running mascot. */
 .action-progress-overlay{position:fixed;inset:0;z-index:1200;display:grid;place-items:center;padding:24px;background:rgba(38,66,70,.18);backdrop-filter:blur(3px);animation:action-progress-fade-in .18s ease-out}
-.action-progress-card{width:min(370px,calc(100vw - 32px));padding:28px 28px 22px;border:1px solid rgba(104,177,166,.28);border-radius:24px;background:linear-gradient(145deg,#fff,#f1faf8);box-shadow:0 20px 60px rgba(55,111,105,.18)}
+.action-progress-card{box-sizing:border-box;width:min(370px,100%);min-width:0;padding:28px 28px 22px;border:1px solid rgba(104,177,166,.28);border-radius:24px;background:linear-gradient(145deg,#fff,#f1faf8);box-shadow:0 20px 60px rgba(55,111,105,.18)}
 .action-progress-card .card-body{padding:0}
 .action-progress-copy{display:flex;flex-direction:column;gap:7px;text-align:center}
 .action-progress-copy strong{color:#286f68;font-size:16px;font-weight:700}
 .action-progress-copy span{color:#75928f;font-size:12px;line-height:1.6}
-.action-progress-track-wrap{position:relative;margin-top:28px;padding:0 0 15px}
-.action-progress-track{height:9px;overflow:visible;border-radius:999px;background:#dfeeea}
-.action-progress-track span{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#8ccfc1,#5ea99d,#f0bd9f);transition:width .35s ease-out;position:relative}
-.action-progress-track span:after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 20%,rgba(255,255,255,.65) 50%,transparent 80%);animation:action-progress-shine 1.2s linear infinite}
-.action-progress-phone{position:absolute;top:-8px;width:18px;height:30px;border:2px solid #4f9d91;border-radius:6px;background:linear-gradient(155deg,#effaf8,#dcefeb);box-shadow:0 4px 9px rgba(79,157,145,.2);transform:translateX(-50%);animation:action-phone-sway .9s ease-in-out infinite;transform-origin:50% 85%;transition:left .35s ease-out}
-.action-progress-phone-speaker{position:absolute;top:2px;left:50%;width:6px;height:1.5px;border-radius:999px;background:#8dc4ba;transform:translateX(-50%)}
-.action-progress-phone-screen{position:absolute;inset:6px 2px 4px;overflow:hidden;border-radius:4px;background:linear-gradient(180deg,#d8f2ed,#f6fffd)}
-.action-progress-phone-screen:before,.action-progress-phone-screen:after{content:"";position:absolute;left:2px;right:2px;height:1.5px;border-radius:999px;background:#91cec2}
-.action-progress-phone-screen:before{top:4px;box-shadow:0 4px 0 #b7e2da,0 8px 0 #b7e2da}
-.action-progress-phone-screen:after{top:12px;right:5px;background:#f0bfa5}
-.action-progress-phone-screen i{position:absolute;inset:-6px 0 auto;height:12px;background:linear-gradient(180deg,transparent,rgba(255,255,255,.9),transparent);animation:action-phone-shine 1.6s linear infinite}
-.action-progress-phone-home{position:absolute;bottom:2px;left:50%;width:5px;height:1.5px;border-radius:999px;background:#8dc4ba;transform:translateX(-50%)}
-.action-progress-meta{display:flex;justify-content:space-between;margin-top:0;color:#91aaa7;font-size:11px}
-.action-progress-meta b{color:#4f9d91;font-size:12px}
-@keyframes action-phone-sway{0%,100%{transform:translateX(-50%) rotate(-5deg) translateY(0)}50%{transform:translateX(-50%) rotate(5deg) translateY(-2px)}}
-@keyframes action-phone-shine{0%{transform:translateY(-12px)}100%{transform:translateY(45px)}}
-@keyframes action-progress-shine{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
+.action-progress-meta{display:flex;justify-content:space-between;color:#69837d;font-size:12px}
+.action-progress-meta b{color:#397a6c;font-size:12px}
 @keyframes action-progress-fade-in{from{opacity:0}to{opacity:1}}
-@media (prefers-reduced-motion:reduce){.action-progress-phone,.action-progress-phone-screen i,.action-progress-track span:after,.action-progress-orbit-one,.action-progress-orbit-two{animation:none}}
 
 /* 后端设置中心 */
 .settings-shell {
@@ -3237,9 +3221,7 @@ body {
 .floating-video-preview__empty p { position: static; margin: 0; font-size: 12px; line-height: 1.6; color: #d2d3d8; overflow-wrap: anywhere; }
 .floating-video-preview__empty .btn { color: #fff; border-color: #8a8a8f; background: transparent; }
 .preview-state-icon { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid #8a8a8f; border-radius: 50%; font-size: 24px; }
-.preview-spinner { width: 28px; height: 28px; border: 2px solid #686b76; border-top-color: #fff; border-radius: 50%; animation: preview-spin 1s linear infinite; }
-@keyframes preview-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .preview-spinner { animation: none; } }
+.floating-video-preview__empty .operation-progress { width: 100%; max-width: 100%; text-align: left; box-sizing: border-box; }
 .floating-video-preview__body { padding: 12px 14px; flex-shrink: 0; }
 .floating-video-preview__meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--gray-4); font-size: 11px; }
 .floating-video-preview__meta span { overflow-wrap: anywhere; }

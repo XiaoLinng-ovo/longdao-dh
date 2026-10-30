@@ -10,6 +10,7 @@ import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxTopics, outboxEventTypes } from '../infrastructure/outbox/events.js';
 
 export const generationTaskFields = `id, workspace_id AS "workspaceId", task_type AS type, status, progress,
+  provider_result->'metadata'->'progressInfo' AS "progressInfo",
   idempotency_key AS "idempotencyKey", product_id AS "productId", video_id AS "videoId",
   input_asset_id AS "inputAssetId", output_asset_id AS "outputAssetId", parameters,
   provider, model, prompt_version AS "promptVersion",

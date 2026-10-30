@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -36,7 +37,8 @@ export function CampaignPerformancePage() {
   });
 
   if (performanceQuery.isLoading) {
-    return <div className="page-card"><div className="state-page" role="status">正在加载计划绩效...</div></div>;
+    return <div className="page-card">
+      <OperationProgress active={refundMutation.isPending} title="正在处理订单退款" /><OperationProgress title="正在加载计划绩效..." /></div>;
   }
 
   if (performanceQuery.isError) {
@@ -148,7 +150,7 @@ export function CampaignPerformancePage() {
       {selectedId && detailMode === 'orders' && (
         <div className="table-panel">
           <h3>订单明细</h3>
-          {ordersQuery.isLoading && <div className="state-page" role="status">正在加载订单明细...</div>}
+          {ordersQuery.isLoading && <OperationProgress title="正在加载订单明细..." />}
           {ordersQuery.isError && <div className="state-page error" role="alert">订单明细暂时无法加载。</div>}
           {!ordersQuery.isLoading && !ordersQuery.isError && !ordersQuery.data?.length && <div className="empty" role="status">暂无订单明细。</div>}
           {!!ordersQuery.data?.length && (
@@ -180,7 +182,7 @@ export function CampaignPerformancePage() {
       {selectedId && detailMode === 'attributions' && (
         <div className="table-panel">
           <h3>归因明细</h3>
-          {attributionsQuery.isLoading && <div className="state-page" role="status">正在加载归因明细...</div>}
+          {attributionsQuery.isLoading && <OperationProgress title="正在加载归因明细..." />}
           {attributionsQuery.isError && <div className="state-page error" role="alert">归因明细暂时无法加载。</div>}
           {!attributionsQuery.isLoading && !attributionsQuery.isError && !attributionsQuery.data?.length && <div className="empty" role="status">暂无归因明细。</div>}
           {!!attributionsQuery.data?.length && (
@@ -195,7 +197,7 @@ export function CampaignPerformancePage() {
       {selectedId && detailMode === 'metrics' && (
         <div className="table-panel">
           <h3>平台同步指标</h3>
-          {metricsQuery.isLoading && <div className="state-page" role="status">正在加载同步指标...</div>}
+          {metricsQuery.isLoading && <OperationProgress title="正在加载同步指标..." />}
           {metricsQuery.isError && <div className="state-page error" role="alert">同步指标暂时无法加载。</div>}
           {!metricsQuery.isLoading && !metricsQuery.isError && !metricsQuery.data?.items.length && <div className="empty" role="status">暂无同步指标。</div>}
           {!!metricsQuery.data?.items.length && (

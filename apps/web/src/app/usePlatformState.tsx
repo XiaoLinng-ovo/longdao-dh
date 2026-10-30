@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import type { PersistedWorkflow } from './types';
 import { defaultPersistedWorkflow, loadPersistedWorkflow, savePersistedWorkflow, WORKFLOW_STORAGE_KEY } from './types';
 
-export type ActionProgressState = { title: string; detail?: string; progress: number } | null;
+export type ActionProgressState = { title: string; detail?: string; progress: number | null } | null;
 
 export interface PlatformStateStore {
   state: PersistedWorkflow;
@@ -12,7 +12,7 @@ export interface PlatformStateStore {
   reset(): void;
   actionProgress: ActionProgressState;
   startAction(title: string, detail?: string): void;
-  updateAction(progress: number, detail?: string): void;
+  updateAction(progress: number | null, detail?: string): void;
   finishAction(): void;
 }
 
@@ -29,21 +29,13 @@ export function PlatformStateProvider({ children }: PropsWithChildren) {
     const timer = window.setTimeout(() => setToast(''), 2600);
     return () => window.clearTimeout(timer);
   }, [toast]);
-  useEffect(() => {
-    if (!actionProgress) return;
-    const timer = window.setInterval(() => {
-      if (typeof window === 'undefined') return;
-      setActionProgress((current) => current && current.progress < 92 ? { ...current, progress: Math.min(92, current.progress + 3) } : current);
-    }, 650);
-    return () => window.clearInterval(timer);
-  }, [Boolean(actionProgress)]);
   const patch = useCallback<PlatformStateStore['patch']>((next) => setState((current) => ({ ...current, ...(typeof next === 'function' ? next(current) : next) })), []);
   const notify = useCallback((message: string) => setToast(message), []);
-  const startAction = useCallback((title: string, detail?: string) => setActionProgress({ title, detail, progress: 10 }), []);
-  const updateAction = useCallback((progress: number, detail?: string) => setActionProgress((current) => current ? { ...current, progress: Math.max(0, Math.min(100, progress)), ...(detail === undefined ? {} : { detail }) } : current), []);
+  const startAction = useCallback((title: string, detail?: string) => setActionProgress({ title, detail, progress: null }), []);
+  const updateAction = useCallback((progress: number | null, detail?: string) => setActionProgress((current) => current ? { ...current, progress: progress !== null && Number.isFinite(progress) ? Math.max(0, Math.min(100, progress)) : null, ...(detail === undefined ? {} : { detail }) } : current), []);
   const finishAction = useCallback(() => {
-    setActionProgress((current) => current ? { ...current, progress: 100, detail: '已完成，正在打开结果…' } : current);
-    if (typeof window !== 'undefined') window.setTimeout(() => setActionProgress(null), 360);
+    // Also called from finally/error paths: closing must not claim success.
+    setActionProgress(null);
   }, []);
   const reset = useCallback(() => {
     setState(freshDefaultState());

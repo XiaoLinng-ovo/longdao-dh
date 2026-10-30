@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataQueryKeys, useAiModelsQuery } from '../../services/data/query-hooks';
@@ -161,6 +162,7 @@ export function AiModelConfigSection() {
 
   return (
     <section className="card" aria-label="AI 大模型配置">
+      <OperationProgress active={saveMutation.isPending || removeMutation.isPending || defaultMutation.isPending} title="正在保存模型配置" />
       <div className="card-header">
         <div>
           <h3>AI 大模型配置</h3>
@@ -235,7 +237,7 @@ export function AiModelConfigSection() {
         {message && <div className={isError ? 'state-page error' : 'state-page'} role={isError ? 'alert' : 'status'}>{message}</div>}
       </div>
 
-      {aiModelsQuery.isLoading && <div className="state-page" role="status">正在加载模型配置...</div>}
+      {aiModelsQuery.isLoading && <OperationProgress title="正在加载模型配置..." />}
       {aiModelsQuery.isError && !aiModelsQuery.isLoading && <div className="state-page error" role="alert">模型配置暂时无法加载，请稍后重试。</div>}
       {!aiModelsQuery.isLoading && !aiModelsQuery.isError && configs.length === 0 && <div className="state-page">暂无模型配置</div>}
 

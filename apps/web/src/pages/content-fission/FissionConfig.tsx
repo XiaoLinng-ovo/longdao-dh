@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useState, type ReactNode } from 'react';
 import { Card } from '../../components/ui';
 import { Minus, Plus } from 'lucide-react';
@@ -15,7 +16,7 @@ export function FissionConfig({ activity, maxCount, count, advanced, sourceRemix
   const [strategy, setStrategy] = useState<(typeof strategyOptions)[number]['value']>('same-product');
 
   return <Card title="裂变配置">
-    {activity}
+    {activity ?? <OperationProgress active={running} title="正在裂变生成视频" />}
     <div className="count-control"><span>裂变数量</span><div>
       <button type="button" disabled={disabled || running || count <= 1} onClick={() => onCount(Math.max(1, count - 1))} aria-label="减少裂变数量" title="减少裂变数量"><Minus size={16} /></button>
       <FissionCountInput max={maxCount} value={count} onChange={onCount} disabled={disabled || running} label="裂变配置数量" />

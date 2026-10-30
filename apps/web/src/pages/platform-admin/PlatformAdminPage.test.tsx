@@ -136,7 +136,7 @@ describe('platform administration controls', () => {
     await waitFor(() => expect(form.getByRole('button')).toBeDisabled());
     expect(screen.getByText('0 / 6 项专用共享已启用')).toBeVisible();
     await act(async () => complete({ saved: true, config: { ...initial[0], enabled: true } }));
-    expect(await form.findByRole('status')).toHaveTextContent('已保存并启用');
+    await waitFor(() => expect(form.getByRole('status')).toHaveTextContent('已保存并启用'));
     expect(screen.getByText('1 / 6 项专用共享已启用')).toBeVisible();
     expect(within(picker).getByRole('option', { name: '分镜脚本生成 · 已启用' })).toBeInTheDocument();
     expect(form.getByText(/专用共享已启用/)).not.toHaveTextContent('待保存');
@@ -163,7 +163,7 @@ describe('platform administration controls', () => {
     const form = within(screen.getByRole('form', { name: '分镜脚本生成配置' }));
     fireEvent.click(form.getByRole('checkbox'));
     fireEvent.click(form.getByRole('button'));
-    expect(await form.findByRole('status')).toHaveTextContent('已保存并启用');
+    await waitFor(() => expect(form.getByRole('status')).toHaveTextContent('已保存并启用'));
     await act(async () => { finishRefresh(initial); await refresh; });
     expect(screen.getByText('1 / 6 项专用共享已启用')).toBeVisible();
     expect(form.getByRole('checkbox')).toBeChecked();
@@ -193,7 +193,7 @@ describe('platform administration controls', () => {
     const form = within(await screen.findByRole('form', { name: '视频生成配置' }));
     fireEvent.click(form.getByRole('checkbox'));
     fireEvent.click(form.getByRole('button'));
-    expect(await form.findByRole('status')).toHaveTextContent('所选模型连接已停用');
+    await waitFor(() => expect(form.getByRole('status')).toHaveTextContent('所选模型连接已停用'));
     expect(form.getByRole('checkbox')).not.toBeChecked();
     expect(form.getByRole('button')).toBeEnabled();
     expect(screen.getByText('6 / 6 项专用共享已启用')).toBeVisible();

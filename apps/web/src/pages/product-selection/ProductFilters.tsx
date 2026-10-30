@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { RotateCcw } from 'lucide-react';
 import type { ProductSelectionCategories, ProductSelectionOption } from '../../features/workspace/types';
 
@@ -87,7 +88,7 @@ export function ProductFilters({
         <SelectFilter label="二级类目" value={subcategory} options={categoryChoices(subcategoryOptions, '全部二级类目', subcategory)} onChange={onSubcategoryChange} testId="product.category.select.subcategory" disabled={categoriesLoading || !subcategoryOptions.length} />
         <SelectFilter label="三级类目" value={leafCategory} options={categoryChoices(leafOptions, '全部三级类目', leafCategory)} onChange={onLeafCategoryChange} testId="product.category.select.leaf" disabled={categoriesLoading || !leafOptions.length} />
       </div>
-      {categoriesLoading && <p className="category-hint" role="status">正在加载类目…</p>}
+      {categoriesLoading && <OperationProgress title="正在加载类目…" />}
       {categoriesError && <div className="inline-actions" role="alert"><span>{categoriesError}</span>{onRetryCategories && <button type="button" className="btn outline" onClick={onRetryCategories}>重试</button>}</div>}
       {!categoriesLoading && !categoriesError && categories && !categories.leafCategories.length && (categoryOptions.length > 0 || subcategoryOptions.length > 0) && <p className="category-hint" role="status">当前商品数据未提供三级类目</p>}
       {!categoriesLoading && !categoriesError && !industries.length && !categoryOptions.length && !subcategoryOptions.length && !leafOptions.length && <p className="category-hint" role="status">暂无可用类目</p>}

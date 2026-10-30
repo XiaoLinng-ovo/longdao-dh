@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Card } from '../../components/ui';
 import { fissionPipelineApi, type SpeechConfiguration, type SpeechSettings, type SpeechGatewayStatus, type SpeechTestResult } from '../../services/fission-pipeline-api';
@@ -55,7 +56,8 @@ export function FissionPipelinePanel({ transcript, matches, busy, disabled, onAn
     finally { setSaving(false); }
   }
   return <Card title="口播与镜头" subtitle={activity ? undefined : transcript ? '口播转写已完成' : '待转写'} className="mt">
-    {activity}
+    {activity ?? <OperationProgress active={analyzing} title="正在转写口播与匹配镜头" />}
+    <OperationProgress active={saving || testing} title={testing ? '正在检查转写与配音服务' : '正在保存语音配置'} />
     <div className="fission-pipeline">
       {config?.canEdit ? <details>
         <summary>语音模型配置</summary>

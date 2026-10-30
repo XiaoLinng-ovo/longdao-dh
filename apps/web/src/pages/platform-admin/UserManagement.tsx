@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useRef, useState, type KeyboardEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Building2, ChevronLeft, ChevronRight, CircleCheck, Clock3, Film, Pencil, RefreshCw, Save, Search, ShieldCheck, Users, X } from 'lucide-react';
@@ -118,6 +119,7 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
   };
 
   return <>
+
     <dl className="platform-admin-overview admin-users-overview">
       <div><dt><Users size={14} aria-hidden="true" />全部账号</dt><dd>{users.length}</dd></div>
       <div><dt><CircleCheck size={14} aria-hidden="true" />可用账号</dt><dd>{users.filter(user => user.status === 'active' && user.canUsePlatform).length}</dd></div>
@@ -186,6 +188,7 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
             <dl className="admin-user-info-grid"><div className="full-width"><dt>工作空间 ID</dt><dd className="admin-user-identifier">{selectedUser.workspaceId ?? '未分配'}</dd></div><div className="full-width"><dt>成员角色</dt><dd>{roleLabels[selectedUser.role] ?? selectedUser.role}</dd></div></dl>
           </section>
         </div>
+        <OperationProgress active={updateMutation.isPending} title="正在保存用户权限与额度" />
         <footer className="admin-user-detail-footer">
           {feedback[selectedUser.id]?.text && <p role={feedback[selectedUser.id].error ? 'alert' : 'status'} className={feedback[selectedUser.id].error ? 'platform-admin-error' : 'platform-admin-success'}>{feedback[selectedUser.id].text}</p>}
           {tab === 'permissions' ? <div className="admin-user-detail-actions"><button className="btn outline" type="button" disabled={!dirty || updateMutation.isPending} onClick={() => { setDrafts(current => { const next = { ...current }; delete next[selectedUser.id]; return next; }); setFeedback(current => ({ ...current, [selectedUser.id]: { text: '' } })); }}><X size={14} aria-hidden="true" />放弃修改</button><button className="btn primary" type="submit" form="admin-user-policy-form" disabled={updateMutation.isPending}><Save size={14} aria-hidden="true" />{updateMutation.isPending ? '保存中…' : '保存'}</button></div> : <button className="btn outline admin-user-edit" type="button" onClick={() => setTab('permissions')}><Pencil size={14} aria-hidden="true" />编辑权限与额度</button>}

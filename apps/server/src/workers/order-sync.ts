@@ -23,7 +23,7 @@ export async function processOrderSyncJob(job: Job<OrderSyncPayload>) {
     return { action: 'skipped' as const, connectionId, workspaceId, reason: 'database not configured' };
   }
 
-  await job.updateProgress(10);
+  await job.updateProgress(0);
   try {
     const outcome = await syncOrdersForConnection({ connectionId, workspaceId });
     await job.updateProgress(100);

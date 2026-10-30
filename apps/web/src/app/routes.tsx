@@ -32,9 +32,8 @@ export function ProductRoute({ state, patch, notify, startAction, finishAction }
     }}
     onConfirm={() => {
       if (!state.selectedProductIds.length) { notify('请至少选择一个商品'); return; }
-      startAction('正在进入素材推荐', '正在整理已选商品并匹配高转化视频…');
       changeProducts(state.selectedProductIds, 'video'); logOperation('product.confirm');
-      navigate('/video-materials', { state: { videoScope: 'selected' } }); window.setTimeout(finishAction, 350);
+      navigate('/video-materials', { state: { videoScope: 'selected' } });
     }} />;
 }
 

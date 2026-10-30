@@ -1,3 +1,5 @@
+import { OperationProgress } from '../../components/OperationProgress';
+import { LoadingProgress } from '../../components/LoadingProgress';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { videoDownloadApi, type VideoDownloadBatch, type VideoDownloadJob, type DownloadStatus } from '../../services/video-download-api';
@@ -75,9 +77,10 @@ export function VideoDownloadPanel({flow}:{flow:VideoDownloadFlow}){
   <div className="download-panel-heading"><div><h3>下载原视频并进入裂变</h3><span role="status">{busy&&!batch?'正在创建下载任务…':batch?'已入库 '+count+' / '+batch.jobs.length+' 条':'创建任务失败，请检查下方原因后重试。'}</span></div>
    <button type="button" className="icon-button" onClick={flow.hide} aria-label="收起下载任务" title="收起下载任务">×</button>
   </div>
+  <OperationProgress active={busy} title="正在提交视频下载与入库操作" />
   {error&&<p className="form-error" role="alert">{error}</p>}
   {waitingTooLong&&batch&&<p className="form-error" role="alert">后台下载长时间没有进展，请重试，或使用“补传原视频 / 补充视频直链”继续。任务仍会在后台轮询。</p>}
-  {batch&&<progress value={count} max={batch.jobs.length} aria-label="视频入库进度"/>}
+  {batch&&<LoadingProgress value={batch.jobs.length ? count / batch.jobs.length * 100 : null} label="视频入库进度" active={batch.jobs.some(job => ['downloading', 'verifying', 'uploading'].includes(job.status))} />}
   {batch&&<button type="button" className="btn outline small" disabled={busy} onClick={()=>void flow.cancel()}>取消本批任务</button>}
   <ul className="download-job-list">{batch?.jobs.map(job=><li key={job.id}>
    <div><strong>{job.title}</strong><span role="status">{job.status==='downloading'&&job.mode==='resolve'?'正在后台解析并下载原视频':labels[job.status]}</span>{job.error&&<p className="form-error">{job.error}</p>}</div>

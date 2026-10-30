@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { advertisingEnabled } from '../../app/module-visibility';
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Download, FileJson, FileSpreadsheet, Settings2, X } from 'lucide-react';
@@ -36,6 +37,7 @@ function ResultVideo({ sourceUrl, title }: { sourceUrl: string; title: string })
 
 export function FissionResults({ results, serverMode = false, generatedMaterials = [], onExportJson, onPush, onNotify }: Props) {
   const [downloading, setDownloading] = useState<string | null>(null);
+  const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [exporting, setExporting] = useState<'zip' | 'excel' | null>(null);
   const [exportStatus, setExportStatus] = useState<{ text: string; error?: boolean } | null>(null);
   const [resourceSavingId, setResourceSavingId] = useState<string | null>(null);
@@ -48,12 +50,14 @@ export function FissionResults({ results, serverMode = false, generatedMaterials
     const controller = new AbortController();
     exportController.current = controller;
     setExporting(format);
+    setExportProgress(null);
     setExportStatus({ text: format === 'zip' ? '正在准备视频打包…' : '正在整理素材表…' });
     try {
       let message: string;
       if (format === 'zip') {
         const archive = await createVideoZip([...generatedMaterials], { signal: controller.signal, onProgress: (completed, total) => {
           setExportStatus({ text: `正在下载视频 ${completed}/${total}，完成后打包 ZIP…` });
+          setExportProgress(total > 0 ? completed / total * 100 : null);
         } });
         controller.signal.throwIfAborted();
         saveExport(archive.blob, '裂变视频.zip');
@@ -110,7 +114,8 @@ export function FissionResults({ results, serverMode = false, generatedMaterials
       {exporting === 'zip' && <button className="btn outline small" onClick={() => exportController.current?.abort()} aria-label="取消批量下载"><X size={16} aria-hidden="true" />取消下载</button>}
       {advertisingEnabled && <button className="btn primary small" onClick={onPush} disabled={serverMode && !generatedMaterials.some(isUsable)}>推送投流</button>}
     </div>
-    {exportStatus && <p className={exportStatus.error ? 'form-error' : 'fission-export-status'} role={exportStatus.error ? 'alert' : 'status'}>{exportStatus.text}</p>}
+    <OperationProgress active={Boolean(exporting || downloading || resourceSavingId)} title={exporting === 'zip' ? '正在打包视频' : exporting === 'excel' ? '正在导出素材表' : downloading ? '正在下载视频' : '正在保存到资源中心'} value={exporting === 'zip' ? exportProgress : null} detail={exporting ? exportStatus?.text : undefined} />
+    {exportStatus && !exporting && <p className={exportStatus.error ? 'form-error' : 'fission-export-status'} role={exportStatus.error ? 'alert' : 'status'}>{exportStatus.text}</p>}
     <div className="result-grid">{generatedMaterials.length ? generatedMaterials.map((item) => <div className="result-card condensed" key={item.id}>
       {isUsable(item) ? <ResultVideo key={item.assetId} sourceUrl={item.sourceUrl!} title={item.title} /> : <div className="result-cover">预览文件暂不可用</div>}
       <b>{item.title}</b><small>{item.durationSeconds} 秒</small>

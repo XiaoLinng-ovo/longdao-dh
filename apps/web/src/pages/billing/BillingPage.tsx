@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
@@ -33,11 +34,13 @@ export function BillingPage() {
     finally { setBusy(false); }
   }
   if (mode !== 'server') return <section className="billing-page"><h2>费用中心</h2><p>请连接正式服务后查看账户与账单。</p></section>;
-  if (isPending) return <p role="status">正在加载费用账户…</p>;
+  if (isPending) return <OperationProgress title="正在加载费用账户…" />;
   if (error || !data) return <section><p role="alert">{error?.message ?? '账户加载失败'}</p><button className="btn outline" onClick={() => void refetch()}>重试</button></section>;
   const totals = data.balances.reduce((sum, row) => ({ available: sum.available + row.available, reserved: sum.reserved + row.reserved, consumed: sum.consumed + row.consumed }), { available: 0, reserved: 0, consumed: 0 });
   const expired = data.account && new Date(data.account.subscriptionUntil).getTime() <= Date.now();
   return <div className="billing-page">
+      <OperationProgress active={busy} title="正在处理费用账户操作" />
+    <OperationProgress active={isFetching&&!isPending&&!busy} title="正在刷新账单" />
     <header className="billing-heading"><div><h2><Wallet size={22} />费用中心</h2><p>{data.freeGeneration ? data.videoAllowance ? '三次免费试用 · 5 秒视频' : '平台管理员' : data.account?.planName ?? '尚未开通商业账户'}{data.account && !data.freeGeneration ? ` · 到期 ${dateTime(data.account.subscriptionUntil)}` : ''}</p></div>
       <div className="billing-actions">{data.isPlatformOperator && <Link className="btn outline" to="/platform-billing">商业化管理</Link>}<button className="billing-icon" title="刷新账单" aria-label="刷新账单" disabled={isFetching} onClick={() => void refetch()}><RefreshCw size={18} /></button></div></header>
     {(!data.freeGeneration && (!data.account || expired || data.account.status !== 'active')) && <p className="billing-warning" role="status">{!data.account ? '请联系平台开通客户账户。' : expired ? '套餐已到期，已有数据可读取、算力额度保留。续费后可继续生成。' : '账户已停用，请联系平台。'}</p>}

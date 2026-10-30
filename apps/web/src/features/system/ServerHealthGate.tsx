@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useCallback, useEffect, useState, type PropsWithChildren } from 'react';
 import { apiBaseUrl, apiMode } from '../../services/api-config';
 import { checkServerHealth, type ServerHealth } from './server-health';
@@ -42,9 +43,7 @@ export function ServerHealthGate({ children }: PropsWithChildren) {
   if (status === 'checking') {
     return (
       <div className="state-page">
-        <span className="state-icon">⌛</span>
-        <h2>正在连接真实服务</h2>
-        <p>正在检查后端与数据库状态…</p>
+        <OperationProgress title="正在连接真实服务" detail="正在检查后端与数据库状态…" />
       </div>
     );
   }

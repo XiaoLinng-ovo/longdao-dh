@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { PageHeader } from '../../components/PageHeader';
@@ -77,6 +78,7 @@ export function AdAccountsPage() {
 
   return (
     <div className="page-card">
+      <OperationProgress active={createMutation.isPending || updateMutation.isPending} title="正在保存账户" />
       <PageHeader
         eyebrow="广告账户"
         title="广告账户管理"
@@ -122,7 +124,7 @@ export function AdAccountsPage() {
       {actionError && <div className="state-page error" role="alert">{actionError}</div>}
       {success && <div className="state-page" role="status">{success}</div>}
 
-      {listQuery.isLoading && <div className="empty" role="status">正在加载广告账户...</div>}
+      {listQuery.isLoading && <OperationProgress title="正在加载广告账户..." />}
       {listQuery.isError && !listQuery.isLoading && <div className="empty" role="alert">广告账户暂时无法加载，请稍后重试。</div>}
       {!listQuery.isLoading && !listQuery.isError && items.length === 0 && <div className="empty">当前工作空间暂无广告账户。</div>}
       {!listQuery.isLoading && !listQuery.isError && items.length > 0 && (

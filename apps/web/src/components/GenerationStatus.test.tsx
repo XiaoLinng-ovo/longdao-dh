@@ -21,11 +21,18 @@ describe('GenerationStatus', () => {
 });
 
 describe('GenerationProgress', () => {
-  it.each([[0, 0], [46, 46], [100, 100], [125, 100], [-10, 0]])('keeps the source value %s and bounds only the visual width', (value, width) => {
-    render(<GenerationProgress value={value} status="running" />);
-    expect(screen.getByText(`${value}%`)).toBeInTheDocument();
-    const bar = screen.getByRole('progressbar', { name: '生成进度' });
-    expect(bar).toHaveAttribute('aria-valuenow', String(width));
-    expect(bar.firstElementChild).toHaveStyle({ width: `${width}%` });
+  it('ignores legacy estimated percentages', () => {
+    render(<GenerationProgress value={46} status="running" />);
+    expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
+    expect(screen.queryByText('46%')).not.toBeInTheDocument();
+  });
+  it('renders measured work units and completion', () => {
+    const view = render(<GenerationProgress value={46} status="running" progressInfo={{kind:'units',stage:'镜头',completed:1,total:4}} />);
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow','25');
+    expect(screen.getByText('25%')).toBeInTheDocument();
+    view.rerender(<GenerationProgress value={46} status="succeeded" />);
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow','100');
+    expect(document.querySelector('.loading-runner')).not.toBeNull();
+    expect(document.querySelector('.loading-progress')).toHaveAttribute('data-active', 'false');
   });
 });

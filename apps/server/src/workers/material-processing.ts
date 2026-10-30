@@ -25,7 +25,7 @@ export async function processMaterialProcessingJob(job: Job<MaterialProcessingPa
     return { action: 'skipped' as const, workspaceId, reason: 'database not configured' };
   }
 
-  await job.updateProgress(10);
+  await job.updateProgress(0);
 
   try {
     const adapter = await getPlatformAdapterForWorkspace(workspaceId, platformCode);

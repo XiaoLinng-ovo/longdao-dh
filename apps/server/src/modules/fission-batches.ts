@@ -16,7 +16,7 @@ type Batch = { id: string; workspace_id: string; created_by: string; paused: boo
 type Item = { id: string; batch_id: string; workspace_id: string; source_video_id: string; product_id: string | null;
   position: number; variant_count: number; revision: number; draft: Record<string, unknown>; storyboard_confirmation: string | null };
 type Task = { id: string; item_id: string; stage: string; variant: number; revision: number; status: string; progress: number;
-  error_code: string | null; error_message: string | null; parameters: Record<string, unknown> };
+  error_code: string | null; error_message: string | null; progress_info?: unknown; parameters: Record<string, unknown> };
 type Spec = { itemId: string; stage: string; variant: number; revision: number; body: CreateTask; retryTaskId?:string; reuseReservation?:boolean; quote?: Awaited<ReturnType<typeof createQuote>> };
 type Stage = 'prepare' | 'storyboard' | 'generate' | 'retry';
 function canonical(value:unknown):string {
@@ -36,7 +36,7 @@ async function itemsOf(c: PoolClient, id: string) {
   return (await c.query<Item>('SELECT * FROM fission_batch_items WHERE batch_id=$1 ORDER BY position', [id])).rows;
 }
 async function tasksOf(c: PoolClient, id: string) {
-  return (await c.query<Task>(`SELECT * FROM (SELECT DISTINCT ON(bt.item_id,bt.stage,bt.variant) g.id,g.status,g.progress,g.error_code,g.error_message,g.parameters,bt.item_id,bt.stage,bt.variant,bt.revision,g.created_at
+  return (await c.query<Task>(`SELECT * FROM (SELECT DISTINCT ON(bt.item_id,bt.stage,bt.variant) g.id,g.status,g.progress,g.provider_result->'metadata'->'progressInfo' AS progress_info,g.error_code,g.error_message,g.parameters,bt.item_id,bt.stage,bt.variant,bt.revision,g.created_at
     FROM fission_batch_tasks bt JOIN generation_tasks g ON g.id=bt.task_id AND g.workspace_id=bt.workspace_id
     WHERE bt.batch_id=$1 ORDER BY bt.item_id,bt.stage,bt.variant,g.created_at DESC,g.id DESC) current_tasks ORDER BY created_at DESC,id DESC`, [id])).rows;
 }
@@ -106,7 +106,7 @@ export async function readFissionBatch(c: PoolClient, user: GenerationUser, id: 
     }
     result.push({id:item.id,sourceVideoId:item.source_video_id,productId:item.product_id,position:item.position,count:item.variant_count,
       revision:item.revision,draft,state,completed,source,readiness,storyboardToken,storyboardConfirmed:Boolean(storyboardToken&&item.storyboard_confirmation===storyboardToken),
-      tasks:own.map(t=>({id:t.id,stage:t.stage,variant:t.variant,status:t.status,progress:t.progress,error:t.error_message,errorCode:t.error_code}))});
+      tasks:own.map(t=>({id:t.id,stage:t.stage,variant:t.variant,status:t.status,progress:t.progress,progressInfo:t.progress_info,error:t.error_message,errorCode:t.error_code}))});
   }
   const planned=items.reduce((n,i)=>n+i.variant_count,0), completed=result.reduce((n,i)=>n+i.completed,0);
   const status=batch.stopped?'stopped':batch.paused?'paused':result.some(i=>['generating','analyzing','storyboarding'].includes(i.state))?'running':

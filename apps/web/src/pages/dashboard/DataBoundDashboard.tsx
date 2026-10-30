@@ -1,3 +1,4 @@
+import { OperationProgress } from '../../components/OperationProgress';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
 import { usePlatformData } from '../../services/data/usePlatformData';
@@ -41,7 +42,7 @@ export function DataBoundDashboard({ Stat }: { Stat: StatComponent }) {
       actions={<button className="btn outline" onClick={refresh}>刷新数据</button>}
     />
     <div className="stat-grid">{metrics.map(([label, value, trend, tone]) => <Stat key={label} label={label} value={value} trend={trend} tone={tone} />)}</div>
-    {loading && <div className="empty" role="status">数据服务正在加载...</div>}
+    {loading && <OperationProgress title="数据服务正在加载..." />}
     {error && !loading && <div className="empty error" role="alert">数据服务加载失败：{error}</div>}
     {!loading && !error && (
       <div className="dashboard-grid dashboard-summary-grid">
