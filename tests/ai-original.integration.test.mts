@@ -11,7 +11,9 @@ import { getQueue, closeQueues } from '../apps/server/src/infrastructure/jobs/qu
 import { closeRedis } from '../apps/server/src/infrastructure/redis.ts';
 import { generationJobId } from '../apps/server/src/infrastructure/jobs/generation.ts';
 import { originalShot } from '../apps/server/src/modules/original-shot-service.ts';
+import { videoConfig } from '../apps/server/src/modules/fission-original.ts';
 import { prepareProductReference } from '../apps/server/src/infrastructure/original-renderer.ts';
+import { validateProductBrief } from '../apps/server/src/infrastructure/original-plan.ts';
 import { billingTestDatabase } from './billing-test-database.mts';
 
 test('isolated original pipeline: method -> factual product -> new script -> new AI shots -> voice/subtitles -> review, never source footage', {
@@ -154,6 +156,8 @@ test('isolated original pipeline: method -> factual product -> new script -> new
     assert.deepEqual(readerVideoConfig.connections, videoSettings.connections);
     const analysis = await run('frame-analysis', { renderMode: 'ai-original', analysisBasis: 'video-frames', transcribeAudio: true });
     assert.equal(analysis.status, 'succeeded', analysis.errorMessage); assert.equal(asrCalls, 1);
+    assert.equal(analysis.timeoutSeconds, 1800, 'original-mode analysis must use the normal analysis timeout');
+    assert.equal(analysis.maxRetries, 3, 'analysis failures must remain automatically retryable');
     const reviewUrl = `/api/v1/fission-pipeline/transcripts/${analysis.id}`;
     const draft = await call('GET', reviewUrl);
     assert.equal(draft.confirmed, false); assert.equal(draft.transcriptSource, 'proofread');
@@ -162,12 +166,14 @@ test('isolated original pipeline: method -> factual product -> new script -> new
     await call('POST', reviewUrl + '/confirm', { analysisVersionId: draft.analysisVersionId, expectedRevision: null, segments: draft.transcript.segments });
     const params = { renderMode: 'ai-original', analysisTaskId: analysis.id, productBrief: { facts: ['CLIENT_FORGED'] }, systemPrompt: 'CLIENT_FORGED', durationSeconds: 96 };
     const script = await run('storyboard', params); assert.equal(script.status, 'succeeded', script.errorMessage);
+    assert.equal(script.timeoutSeconds, 1800, 'script analysis must not inherit the video-render timeout');
+    assert.equal(script.maxRetries, 3, 'script analysis must remain automatically retryable');
     const versions = await call('GET', `/api/v1/generation-tasks/${script.id}/versions`); assert.equal(versions[0].parameters.productBrief.revision, brief.revision); assert.equal(versions[0].parameters.durationSeconds, 4);
     const chatBefore = chatCalls;
     const single = await run('product-video', { ...params, storyboardTaskId: script.id }); assert.equal(single.status, 'succeeded', single.errorMessage);
     assert.equal(chatCalls, chatBefore); assert.equal(videoCalls, 1); assert.equal(single.timeoutSeconds, 43200); assert.equal(single.maxRetries, 0);
     const state = (await query<any>('SELECT provider_job_id,asset_id FROM fission_original_shots WHERE workspace_id=$1', [workspaceId]))!.rows[0]; assert.ok(state.asset_id); assert.equal(state.provider_job_id, 'original-1');
-    const cached = await originalShot({ workspaceId, taskId: single.id, variantIndex: 1, shot: freshShot, brief, reference: await prepareProductReference(image, '720x1280'), config: { configId, model: 'fixture-video', size: '720x1280', durationSeconds: 4, baseUrl: `http://127.0.0.1:${(mock.address() as any).port}`, apiKey: 'test-key-never-return' }, onProgress: async () => {} });
+    const cached = await originalShot({ workspaceId, taskId: single.id, variantIndex: 1, shot: freshShot, brief: validateProductBrief(brief), reference: await prepareProductReference(image, '720x1280'), config: await videoConfig(workspaceId), onProgress: async () => {} });
     assert.equal(cached.generatedAssetId, state.asset_id); assert.equal(videoCalls, 1, 'cached shot must not submit paid generation again');
     const chatsBeforeSupplement = chatCalls; malformedOnce = true;
     const supplemented = await run('storyboard', { ...params, storyboardTaskId: script.id, appendStoryboard: true, count: 2 });

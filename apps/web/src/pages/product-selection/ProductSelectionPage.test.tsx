@@ -21,7 +21,6 @@ describe('ProductSelectionPage', () => {
 
     render(<Harness />);
 
-    fireEvent.click(screen.getByTestId('product.start'));
     await waitFor(() => expect(screen.getByTestId('product.card.p1')).toBeInTheDocument());
     expect(listProducts).toHaveBeenCalledWith(expect.objectContaining({ keyword: '' }));
 
@@ -45,7 +44,6 @@ describe('ProductSelectionPage', () => {
       return <ProductSelectionPage selectedProductIds={ids} listProducts={listProducts} onSelectedProductIdsChange={(next) => { onSelectedProductIdsChange(next); setIds(next); }} onConfirm={vi.fn()} />;
     }
     render(<Harness />);
-    fireEvent.click(screen.getByTestId('product.start'));
     await waitFor(() => expect(screen.getByTestId('product.card.p1')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('product.select.p1'));
     expect(onSelectedProductIdsChange).toHaveBeenLastCalledWith([]);
@@ -131,5 +129,20 @@ describe('ProductSelectionPage mode switch', () => {
     fireEvent.click(creatorButton);
     await waitFor(() => expect(listProducts).toHaveBeenCalledTimes(3));
     expect(listProducts.mock.calls[2][0]).toEqual(initialRequest);
+  });
+});
+
+
+describe('选品空结果原因', () => {
+  it.each([
+    ['mode_unavailable', '尚无达人选品数据'],
+    ['period_unavailable', '请切换时间窗口或补充该周期采集'],
+    ['no_data', '尚未采集或导入商品'],
+    ['no_match', '没有匹配商品，请清除关键词'],
+  ])('显示服务端确认的 %s 原因和操作建议', async (emptyReason, message) => {
+    const listProducts = vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20, totalPages: 0, source: 'server', emptyReason });
+    render(<ProductSelectionPage selectedProductIds={[]} listProducts={listProducts} onSelectedProductIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+    expect(await screen.findByText(new RegExp(message))).toBeInTheDocument();
+    expect(screen.queryByText('当前筛选暂无商品，请放宽关键词或清除类目条件。')).not.toBeInTheDocument();
   });
 });

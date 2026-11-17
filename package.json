@@ -79,6 +79,7 @@
     "videos:bulk": "node --env-file=.env --import tsx scripts/bulk-product-videos.mts",
     "videos:verify": "node --env-file=.env --import tsx scripts/verify-bulk-product-videos.mts",
     "videos:archive": "node --env-file=.env --import tsx scripts/sync-product-videos.mts",
+    "videos:cover:repair": "node --env-file=.env --import tsx scripts/repair-video-covers.mts",
     "videos:douyin": "node --env-file=.env --import tsx scripts/import-douyin-downloads.mts",
     "downloads:agent": "node --env-file=.env --import tsx scripts/video-download-agent.mts",
     "downloads:browser": "node --env-file=.env --import tsx scripts/video-download-agent.mts --launch",

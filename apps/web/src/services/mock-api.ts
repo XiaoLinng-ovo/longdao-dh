@@ -48,6 +48,7 @@ import type {
   AiModelConfig,
   AiModelConfigCreateInput,
   AiModelConfigUpdateInput,
+  AiModelConnectionTestResult,
   AiModelTestModelsInput,
   AiModelTestModelsResult,
   AiCostReport,
@@ -83,6 +84,10 @@ import type {
   AdAccountListInput,
   AdflowIntelligence,
   AdflowIntelligenceInput,
+  BuyinCollectionConfig,
+  BuyinCollectionOverview,
+  BuyinCollectionRun,
+  BuyinCollectionSchedule,
 } from '../features/workspace/types';
 import { top20Products } from '../features/products/product-data';
 import { matchesCategoryPath } from '../features/products/catalog';
@@ -112,6 +117,16 @@ export interface MockApi {
     categories(input?: Request<{ industry?: string; parentId?: string }>): Promise<ProductSelectionCategories>;
     list(input: Request<ProductSelectionQuery>): Promise<ProductSelectionPage>;
   };
+  buyinCollections: {
+    categories(options?: MockRequestOptions): Promise<Array<{ id: string; name: string; industryId: string; industryName: string }>>;
+    cancel(runId: string, options?: MockRequestOptions): Promise<BuyinCollectionRun>;
+    status(options?: MockRequestOptions): Promise<BuyinCollectionOverview>;
+    runs(options?: MockRequestOptions): Promise<BuyinCollectionRun[]>;
+    start(input?: Request<{ config?: Partial<BuyinCollectionConfig> }>): Promise<BuyinCollectionRun>;
+    pause(runId: string, options?: MockRequestOptions): Promise<BuyinCollectionRun>;
+    resume(runId: string, options?: MockRequestOptions): Promise<BuyinCollectionRun>;
+    saveSchedule(input: Request<{ enabled: boolean; dailyHour?: number; config?: Partial<BuyinCollectionConfig> }>): Promise<BuyinCollectionSchedule>;
+  };
   videos: {
     list(filters: Request<VideoFilters> & VideoListOptions): Promise<VideoMaterial[]>;
     getFissionSource(videoId: string, selectedProductIds: string[]): Promise<{ material: VideoMaterial; productId?: string }>;
@@ -137,7 +152,7 @@ export interface MockApi {
     orders(id: string, options?: MockRequestOptions): Promise<Order[]>;
     attributions(id: string, options?: MockRequestOptions): Promise<AttributionRecord[]>;
   };
-  assets: { list(options?: MockRequestOptions): Promise<PlatformAsset[]>; uploadUrl(input: PlatformAssetUploadInput): Promise<PlatformAssetUploadUrl>; uploadVideo(file: File, productId: string, title: string): Promise<VideoMaterial>; updateStatus(id: string, input: PlatformAssetStatusInput): Promise<PlatformAsset> };
+  assets: { list(options?: MockRequestOptions): Promise<PlatformAsset[]>; uploadUrl(input: PlatformAssetUploadInput): Promise<PlatformAssetUploadUrl>; uploadVideo(file: File, productId: string | null, title: string, metadata?: Record<string, unknown>): Promise<VideoMaterial>; updateStatus(id: string, input: PlatformAssetStatusInput): Promise<PlatformAsset> };
   generationTasks: {
     list(input?: GenerationTaskListInput): Promise<GenerationTask[]>;
     get(id: string, options?: MockRequestOptions): Promise<GenerationTask>;
@@ -152,6 +167,7 @@ export interface MockApi {
     create(input: Request<AiModelConfigCreateInput>): Promise<AiModelConfig>;
     update(id: string, input: Request<AiModelConfigUpdateInput>): Promise<AiModelConfig>;
     remove(id: string, options?: MockRequestOptions): Promise<{ deleted: boolean; id: string }>;
+    testConnection(id: string, options?: MockRequestOptions): Promise<AiModelConnectionTestResult>;
     testModels(input: Request<AiModelTestModelsInput>): Promise<AiModelTestModelsResult>;
   };
   prompts: {
@@ -854,6 +870,9 @@ export function createMockApi(): MockApi {
   let nextCampaignId = 1;
   let nextGenerationTaskId = 1;
   let nextSelectionSnapshotId = 1;
+  const defaultBuyinConfig: BuyinCollectionConfig = { industries: 'all', subcategories: 'all', productsPerTarget: 20, videosPerProduct: 20, creatorLevel: '3', timeRanges: ['3', '4'], sort: '2', refreshList: true };
+  const buyinRuns: BuyinCollectionRun[] = [];
+  let buyinSchedule: BuyinCollectionSchedule | null = null;
 
   let currentWorkspaceId = 'ws-1';
   const mockWorkspaces: WorkspaceSummary[] = [
@@ -1084,6 +1103,82 @@ export function createMockApi(): MockApi {
         const items = filtered.slice((page - 1) * pageSize, page * pageSize);
         const totalPages = Math.ceil(total / pageSize);
         return { items, total, page, pageSize, totalPages, hasNextPage: page < totalPages, hasPreviousPage: page > 1, source: 'mock', fallback, fallbackReason, syncedAt: new Date().toISOString() };
+      }),
+    },
+    buyinCollections: {
+      categories: (options) => respond(options, () => [
+        { id: '1000003282', name: '服装', industryId: '4', industryName: '服装' },
+        { id: '1000005069', name: '居家日用', industryId: '7', industryName: '家居日用' },
+        { id: '1000000724', name: '休闲食品', industryId: '13', industryName: '食品饮料' },
+      ]),
+      cancel: (runId, options) => respond(options, () => {
+        const run = buyinRuns.find((item) => item.id === runId);
+        if (!run || run.status !== 'paused') throw new Error('请先暂停任务');
+        run.status = 'cancelled';
+        run.finishedAt = new Date().toISOString();
+        return run;
+      }),
+      status: (options) => respond(options, () => ({
+        enabled: true,
+        canManage: true,
+        latestRun: buyinRuns[0] ?? null,
+        schedule: buyinSchedule,
+        progress: {
+          completedCount: Number(buyinRuns[0]?.importSummary?.committedProducts ?? 0),
+          totalCount: buyinRuns[0]?.config.productsPerTarget ?? 0,
+          nextStart: Number(buyinRuns[0]?.importSummary?.committedProducts ?? 0) + 1,
+          nextEnd: Number(buyinRuns[0]?.importSummary?.committedProducts ?? 0) + 1,
+        },
+      })),
+      runs: (options) => respond(options, () => [...buyinRuns]),
+      start: (input) => respond(input, () => {
+        const now = new Date().toISOString();
+        if (!input?.config?.subcategories || input.config.subcategories === 'all' || !input.config.industries || input.config.industries.includes(',')) throw new Error('请选择一个规定的二级类目');
+        const run: BuyinCollectionRun = {
+          id: `buyin-run-${Date.now()}`,
+          workspaceId: currentWorkspaceId,
+          requestedBy: 'user-1',
+          triggerSource: 'manual',
+          status: 'succeeded',
+          config: { ...defaultBuyinConfig, ...input.config, deliveryMode: 'per-product-v1' },
+          exitCode: 0,
+          importSummary: { committedProducts: 20, committedVideos: 400 },
+          errorMessage: null,
+          startedAt: now,
+          finishedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        };
+        buyinRuns.unshift(run);
+        return run;
+      }),
+      pause: (runId, options) => respond(options, () => {
+        const index = buyinRuns.findIndex((run) => run.id === runId);
+        const run = buyinRuns[index];
+        if (!run || !['queued', 'running'].includes(run.status)) throw new Error('采集任务当前不可暂停');
+        const paused = { ...run, status: 'paused' as const, finishedAt: null, updatedAt: new Date().toISOString() };
+        buyinRuns[index] = paused;
+        return paused;
+      }),
+      resume: (runId, options) => respond(options, () => {
+        const index = buyinRuns.findIndex((run) => run.id === runId);
+        const run = buyinRuns[index];
+        if (!run || run.status !== 'paused' || run.config.deliveryMode !== 'per-product-v1') throw new Error('采集任务当前不可继续');
+        const resumed = { ...run, status: 'queued' as const, errorMessage: null, finishedAt: null, updatedAt: new Date().toISOString() };
+        buyinRuns[index] = resumed;
+        return resumed;
+      }),
+      saveSchedule: (input) => respond(input, () => {
+        const now = new Date().toISOString();
+        buyinSchedule = {
+          workspaceId: currentWorkspaceId,
+          enabled: input.enabled,
+          dailyHour: input.dailyHour ?? 7,
+          config: { ...defaultBuyinConfig, ...(input.config ?? {}) },
+          nextRunAt: input.enabled ? new Date(Date.now() + 24 * 60 * 60_000).toISOString() : null,
+          updatedAt: now,
+        };
+        return buyinSchedule;
       }),
     },
     videos: {
@@ -1392,6 +1487,18 @@ export function createMockApi(): MockApi {
         const index = mockAiModels.findIndex((item) => item.id === id);
         if (index >= 0) mockAiModels.splice(index, 1);
         return { deleted: true, id };
+      }),
+      testConnection: (id, options) => respond(options, () => {
+        const config = mockAiModels.find((item) => item.id === id);
+        if (!config) throw new Error('Mock AI model config not found');
+        const models = ['gpt-4o-mini', 'gpt-4o', 'deepseek-chat', 'moonshot-v1-8k'];
+        return {
+          provider: 'openai-compatible',
+          durationMs: 128,
+          model: config.model,
+          modelAvailable: config.model ? models.includes(config.model) : null,
+          modelCount: models.length,
+        };
       }),
       testModels: (input) => respond(input, () => ({
         provider: 'openai-compatible',

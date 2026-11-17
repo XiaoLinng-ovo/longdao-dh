@@ -87,6 +87,7 @@ export function buildMediaMetadata(input: {
   provider: string;
   model: string;
   sequence?: number;
+  recreationSessionId?: string;
   renderedBy: string;
 }): Record<string, unknown> {
   return {
@@ -98,5 +99,6 @@ export function buildMediaMetadata(input: {
     renderedBy: input.renderedBy,
     renderedAt: new Date().toISOString(),
     ...(input.sequence ? { sequence: input.sequence } : {}),
+    ...(input.recreationSessionId ? { recreationSessionId: input.recreationSessionId } : {}),
   };
 }

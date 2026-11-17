@@ -27,6 +27,7 @@ type ContentFissionPageProps = {
   approved: boolean;
   persistedFission?: PersistedFission;
   productId?: string;
+  recreationSessionId?: string;
   videoId?: string;
   sourceMaterial?: VideoMaterial;
   sourceLoading?: boolean;
@@ -197,7 +198,7 @@ function PageHeader({ actions }: { actions?: ReactNode }) {
   </div>;
 }
 
-export function ContentFissionPage({ count, approved, persistedFission, productId, videoId, sourceMaterial, sourceLoading = false, sourceError = '', autoAnalyze = false, selectedVideoCount = 1, generate = apiClient.content.generate, generatedMaterials = [], onGeneratedMaterialsChange, onOpenReview, onFissionChange, onDraftChange, onUnsavedChange, batchActions, onCountChange, onApprovedChange, onNotify, startAction: startActionProp, finishAction: finishActionProp, updateAction: updateActionProp, onPushToAdflow, onChangeVideo }: ContentFissionPageProps) {
+export function ContentFissionPage({ count, approved, persistedFission, productId, recreationSessionId, videoId, sourceMaterial, sourceLoading = false, sourceError = '', autoAnalyze = false, selectedVideoCount = 1, generate = apiClient.content.generate, generatedMaterials = [], onGeneratedMaterialsChange, onOpenReview, onFissionChange, onDraftChange, onUnsavedChange, batchActions, onCountChange, onApprovedChange, onNotify, startAction: startActionProp, finishAction: finishActionProp, updateAction: updateActionProp, onPushToAdflow, onChangeVideo }: ContentFissionPageProps) {
   const { operation: savingAnalysis, run: runSave } = useOperationFeedback();
   const platformState = useOptionalPlatformState();
   const startAction = startActionProp ?? platformState?.startAction ?? (() => undefined);
@@ -208,10 +209,6 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
   const trackTask = (stage: FissionStage, task: AnalysisTask) => setLocalTasks(current => ({
     ...current, [stage]: { id: task.id, status: task.status, progress: task.progress, progressInfo: task.progressInfo ?? taskProgressInfo(task), error: task.errorMessage ?? undefined },
   }));
-  const [videoLimit, setVideoLimit] = useState<number | undefined>(undefined);
-  useEffect(() => {
-    if (!batchActions && videoLimit !== undefined && count > videoLimit) onCountChange(videoLimit);
-  }, [videoLimit, count, onCountChange]);
   const [validationMessage, setValidationMessage] = useState('');
   const [generationError, setGenerationError] = useState('');
   const [storyboard, setStoryboard] = useState(Boolean(persistedFission?.storyboard && (apiMode !== 'server' || persistedFission.renderMode === 'ai-original')));
@@ -293,7 +290,7 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
     return () => { active = false; };
   }, [savedAnalysisTaskId, transcriptTaskId, hasSavedAnalysis]);
   const inputError = apiMode === 'server' ? sourceError || (sourceLoading ? '' : !videoId ? '尚未选择源视频，请返回短视频筛选选择素材' : !sourceMaterial ? '所选源素材已不存在或无法读取，请重新选择视频' : '') : '';
-  const storyboardDisabledReason = apiMode !== 'server' ? '' : !isGenerationSourceAvailable(sourceMaterial) ? '请先选择已下载或上传、可读取的参考视频。' : !transcript || !creativeMethod ? '请先完成口播转写与表现方法拆解。' : transcriptDirty || (transcriptReview?.reviewRequired && !transcriptReview.confirmed) ? '请先核查并确认语音转文字。' : !originalReady.product ? '请先上传真实商品图，确认并保存商品资料。' : '';
+  const storyboardDisabledReason = apiMode !== 'server' ? '' : !isGenerationSourceAvailable(sourceMaterial) ? '请先选择已下载或上传、可读取的参考视频。' : !transcript || !creativeMethod ? '请先完成口播转写与表现方法拆解。' : transcriptDirty || (transcriptReview?.reviewRequired && !transcriptReview.confirmed) ? '请先核查并确认语音转文字。' : !originalReady.product ? (recreationSessionId ? '请先上传复刻参考图并确认复刻资料。' : '请先确认并保存商品资料；没有商品主图时请上传参考图。') : '';
   const videoDisabledReason = storyboardDisabledReason || (apiMode === 'server' && !originalReady.video ? '请先保存 AI 视频生成连接和模型。' : '');
   const analysisBusy = analysisLoading || transcriptLoading;
   const pipelineBusy = analysisBusy || storyboardLoading || running || Boolean(batchActions?.busy);
@@ -392,8 +389,8 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
       return;
     }
     updateAction(null, '正在提交 AI 生成任务…');
-    if (!productId || !videoId) {
-      const message = '请先完成商品选品和视频素材选择，再执行 AI 生成';
+    if ((!productId && !recreationSessionId) || !videoId) {
+      const message = recreationSessionId ? '请先完成复刻资料和参考视频选择，再执行 AI 生成' : '请先完成商品选品和视频素材选择，再执行 AI 生成';
       setStepError(message);
       showValidation(message);
       setStoryboardLoading(false);
@@ -411,9 +408,9 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
     try {
       const task = await apiClient.generationTasks.create({
         type: 'storyboard',
-        productId,
+        ...(productId ? { productId } : {}),
         videoId,
-        parameters: { analysis, frameIndex: frame, source: 'content-fission', renderMode: 'ai-original', analysisTaskId: transcriptTaskId ?? savedAnalysisTaskId, storyboardTaskId, count, appendStoryboard: Boolean(storyboardTaskId && storyboardCount > 0 && storyboardCount < count), sourceVideo: sourceVideoMetadata(sourceMaterial) },
+        parameters: { analysis, frameIndex: frame, source: 'content-fission', renderMode: 'ai-original', recreationSessionId, analysisTaskId: transcriptTaskId ?? savedAnalysisTaskId, storyboardTaskId, count, appendStoryboard: Boolean(storyboardTaskId && storyboardCount > 0 && storyboardCount < count), sourceVideo: sourceVideoMetadata(sourceMaterial) },
         async: true,
       });
       updateAction(null, '任务已提交，正在处理素材…');
@@ -494,8 +491,9 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
       }
       const taskId = existingTaskId ?? (await apiClient.generationTasks.create({
         type: 'frame-analysis',
-        productId,
-        parameters: { analysis, frameIndex: frame, source: 'content-fission', renderMode: 'ai-original', transcribeAudio, analysisBasis: visualSourceAvailable ? 'video-frames' : 'metadata-only', sourceVideo: sourceVideoMetadata(sourceMaterial) },
+        ...(productId ? { productId } : {}),
+        videoId,
+        parameters: { analysis, frameIndex: frame, source: 'content-fission', renderMode: 'ai-original', recreationSessionId, transcribeAudio, analysisBasis: visualSourceAvailable ? 'video-frames' : 'metadata-only', sourceVideo: sourceVideoMetadata(sourceMaterial) },
         async: true,
       })).id;
       submittedTaskId = taskId;
@@ -638,8 +636,8 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
     if (!Number.isSafeInteger(count) || count < 1) { showValidation('裂变数量请输入正整数'); return; }
     setGenerationError('');
     setPendingReview(false);
-    if (apiMode === 'server' && (!productId || !videoId)) {
-      const message = '请先完成商品选品和视频素材选择，再开始批量裂变生成';
+    if (apiMode === 'server' && ((!productId && !recreationSessionId) || !videoId)) {
+      const message = recreationSessionId ? '请先完成复刻资料和参考视频选择，再开始批量裂变生成' : '请先完成商品选品和视频素材选择，再开始批量裂变生成';
       setGenerationError(message);
       showValidation(message);
       return;
@@ -648,11 +646,11 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
     startAction('正在批量裂变生成', `正在生成 ${count} 条差异化视频内容…`);
     updateAction(null, '正在准备生成参数…');
     const input: FissionInput = {
-      productId: productId ?? '',
+        productId: productId ?? '',
       videoId: videoId ?? '',
       count,
       analysis,
-      ...(apiMode === 'server' ? { renderMode: 'ai-original' as const, analysisTaskId: transcriptTaskId ?? savedAnalysisTaskId ?? undefined, storyboardTaskId } : {}),
+        ...(apiMode === 'server' ? { renderMode: 'ai-original' as const, recreationSessionId, analysisTaskId: transcriptTaskId ?? savedAnalysisTaskId ?? undefined, storyboardTaskId } : {}),
     };
     try {
       const generated = await generate(input);
@@ -693,7 +691,6 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
 
   const handleCountChange = (value: number) => {
     if (pipelineBusy) return;
-    if (videoLimit !== undefined && value > videoLimit) { showValidation('普通账号最多生成三条 5 秒视频'); return; }
     onCountChange(value);
     logOperation('content.fission.count', String(value));
   };
@@ -722,6 +719,10 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
     </section>
     <div className="fission-layout fission-workspace">
       <div className="fission-input-column">
+        <details className="fission-visual-adjustment" open={!transcript || analysisLoading || stagePending('analysis') || stageTasks('analysis').some(t=>['queued','running'].includes(t.status))}>
+          <summary>原视频画面分析与微调</summary>
+        <FissionAnalysis frame={frame} analysis={analysis} frames={analysisFrames} visualEvidence={visualEvidence} metadataOnly={apiMode === 'server' && !visualSourceAvailable && !visualEvidence} sourceMaterial={sourceMaterial} sourceLoading={sourceLoading} selectedVideoCount={selectedVideoCount} activity={<><OperationProgress active={sourceLoading} title="正在加载原视频素材" />{stageActivity('analysis', analysisLoading)}<OperationProgress active={Boolean(savingAnalysis)} title={savingAnalysis} /></>} status={batchActions && stageTasks('analysis').length ? '' : analysisStatus} error={inputError || analysisError} disabled={Boolean(inputError) || sourceLoading || pipelineBusy} setFrame={(v) => { setFrame(v); logOperation('content.frame.switch', String(v + 1)); }} setAnalysis={(draft) => setAnalysis((current) => ({ ...current, ...draft }))} analysisLoading={analysisLoading || stageRunning('analysis')} onAnalyze={() => void runFrameAnalysis(resumeAnalysis ? savedAnalysisTaskId ?? undefined : undefined)} onCancel={() => { setAnalysis(savedAnalysis); logOperation('content.analysis.cancel'); onNotify('分析修改已取消'); }} onSave={() => void runSave('正在保存画面分析微调', saveManualEdit)} />
+        </details>
         {apiMode === 'server' && <FissionPipelinePanel logicSteps={logicSteps.length ? logicSteps : methodLogicSteps(creativeMethod)} frames={speechFrames} activity={stageActivity('transcript', transcriptLoading)} transcript={transcript} matches={shotMatches} busy={pipelineBusy} analyzing={transcriptLoading || stageRunning('transcript')} status={transcriptStatus} analysisError={transcriptError} resume={resumeTranscript} retry={retryTranscript} disabled={Boolean(inputError) || sourceLoading || !visualSourceAvailable} onAnalyze={() => void runFrameAnalysis(resumeTranscript || retryTranscript ? transcriptTaskId : undefined, true, retryTranscript)} reviewPanel={transcriptReview && speechAnalysisTaskId ? <TranscriptReviewPanel matches={shotMatches} frames={speechFrames} key={`${speechAnalysisTaskId}:${transcriptReview.revision ?? transcriptReview.analysisVersionId}`} taskId={speechAnalysisTaskId} review={transcriptReview} sourceUrl={sourceMaterial?.sourceUrl} busy={pipelineBusy} onDirtyChange={setTranscriptDirty} onConfirmed={review => {
           setTranscriptReview(review); setTranscript(review.transcript); setTranscriptDirty(false);
           setStoryboard(false); setVideoReady(false); setStoryboardTaskId(undefined); setStoryboardOutput(undefined);
@@ -729,19 +730,15 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
           persist({ storyboard: false, generatedVideoReady: false, storyboardTaskId: undefined, storyboardOutput: undefined, productVideoTaskId: undefined, batchTaskId: undefined, results: [] });
           onNotify('核查文字已保存，请使用最新文字重新生成分镜');
         }} /> : undefined} />}
-        <details className="fission-visual-adjustment" open={!transcript || analysisLoading || stagePending('analysis') || stageTasks('analysis').some(t=>['queued','running'].includes(t.status))}>
-          <summary>原视频画面分析与微调</summary>
-        <FissionAnalysis frame={frame} analysis={analysis} frames={analysisFrames} visualEvidence={visualEvidence} metadataOnly={apiMode === 'server' && !visualSourceAvailable && !visualEvidence} sourceMaterial={sourceMaterial} sourceLoading={sourceLoading} selectedVideoCount={selectedVideoCount} activity={<><OperationProgress active={sourceLoading} title="正在加载原视频素材" />{stageActivity('analysis', analysisLoading)}<OperationProgress active={Boolean(savingAnalysis)} title={savingAnalysis} /></>} status={batchActions && stageTasks('analysis').length ? '' : analysisStatus} error={inputError || analysisError} disabled={Boolean(inputError) || sourceLoading || pipelineBusy} setFrame={(v) => { setFrame(v); logOperation('content.frame.switch', String(v + 1)); }} setAnalysis={(draft) => setAnalysis((current) => ({ ...current, ...draft }))} analysisLoading={analysisLoading || stageRunning('analysis')} onAnalyze={() => void runFrameAnalysis(resumeAnalysis ? savedAnalysisTaskId ?? undefined : undefined)} onCancel={() => { setAnalysis(savedAnalysis); logOperation('content.analysis.cancel'); onNotify('分析修改已取消'); }} onSave={() => void runSave('正在保存画面分析微调', saveManualEdit)} />
-        </details>
-        {apiMode === 'server' && <OriginalCreativePanel onDirtyChange={setProductDirty} onVideoLimitChange={setVideoLimit} productId={productId} method={creativeMethod} busy={pipelineBusy} onReady={setOriginalReady} onProductSaved={() => {
+        {apiMode === 'server' && <OriginalCreativePanel onDirtyChange={setProductDirty} productId={productId} recreationSessionId={recreationSessionId} method={creativeMethod} busy={pipelineBusy} onReady={setOriginalReady} onProductSaved={() => {
           setStoryboard(false); setVideoReady(false); setStoryboardOutput(undefined); setStoryboardTaskId(undefined); setProductVideoTaskId(undefined); setBatchTaskId(undefined); setResults([]); setPendingReview(false);
           persist({ storyboard: false, generatedVideoReady: false, storyboardOutput: undefined, storyboardTaskId: undefined, productVideoTaskId: undefined, batchTaskId: undefined, results: [] });
         }} />}
-         <div className="fission-storyboard-anchor"><FissionTasks activity={stageActivity('storyboard', storyboardLoading)} maxCount={videoLimit} aiOriginal={apiMode === 'server'} storyboard={storyboard} disabled={sourceLoading || analysisBusy || running} storyboardDisabledReason={storyboardDisabledReason || inputError} storyboardLoading={storyboardLoading || stageRunning('storyboard')} error={stepError} storyboardDetail={storyboardDetail} targetCount={apiMode === 'server' ? count : 1} onCountChange={handleCountChange} onStoryboard={generateStoryboard} onBlocked={showValidation} onStoryboardSave={batchActions?.saveStoryboard ?? (apiMode === 'server' ? saveStoryboardEdit : undefined)} onStoryboardConfirm={batchActions?.confirmStoryboard} storyboardConfirmed={batchActions?.storyboardConfirmed} /></div>
+         <div className="fission-storyboard-anchor"><FissionTasks activity={stageActivity('storyboard', storyboardLoading)} aiOriginal={apiMode === 'server'} storyboard={storyboard} disabled={sourceLoading || analysisBusy || running} storyboardDisabledReason={storyboardDisabledReason || inputError} storyboardLoading={storyboardLoading || stageRunning('storyboard')} error={stepError} storyboardDetail={storyboardDetail} targetCount={apiMode === 'server' ? count : 1} onCountChange={handleCountChange} onStoryboard={generateStoryboard} onBlocked={showValidation} onStoryboardSave={batchActions?.saveStoryboard ?? (apiMode === 'server' ? saveStoryboardEdit : undefined)} onStoryboardConfirm={batchActions?.confirmStoryboard} storyboardConfirmed={batchActions?.storyboardConfirmed} /></div>
       </div>
 
       <div className="fission-output-column">
-        <FissionConfig activity={stageActivity('generate', running)} maxCount={videoLimit} aiOriginal={apiMode === 'server'} count={count} advanced={advanced} sourceRemix={apiMode === 'server'} running={running || stageRunning('generate')} disabled={pipelineBusy} disabledReason={inputError || videoDisabledReason || (!storyboard ? '请先生成并确认原创分镜脚本' : '')} error={generationError} onRetry={start} onCount={handleCountChange} onAdvanced={() => { setAdvanced(!advanced); persist({ advancedOpen: !advanced }); logOperation('content.fission.advanced', String(!advanced)); }} onStart={start} onBlocked={showValidation} />
+        <FissionConfig activity={stageActivity('generate', running)} aiOriginal={apiMode === 'server'} count={count} advanced={advanced} sourceRemix={apiMode === 'server'} running={running || stageRunning('generate')} disabled={pipelineBusy} disabledReason={inputError || videoDisabledReason || (!storyboard ? '请先生成并确认原创分镜脚本' : '')} error={generationError} onRetry={start} onCount={handleCountChange} onAdvanced={() => { setAdvanced(!advanced); persist({ advancedOpen: !advanced }); logOperation('content.fission.advanced', String(!advanced)); }} onStart={start} onBlocked={showValidation} />
 
         <FissionResults results={results} serverMode={apiMode === 'server'} generatedMaterials={generatedMaterials} onExportJson={exportJsonResults} onNotify={onNotify} onPush={onPushToAdflow} />
       </div>

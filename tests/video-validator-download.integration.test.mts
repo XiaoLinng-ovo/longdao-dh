@@ -38,7 +38,7 @@ test('validator failure creates no task; recovering environment creates, verifie
     const batch = created.json().data;
     const duplicate = await app.inject({ method:'POST', url:'/api/v1/video-downloads', headers, payload });
     assert.equal(duplicate.json().data.id, batch.id);
-    const job = await claimDownloadJob('resolve', workspaceId); assert.ok(job);
+    const job = await claimDownloadJob('browser', workspaceId); assert.ok(job);
     const bytes = execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-v','error','-f','lavfi','-i','color=c=green:s=64x64:r=12:d=1',
       '-c:v','libx264','-threads','1','-pix_fmt','yuv420p','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'], { windowsHide:true, timeout:30000 });
     const materialId = await ingestDownloadBuffer(job, bytes);

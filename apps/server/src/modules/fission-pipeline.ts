@@ -12,10 +12,17 @@ import { recordTranscriptEdits } from './transcript-correction-memory.js';
 import type { Transcript } from '../skills/transcript-proofread/index.js';
 import { registerTranscriptCorrectionMemoryRoutes } from './transcript-correction-memory-routes.js';
 
+async function requireReferenceDiagnostics(workspaceId: string, taskId: string, role: string) {
+  if (role === 'platform_admin') return;
+  const task = await query('SELECT parameters FROM generation_tasks WHERE id=$1 AND workspace_id=$2', [taskId, workspaceId]);
+  if (task?.rows[0]?.parameters?.workflowVersion === 2) throw new HttpError(403, 'REFERENCE_DIAGNOSTICS_ONLY', '参考素材诊断仅管理员可查看');
+}
+
 export async function registerFissionPipelineRoutes(app: FastifyInstance) {
   await registerTranscriptCorrectionMemoryRoutes(app);
   app.get<{ Params: { id: string } }>('/api/v1/fission-pipeline/transcripts/:id', { schema: { params: idParams } }, async request => {
     const user = await workspaceUser(request);
+    await requireReferenceDiagnostics(user.workspaceId, request.params.id, user.role);
     return ok(request, { ...(await loadTranscriptReview(user.workspaceId, request.params.id)).data, canEdit: writerRoles.includes(user.role) });
   });
   app.post<{ Params: { id: string }; Body: { analysisVersionId: string; expectedProofreadRevision: string | null } }>(
@@ -25,6 +32,7 @@ export async function registerFissionPipelineRoutes(app: FastifyInstance) {
       },
     } } }, async request => {
       const user = await workspaceUser(request, writerRoles);
+      await requireReferenceDiagnostics(user.workspaceId, request.params.id, user.role);
       const current = await loadTranscriptReview(user.workspaceId, request.params.id);
       if (current.review) throw new HttpError(409, 'TRANSCRIPT_ALREADY_CONFIRMED', '已确认的文字不会被自动核查覆盖');
       if (current.base.id !== request.body.analysisVersionId || current.data.proofreadRevision !== request.body.expectedProofreadRevision) throw new HttpError(409, 'TRANSCRIPT_REVIEW_CONFLICT', '核查结果已更新，请刷新后重试');
@@ -56,6 +64,7 @@ export async function registerFissionPipelineRoutes(app: FastifyInstance) {
       },
     } } }, async request => {
       const user = await workspaceUser(request, writerRoles);
+      await requireReferenceDiagnostics(user.workspaceId, request.params.id, user.role);
       return ok(request, await withTransaction(async client => {
         const task = await client.query('SELECT id FROM generation_tasks WHERE id=$1 AND workspace_id=$2 FOR UPDATE', [request.params.id, user.workspaceId]);
         if (!task.rowCount) throw new HttpError(404, 'TASK_NOT_FOUND');

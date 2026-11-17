@@ -32,12 +32,28 @@ describe('createServerAuth', () => {
     }, 200, { 'x-csrf-token': 'csrf-register' }));
     const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
 
-    await expect(auth.register({ email: 'new@longdao.local', password: 'password123', displayName: '新团队', workspaceName: '新团队空间' })).resolves.toEqual({
+    await expect(auth.register({ email: 'new@longdao.local', password: 'password123', verificationCode: '123456', invitationCode: 'INVITE-2026', displayName: '新团队', workspaceName: '新团队空间' })).resolves.toEqual({
       id: 'u3', email: 'new@longdao.local', displayName: '新团队', workspaceId: 'ws-10', role: 'brand_operator',
     });
     expect(fetchMock).toHaveBeenCalledWith('https://api.longdao.test/api/auth/register', expect.objectContaining({
       method: 'POST',
-      body: JSON.stringify({ email: 'new@longdao.local', password: 'password123', displayName: '新团队', workspaceName: '新团队空间' }),
+      body: JSON.stringify({ email: 'new@longdao.local', password: 'password123', verificationCode: '123456', invitationCode: 'INVITE-2026', displayName: '新团队', workspaceName: '新团队空间' }),
+    }));
+  });
+
+  it('requests a registration email verification code', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
+      data: { sent: true, expiresInSeconds: 600, retryAfterSeconds: 60 },
+      error: null,
+    }));
+    const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+
+    await expect(auth.sendRegistrationEmailCode('new@longdao.local', 'INVITE-2026')).resolves.toEqual({
+      sent: true, expiresInSeconds: 600, retryAfterSeconds: 60,
+    });
+    expect(fetchMock).toHaveBeenCalledWith('https://api.longdao.test/api/auth/register/email-code', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ email: 'new@longdao.local', invitationCode: 'INVITE-2026' }),
     }));
   });
 
@@ -145,6 +161,43 @@ describe('createServerApi workspace header', () => {
     expect(new Headers(init?.headers).has('x-workspace-id')).toBe(false);
   });
 });
+
+describe('createServerApi AI model connection test', () => {
+  it('tests the saved configuration by id without sending its API key from the browser', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
+      data: {
+        provider: 'openai-compatible', durationMs: 128, model: 'deepseek-chat', modelAvailable: true, modelCount: 4,
+      },
+      error: null,
+    }));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+
+    await expect(api.aiModels.testConnection('config-1')).resolves.toMatchObject({ modelAvailable: true, durationMs: 128 });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.longdao.test/api/v1/ai-model-configs/config-1/test-connection');
+    expect(init?.method).toBe('POST');
+    expect(init?.body).toBe('{}');
+  });
+
+  it('preserves the backend timeout diagnostic instead of replacing it with a generic request error', async () => {
+    const message = '连接超时（10 秒），请检查接口地址、网络出口或代理设置：https://models.example.test/v1/models';
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
+      data: null,
+      error: { code: 'AI_MODEL_TEST_TIMEOUT', message },
+    }, 504));
+    const api = createServerApi({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+
+    await expect(api.aiModels.testConnection('config-1')).rejects.toMatchObject({
+      name: 'ServerApiError',
+      message,
+      code: 'AI_MODEL_TEST_TIMEOUT',
+      status: 504,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('createServerApi product selection mapping', () => {
   it('maps categories value/label options and preserves four-level parent links', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({

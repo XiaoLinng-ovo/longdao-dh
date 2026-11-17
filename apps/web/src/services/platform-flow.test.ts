@@ -31,16 +31,17 @@ describe('platform flow contracts', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('loads all review and asset pages, not only the first twenty records', async () => {
+  it('loads all asset pages while the retired video-review list stays disabled', async () => {
     const fetchMock = vi.fn(async (url: string) => {
       const parsed = new URL(url);
       const page = Number(parsed.searchParams.get('page'));
       return response({ items: [{ id: `item-${page}`, title: 'Test', reviewStatus: 'pending' }], pageInfo: { hasNextPage: page === 1 } });
     });
     const api = createServerApi({ baseUrl: 'https://api.test', fetchImpl: fetchMock as unknown as typeof fetch });
-    expect(await api.reviews.listVideos()).toHaveLength(2);
+    expect(await api.reviews.listVideos()).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(await api.assets.list()).toHaveLength(2);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls.every(([url]) => new URL(url).searchParams.get('pageSize') === '100')).toBe(true);
   });
 

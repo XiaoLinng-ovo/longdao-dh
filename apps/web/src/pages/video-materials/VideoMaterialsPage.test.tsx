@@ -1,12 +1,23 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { VideoMaterialsPage } from './VideoMaterialsPage';
 import { ServerApiError } from '../../services/server-api';
 import type { VideoFilters, VideoListOptions, VideoMaterial } from '../../features/workspace/types';
 
 describe('VideoMaterialsPage', () => {
-  const sample = (id: string): VideoMaterial => ({ id, productId: 'p1', title: id, creatorName: 'test', platform: '抖音', views: 100, conversionRate: 1, durationSeconds: 15, sourceUrl: 'https://douyin.com/video/' + id });
+  afterEach(() => vi.useRealTimers());
+  const sample = (id: string): VideoMaterial => ({ id, productId: 'p1', assetId: 'asset-' + id, title: id, creatorName: 'test', platform: '抖音', views: 100, conversionRate: 1, durationSeconds: 15, sourceUrl: 'https://douyin.com/video/' + id });
+  it.each([false, true])('unlinked ready materials require recreation mode=%s', async (recreationMode) => {
+    const reference = { ...sample('reference'), productId: '', ingestState: 'workspace_ready' as const };
+    const confirm = vi.fn();
+    render(<VideoMaterialsPage selectedProductIds={[]} selectedVideoIds={['reference']} listVideos={vi.fn().mockResolvedValue([reference])} onSelectedVideoIdsChange={vi.fn()} onConfirm={confirm} recreationMode={recreationMode} />);
+    await screen.findByTestId('video.card.reference');
+    await waitFor(() => expect(screen.getByTestId('video.confirm').hasAttribute('disabled')).toBe(!recreationMode));
+    fireEvent.click(screen.getByTestId('video.confirm'));
+    expect(confirm).toHaveBeenCalledTimes(recreationMode ? 1 : 0);
+    if (!recreationMode) expect(screen.getByRole('alert')).toHaveTextContent('未关联商品');
+  });
   it('displays partial pages immediately, cancels stale filters and ignores stale results', async () => {
     let pending: VideoFilters & VideoListOptions;
     let complete: (items: VideoMaterial[]) => void = () => undefined;
@@ -59,8 +70,8 @@ describe('VideoMaterialsPage', () => {
   });
   it('loads, filters, previews, favorites, selects and confirms videos', async () => {
     const listVideos = vi.fn().mockResolvedValue([
-      { id: 'v1', productId: 'p1', title: '腮红显白技巧', creatorName: '小敏', platform: '抖音', views: 3800000, conversionRate: 8.9, durationSeconds: 42, sourceUrl: 'https://www.douyin.com/video/42' },
-      { id: 'v2', productId: 'p1', title: '通勤妆容', creatorName: 'Luna', platform: '小红书', views: 2100000, conversionRate: 7.6, durationSeconds: 35, sourceUrl: 'https://www.douyin.com/video/35' },
+      { id: 'v1', productId: 'p1', assetId: 'asset-v1', title: '腮红显白技巧', creatorName: '小敏', platform: '抖音', views: 3800000, conversionRate: 8.9, durationSeconds: 42, sourceUrl: 'https://www.douyin.com/video/42' },
+      { id: 'v2', productId: 'p1', assetId: 'asset-v2', title: '通勤妆容', creatorName: 'Luna', platform: '小红书', views: 2100000, conversionRate: 7.6, durationSeconds: 35, sourceUrl: 'https://www.douyin.com/video/35' },
     ]);
     const onConfirm = vi.fn();
     function Harness() {
@@ -174,6 +185,22 @@ describe('VideoMaterialsPage', () => {
     expect(screen.getByTestId('video.card.source-v1')).toBeInTheDocument();
   });
 
+  it('下载期间静默轮询，并在原素材入库后自动切换为可播放状态', async () => {
+    vi.useFakeTimers();
+    const pending = { id: 'source-v1', productId: 'source-product', title: '百应采集链接', creatorName: '采集达人', platform: '抖音', views: 0, conversionRate: 0, durationSeconds: 0, sourceUrl: 'https://www.douyin.com/video/12345', downloadStatus: 'link_only' };
+    const archived = { ...pending, assetId: 'asset-source-v1', previewUrl: 'https://storage.example/source-v1.mp4', downloadStatus: 'downloaded' };
+    const listVideos = vi.fn().mockResolvedValueOnce([pending]).mockResolvedValue([archived]);
+    render(<VideoMaterialsPage selectedProductIds={['source-product']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+
+    await act(async () => {});
+    expect(screen.getByTestId('video.ingest.source-v1')).toHaveTextContent('仅有原视频链接');
+    expect(screen.queryByText('正在加载视频素材...')).not.toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+
+    expect(screen.getByTestId('video.ingest.source-v1')).toHaveTextContent('已入库，可播放');
+    expect(listVideos).toHaveBeenCalledTimes(2);
+  });
+
   it('renders recoverable loading, error and empty states', async () => {
     const listVideos = vi.fn().mockRejectedValue(new Error('down'));
     render(<VideoMaterialsPage selectedProductIds={[]} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
@@ -206,6 +233,44 @@ describe('VideoMaterialsPage', () => {
     render(<VideoMaterialsPage selectedProductIds={[]} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
     await waitFor(() => expect(screen.getByText('素材库暂无符合条件且有原视频链接的素材')).toBeInTheDocument());
     expect(screen.queryByTestId('video.card.v-no-source')).not.toBeInTheDocument();
+  });
+
+  it('does not allow a link-only reference video to enter recreation fission', async () => {
+    const listVideos = vi.fn().mockResolvedValue([
+      { ...sample('link-only'), assetId: undefined },
+    ]);
+    function Harness() {
+      const [selected, setSelected] = useState<string[]>([]);
+      return <VideoMaterialsPage recreationMode selectedProductIds={[]} selectedVideoIds={selected} listVideos={listVideos} onSelectedVideoIdsChange={setSelected} onConfirm={vi.fn()} />;
+    }
+
+    render(<Harness />);
+    await screen.findByTestId('video.card.link-only');
+    fireEvent.click(screen.getByTestId('video.select.link-only'));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('请先下载或上传 MP4 原视频后再确认');
+    expect(screen.getByTestId('video.confirm')).toBeDisabled();
+  });
+
+  it('allows a selected link-only source video to start download in the product fission flow', async () => {
+    const onConfirm = vi.fn();
+    const listVideos = vi.fn().mockResolvedValue([
+      { ...sample('link-only'), assetId: undefined, downloadStatus: 'link_only' as const },
+    ]);
+    function Harness() {
+      const [selected, setSelected] = useState<string[]>([]);
+      return <VideoMaterialsPage selectedProductIds={['p1']} selectedVideoIds={selected} listVideos={listVideos} onSelectedVideoIdsChange={setSelected} onConfirm={onConfirm} confirmLabel="下载原视频并进入裂变 ↗" />;
+    }
+
+    render(<Harness />);
+    await screen.findByTestId('video.card.link-only');
+    fireEvent.click(screen.getByTestId('video.select.link-only'));
+
+    const confirm = screen.getByTestId('video.confirm');
+    expect(confirm).toBeEnabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledOnce();
   });
 
 });
@@ -291,7 +356,7 @@ describe('VideoMaterialsPage library recovery', () => {
     expect(onSelectedVideoIdsChange).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('video.preview.open.imported'));
     expect(screen.queryByTestId('video.preview.iframe')).not.toBeInTheDocument();
-    expect(screen.getByTestId('video.preview.empty')).toHaveTextContent('该素材尚未上传视频文件');
+    expect(screen.getByTestId('video.preview.empty')).toHaveTextContent('已采集原视频链接，尚未下载');
     expect(screen.getByTestId('video.preview.external.footer')).toHaveAttribute('href', material.sourceUrl);
   });
 
@@ -320,5 +385,22 @@ describe('VideoMaterialsPage library recovery', () => {
     expect(screen.queryByTestId('video.scope.library')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /可用素材去投流/ })).not.toBeInTheDocument();
     expect(screen.queryByTestId('video.card.imported')).not.toBeInTheDocument();
+  });
+
+  it('未勾选素材时底部主按钮直接启动全量入库，勾选后才进入裂变确认', async () => {
+    const onBulkDownload = vi.fn();
+    const { unmount } = render(<VideoMaterialsPage selectedProductIds={[]} selectedVideoIds={[]} listVideos={vi.fn().mockResolvedValue([material])} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} onBulkDownload={onBulkDownload} />);
+    await screen.findByTestId('video.card.imported');
+    const bulk = screen.getByTestId('video.bulk-download-footer');
+    expect(bulk).toHaveTextContent('批量下载并上传全部未入库视频');
+    expect(screen.queryByTestId('video.confirm')).not.toBeInTheDocument();
+    fireEvent.click(bulk);
+    expect(onBulkDownload).toHaveBeenCalledOnce();
+
+    unmount();
+    render(<VideoMaterialsPage selectedProductIds={[]} selectedVideoIds={['imported']} listVideos={vi.fn().mockResolvedValue([material])} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} onBulkDownload={onBulkDownload} />);
+    await screen.findByTestId('video.card.imported');
+    expect(screen.getByTestId('video.confirm')).toBeInTheDocument();
+    expect(screen.queryByTestId('video.bulk-download-footer')).not.toBeInTheDocument();
   });
 });

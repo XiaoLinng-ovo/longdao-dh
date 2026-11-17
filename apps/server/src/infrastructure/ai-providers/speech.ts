@@ -1,6 +1,7 @@
 import { query } from '../postgres.js';
 import { getWorkspaceSetting } from '../../modules/settings/service.js';
 import { getPlatformCapabilityConfig } from './platform-config.js';
+import { RequestTimeoutError, withRequestDeadline } from '../request-deadline.js';
 
 export type TranscriptSegment = { start: number; end: number; text: string };
 export type SpeechSettings = { configId: string; transcriptionModel: string; speechModel: string; voice: string };
@@ -32,12 +33,12 @@ function endpoint(config: SpeechConfig, path: string) {
   return `${base}${base.endsWith('/v1') ? '' : '/v1'}/${route}`;
 }
 
-async function speechRequest(config: SpeechConfig, path: string, body: FormData | string, timeoutMs = 120_000) {
+async function speechRequest(config: SpeechConfig, path: string, body: FormData | string, timeoutMs = 120_000, signal?: AbortSignal) {
   const operation = path === 'transcriptions' ? '口播转写' : path === 'video/subtitles' ? '字幕识别' : '新配音';
   let response: Response;
   try {
     response = await fetch(endpoint(config, path), { method: 'POST', headers: { Authorization: `Bearer ${config.apiKey}`,
-      ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}) }, body, signal: AbortSignal.timeout(timeoutMs) });
+      ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}) }, body, signal: signal ?? AbortSignal.timeout(timeoutMs) });
   } catch { throw Object.assign(new Error('语音接口连接失败或超时，请检查语音服务配置'), { code: 'SPEECH_CONNECTION_FAILED' }); }
   if (!response.ok) {
     await response.body?.cancel();
@@ -78,15 +79,22 @@ async function speechBody(response: Response, maxBytes: number): Promise<Buffer>
   return Buffer.concat(chunks);
 }
 
-export async function transcribeSpeech(config: SpeechConfig, audio: Buffer, duration: number) {
+export async function transcribeSpeech(config: SpeechConfig, audio: Buffer, duration: number, timeoutMs = 15 * 60_000) {
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array(audio)], { type: 'audio/mpeg' }), 'source.mp3');
   form.append('model', config.transcriptionModel); form.append('response_format', 'verbose_json'); form.append('timestamp_granularities[]', 'segment');
-  const response = await speechRequest(config, 'transcriptions', form, 15 * 60_000);
-  let data: unknown;
-  try { data = JSON.parse((await speechBody(response, 2 * 1024 * 1024)).toString('utf8')); }
-  catch { throw new Error('转写接口未返回有效的 JSON 或响应过大'); }
-  return { ...validateTranscript(data, duration), model: config.transcriptionModel };
+  try {
+    return await withRequestDeadline(timeoutMs, async signal => {
+      const response = await speechRequest(config, 'transcriptions', form, timeoutMs, signal);
+      let data: unknown;
+      try { data = JSON.parse((await speechBody(response, 2 * 1024 * 1024)).toString('utf8')); }
+      catch { throw new Error('转写接口未返回有效的 JSON 或响应过大'); }
+      return { ...validateTranscript(data, duration), model: config.transcriptionModel };
+    });
+  } catch (error) {
+    if (error instanceof RequestTimeoutError) throw Object.assign(new Error(`口播识别超过 ${Math.ceil(timeoutMs / 1000)} 秒仍未返回，请检查语音服务负载或更换清晰的参考视频`), { code: 'SPEECH_TIMEOUT' });
+    throw error;
+  }
 }
 
 export type SubtitleSegment = { start: number; end: number; text: string; confidence: number };

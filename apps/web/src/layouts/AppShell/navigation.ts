@@ -3,13 +3,13 @@ import type { WorkflowStep } from '@longdao/contracts';
 import {
   BarChart3, BookOpen, Boxes, ChartNoAxesCombined, ClipboardCheck, ClipboardList,
   FolderOpen, House, Landmark, ListVideo, Megaphone, Network,
-  PenLine, Settings2, ShieldCheck, ShoppingBag,
+  PenLine, Settings2, ShieldCheck, ShoppingBag, Sparkles,
   UsersRound, Workflow, Wallet, UserCog,
   type LucideIcon,
 } from 'lucide-react';
 import type { Role } from '../../features/auth/roles';
 
-export type NavigationItem = { path: string; label: string; step?: WorkflowStep; icon: LucideIcon; roles?: Role[]; relatedPaths?: string[] };
+export type NavigationItem = { path: string; label: string; step?: WorkflowStep; customFission?: boolean; icon: LucideIcon; roles?: Role[]; relatedPaths?: string[] };
 
 /**
  * 平台导航只保留当前设计需要的业务模块。
@@ -17,8 +17,10 @@ export type NavigationItem = { path: string; label: string; step?: WorkflowStep;
  */
 const allNavigationItems: NavigationItem[] = [
   { path: '/product-selection', label: '数据选品', step: 'product', icon: ShoppingBag },
+  { path: '/recreation', label: '视频 / 图片复刻', customFission: true, icon: Sparkles, relatedPaths: ['/recreation/video-materials', '/recreation/content-fission', '/product-recreation'] },
   { path: '/video-materials', label: '短视频素材筛选', step: 'video', icon: ListVideo },
   { path: '/content-fission', label: '裂变短视频', step: 'fission', icon: Network },
+  { path: '/creation-history', label: '创作记录', icon: FolderOpen, roles: ['brand_operator', 'agency_operator', 'platform_admin', 'creator'] },
   { path: '/adflow', label: '智能投流', step: 'adflow', icon: Megaphone },
   { path: '/analytics', label: '营销分析', step: 'analysis', icon: ChartNoAxesCombined },
   { path: '/prompts', label: '提示词管理', icon: PenLine, roles: ['brand_operator', 'agency_operator', 'platform_admin'] },

@@ -62,28 +62,28 @@ describe('platform state finance exposure', () => {
     expect(screen.queryByRole('link', { name: /财务看板/ })).not.toBeInTheDocument();
   });
 
-  it('exposes the finance nav to agency operators', () => {
+  it('keeps disabled finance hidden even for agency operators', () => {
     renderAppShellAt('agency_operator', '/dashboard');
-    expect(screen.getByRole('link', { name: /财务看板/ })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /财务看板/ })).not.toBeInTheDocument();
   });
 
-  it('exposes the finance nav to platform admins', () => {
+  it('keeps disabled finance hidden even for platform admins', () => {
     renderAppShellAt('platform_admin', '/dashboard');
-    expect(screen.getByRole('link', { name: /财务看板/ })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /财务看板/ })).not.toBeInTheDocument();
   });
 
-  it('renders a finance denial page for brand operators', async () => {
+  it('redirects the hidden finance route for brand operators', async () => {
     renderRouterAt('brand_operator', '/finance');
-    await waitFor(() => expect(screen.getByRole('heading', { name: '暂无财务看板权限' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
   });
 
-  it('renders the finance dashboard for agency operators', async () => {
+  it('redirects the hidden finance route for agency operators', async () => {
     renderRouterAt('agency_operator', '/finance');
-    await waitFor(() => expect(screen.getByRole('heading', { name: '经营与财务看板' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
   });
 
-  it('renders the finance dashboard for platform admins', async () => {
+  it('redirects the hidden finance route for platform admins', async () => {
     renderRouterAt('platform_admin', '/finance');
-    await waitFor(() => expect(screen.getByRole('heading', { name: '经营与财务看板' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
   });
 });

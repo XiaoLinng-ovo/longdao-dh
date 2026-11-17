@@ -1,10 +1,10 @@
 import { extractSpeechAudio } from './speech-media.js';
 import { transcribeSpeech, type SpeechConfig } from './ai-providers/speech.js';
 
-export async function collectTranscriptEvidence(bytes: Buffer, _duration: number, config: SpeechConfig) {
+export async function collectTranscriptEvidence(bytes: Buffer, _duration: number, config: SpeechConfig, timeoutMs?: number) {
   try {
     const audio = await extractSpeechAudio(bytes);
-    const transcript = await transcribeSpeech(config, audio.buffer, audio.durationSeconds);
+    const transcript = await transcribeSpeech(config, audio.buffer, audio.durationSeconds, timeoutMs);
     return {
       audioAnalyzed: true,
       transcript,

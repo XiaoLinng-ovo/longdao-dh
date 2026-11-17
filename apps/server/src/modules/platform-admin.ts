@@ -2,8 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError, audit, workspaceUser, uuidSchema } from '../infrastructure/http.js';
 import { ok } from '../types.js';
-import { aiCapabilities, type AiCapability } from '../infrastructure/ai-providers/platform-config.js';
+import { aiCapabilities, capabilitySourceStatus, readPlatformCapabilities, validAiBaseUrl, type AiCapability, type CapabilityRow } from '../infrastructure/ai-providers/platform-config.js';
 import { workspaceCapabilitySources } from './platform-ai-sources.js';
+import { accountForWorkspace, grantCredits, requireActive } from './billing/service.js';
 
 type UserPolicyUpdate = {
   status?: 'active' | 'suspended';
@@ -44,57 +45,62 @@ function maskApiKey(key: string | null | undefined) {
   return { hasApiKey: true, apiKeyMasked: key.length <= 8 ? '****' : `${key.slice(0, 4)}****${key.slice(-4)}` };
 }
 
+function publicCapability(capability: AiCapability, row?: CapabilityRow) {
+  const status = row ? capabilitySourceStatus(row) : 'unconfigured';
+  return { capability, configured: Boolean(row && (row.baseUrl || row.model || row.sourceConfigId)),
+    baseUrl: row?.baseUrl ?? '', model: row?.model ?? '', enabled: row?.enabled ?? false, voice: row?.voice ?? 'zf_001',
+    sourceConfigId: row?.sourceConfigId ?? null, sourceName: row?.sourceName ?? null, sourceRevision: row?.sourceRevision ?? null,
+    configUpdatedAt: row?.configUpdatedAt ?? null, sourceStatus: status,
+    hasApiKey: Boolean(row?.apiKey?.trim()), apiKeyMasked: row?.apiKey?.trim() ? '********' : '' };
+}
+
 export async function registerPlatformAdminRoutes(app: FastifyInstance) {
   app.get('/api/v1/admin/ai-capabilities', async (request) => {
     const actor = await platformAdmin(request);
-    const sources = await workspaceCapabilitySources(actor.workspaceId);
-    const result = await query<{ capability: AiCapability; baseUrl: string; apiKey: string | null; model: string; enabled: boolean; voice: string }>(
-      `SELECT capability, base_url AS "baseUrl", api_key AS "apiKey", model, enabled, voice FROM platform_ai_capabilities`);
-    return ok(request, { items: aiCapabilities.map((capability) => {
-      const row = result?.rows.find(item => item.capability === capability);
-      return { ...sources.find(item => item.capability === capability), capability, configured: Boolean(row), baseUrl: row?.baseUrl ?? '', model: row?.model ?? '', enabled: row?.enabled ?? false, voice: row?.voice ?? 'zf_001', ...maskApiKey(row?.apiKey) };
-    }) });
+    const [sources, rows] = await Promise.all([workspaceCapabilitySources(actor.workspaceId), readPlatformCapabilities()]);
+    return ok(request, { items: aiCapabilities.map(capability => ({
+      ...sources.find(item => item.capability === capability), ...publicCapability(capability, rows.find(row => row.capability === capability)),
+    })) });
   });
 
-  app.put<{ Params: { capability: AiCapability }; Body: { baseUrl: string; model: string; apiKey?: string; enabled: boolean; voice?: string; sourceConfigId?: string } }>('/api/v1/admin/ai-capabilities/:capability', {
+  app.put<{ Params: { capability: AiCapability }; Body: { enabled: boolean; voice?: string; sourceConfigId?: string | null } }>('/api/v1/admin/ai-capabilities/:capability', {
+    preValidation: async request => {
+      if (request.body && typeof request.body === 'object' && Object.keys(request.body).some(key => !['enabled', 'voice', 'sourceConfigId'].includes(key))) {
+        throw new HttpError(400, 'AI_SOURCE_BINDING_REQUIRED', '共享能力只接受已有连接的引用，请在模型连接中修改地址、模型和密钥');
+      }
+    },
     schema: {
       params: { type: 'object', required: ['capability'], additionalProperties: false, properties: { capability: { type: 'string', enum: [...aiCapabilities] } } },
-      body: { type: 'object', required: ['baseUrl', 'model', 'enabled'], additionalProperties: false, properties: {
-        baseUrl: { type: 'string', maxLength: 500 }, model: { type: 'string', maxLength: 200 }, apiKey: { type: 'string', maxLength: 500 }, enabled: { type: 'boolean' }, voice: { type: 'string', maxLength: 100 }, sourceConfigId: uuidSchema,
+      body: { type: 'object', required: ['enabled'], additionalProperties: false, properties: {
+        enabled: { type: 'boolean' }, voice: { type: 'string', maxLength: 100 }, sourceConfigId: { anyOf: [uuidSchema, { type: 'null' }] },
       } },
     },
   }, async (request) => {
     const actor = await platformAdmin(request);
     const body = request.body, capability = request.params.capability;
-    const baseUrl = body.baseUrl.trim().replace(/\/+$/, ''), model = body.model.trim();
-    if (baseUrl) {
-      try {
-        const url = new URL(baseUrl);
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid URL');
-      } catch { throw new HttpError(400, 'INVALID_AI_CONFIG', '请输入有效的 HTTP 或 HTTPS Base URL'); }
-    }
-    if (body.enabled && (!baseUrl || !model)) throw new HttpError(400, 'INVALID_AI_CONFIG', '启用专用模型前请填写 Base URL 和模型');
     const config = await withTransaction(async client => {
-      let apiKey = body.apiKey?.trim() || null;
       if (body.sourceConfigId) {
-        if (apiKey) throw new HttpError(400, 'INVALID_AI_CONFIG', '选择已有连接时无需填写 API Key');
-        const source = await client.query<{ baseUrl: string; apiKey: string | null }>(`SELECT base_url AS "baseUrl", api_key AS "apiKey" FROM ai_model_configs
+        const source = await client.query<{ baseUrl: string; apiKey: string | null; model: string | null }>(`SELECT base_url AS "baseUrl", api_key AS "apiKey", model FROM ai_model_configs
           WHERE id=$1 AND workspace_id=$2 AND enabled=true AND deleted_at IS NULL FOR SHARE`, [body.sourceConfigId, actor.workspaceId]);
-        if (!source.rows[0]) throw new HttpError(400, 'AI_SOURCE_UNAVAILABLE', '所选模型连接已停用、删除或不可访问，请刷新后重新选择');
-        if (source.rows[0].baseUrl.trim().replace(/\/+$/, '') !== baseUrl) throw new HttpError(400, 'AI_SOURCE_CHANGED', '所选连接地址已变化，请刷新后重新选择');
-        if (!source.rows[0].apiKey?.trim()) throw new HttpError(400, 'AI_API_KEY_REQUIRED', '所选模型连接尚未配置 API Key');
-        apiKey = source.rows[0].apiKey.trim();
+        const selected = source.rows[0];
+        if (!selected) throw new HttpError(400, 'AI_SOURCE_UNAVAILABLE', '所选模型连接已停用、删除或不可访问，请刷新后重新选择');
+        if (!validAiBaseUrl(selected.baseUrl) || !selected.model?.trim() || !selected.apiKey?.trim()) throw new HttpError(400, 'INVALID_AI_CONFIG', '所选连接需要有效地址、模型 ID 和 API Key');
       }
-      // Insert before locking so simultaneous first saves cannot discard a key.
       await client.query('INSERT INTO platform_ai_capabilities(capability) VALUES($1) ON CONFLICT DO NOTHING', [capability]);
-      const existing = await client.query<{ apiKey: string | null }>('SELECT api_key AS "apiKey" FROM platform_ai_capabilities WHERE capability=$1 FOR UPDATE', [capability]);
-      if (body.enabled && !apiKey && !existing.rows[0]?.apiKey) throw new HttpError(400, 'AI_API_KEY_REQUIRED', '启用共享模型前请填写 API Key');
-      const updated = await client.query<{ capability: AiCapability; baseUrl: string; apiKey: string | null; model: string; enabled: boolean; voice: string }>(`UPDATE platform_ai_capabilities SET base_url=$2, model=$3, api_key=COALESCE($4,api_key), enabled=$5, voice=$6, updated_by=$7, updated_at=now() WHERE capability=$1
-        RETURNING capability, base_url AS "baseUrl", api_key AS "apiKey", model, enabled, voice`,
-        [capability, baseUrl, model, apiKey, body.enabled, body.voice?.trim() || 'zf_001', actor.id]);
+      await client.query('SELECT 1 FROM platform_ai_capabilities WHERE capability=$1 FOR UPDATE', [capability]);
+      const [existing] = await readPlatformCapabilities(capability, client);
+      const sourceConfigId = body.sourceConfigId === undefined ? existing.sourceConfigId : body.sourceConfigId;
+      const currentStatus = capabilitySourceStatus(existing);
+      if (body.enabled && !body.sourceConfigId && (body.sourceConfigId === null || !(currentStatus === 'bound' || (existing.enabled && currentStatus === 'legacy')))) {
+        throw new HttpError(400, 'AI_SOURCE_REQUIRED', '启用共享能力前请选择可用的模型连接');
+      }
+      await client.query(`UPDATE platform_ai_capabilities SET source_config_id=$2,
+        base_url=CASE WHEN $3 THEN '' ELSE base_url END, model=CASE WHEN $3 THEN '' ELSE model END,
+        api_key=CASE WHEN $3 THEN NULL ELSE api_key END, enabled=$4, voice=COALESCE($5,voice), updated_by=$6, updated_at=now() WHERE capability=$1`,
+        [capability, sourceConfigId, Boolean(body.sourceConfigId), body.enabled, capability === 'speech' ? body.voice?.trim() || null : null, actor.id]);
       await audit(client, actor.workspaceId, actor.id, 'admin.ai_capability.update', 'platform_ai_capabilities', actor.workspaceId, request.requestId);
-      const { apiKey: savedKey, ...saved } = updated.rows[0];
-      return { ...saved, configured: true, ...maskApiKey(savedKey) };
+      const [saved] = await readPlatformCapabilities(capability, client);
+      return publicCapability(capability, saved);
     });
     return ok(request, { saved: true, config });
   });
@@ -110,6 +116,34 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance) {
       ) w ON true
       ORDER BY u.created_at DESC, u.id DESC`);
     return ok(request, { items: result?.rows ?? [] });
+  });
+
+  app.post<{ Params: { userId: string }; Body: { workspaceId: string; credits: number; reason: string; idempotencyKey: string } }>('/api/v1/admin/users/:userId/credits', {
+    schema: {
+      params: { type: 'object', required: ['userId'], properties: { userId: uuidSchema } },
+      body: { type: 'object', additionalProperties: false, required: ['workspaceId', 'credits', 'reason', 'idempotencyKey'], properties: {
+        workspaceId: uuidSchema, credits: { type: 'integer', minimum: 1, maximum: 100000000 },
+        reason: { type: 'string', minLength: 1, maxLength: 500, pattern: '.*\\S.*' }, idempotencyKey: uuidSchema,
+      } },
+    },
+  }, async request => {
+    const actor = await platformAdmin(request);
+    const { userId } = request.params;
+    const { workspaceId, credits, reason, idempotencyKey } = request.body;
+    const created = await withTransaction(async client => {
+      const recipient = await client.query("SELECT 1 FROM memberships WHERE user_id=$1 AND workspace_id=$2 AND role<>'platform_admin' FOR SHARE", [userId, workspaceId]);
+      if (!recipient.rowCount || userId === actor.id) throw new HttpError(403, 'BILLING_RECIPIENT_INVALID', '只能向该工作空间的普通用户分配算力');
+      const account = await accountForWorkspace(client, workspaceId, true);
+      if (!account) throw new HttpError(404, 'BILLING_ACCOUNT_REQUIRED', '该组织尚未开通算力账户，请先由计费管理员开户');
+      requireActive(account);
+      const key = `admin-gift:${userId}:${idempotencyKey}`;
+      const previous = (await client.query('SELECT total FROM billing_grants WHERE organization_id=$1 AND source_key=$2', [account.organizationId, key])).rows[0];
+      if (previous && previous.total !== credits) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT');
+      const added = await grantCredits(client, { organizationId: account.organizationId, workspaceId, actorId: actor.id, credits, kind: 'gift', key, note: reason.trim() });
+      if (added) await audit(client, workspaceId, actor.id, 'billing.gift.issue', 'user', userId, request.requestId);
+      return added;
+    });
+    return ok(request, { created });
   });
 
   app.patch<{ Params: { userId: string }; Body: UserPolicyUpdate }>('/api/v1/admin/users/:userId', {

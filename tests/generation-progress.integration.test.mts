@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { billingTestDatabase } from './billing-test-database.mts';
 import { query } from '../apps/server/src/infrastructure/postgres.ts';
-import { saveGenerationProgress } from '../apps/server/src/workers/generation-progress.ts';
+import { saveGenerationProgress, saveGenerationStage } from '../apps/server/src/workers/generation-progress.ts';
 import { generationTaskFields } from '../apps/server/src/modules/generation-task-create.ts';
 
 test('measured progress survives database/API projection without replacing transcript checkpoints', {skip:!process.env.DATABASE_URL}, async()=>{
@@ -20,6 +20,11 @@ test('measured progress survives database/API projection without replacing trans
     assert.deepEqual(row.progressInfo,{kind:'units',stage:'镜头生成',completed:1,total:4,unit:'个',currentPercent:60});
     assert.deepEqual(row.providerResult.metadata.transcriptCheckpoint,{preserved:true});
     assert.deepEqual(row.providerResult.outputReferences,{preserved:true});
+    await saveGenerationStage(task,workspace,'保存生成结果');
+    row=(await query('SELECT '+generationTaskFields+' FROM generation_tasks WHERE id=$1',[task]))!.rows[0];
+    assert.equal(row.progress,40);
+    assert.deepEqual(row.progressInfo,{kind:'units',stage:'保存生成结果',completed:1,total:4,unit:'个',currentPercent:60});
+    assert.deepEqual(row.providerResult.metadata.transcriptCheckpoint,{preserved:true});
     await saveGenerationProgress(task,workspace,{kind:'indeterminate',stage:'保存生成结果'});
     row=(await query('SELECT '+generationTaskFields+' FROM generation_tasks WHERE id=$1',[task]))!.rows[0];
     assert.equal(row.progress,0);

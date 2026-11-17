@@ -25,6 +25,8 @@ type TimeoutRow = {
   model: string | null;
   promptVersion: string | null;
   billed: boolean;
+  referenceAnalysis: boolean;
+  interrupted: boolean;
 };
 
 export type RequeueTarget = {
@@ -41,8 +43,9 @@ export type RequeueTarget = {
  * 生成任务超时扫描。
  *
  * 设计约束：generation_tasks 已具备 timeout_seconds / max_retries / retry_count，
- * 但此前没有任何调度者会真正触发超时。这里按 updated_at 与 timeout_seconds
+ * 但此前没有任何调度者会真正触发超时。这里按 started_at 与 timeout_seconds
  * 判定超时任务，并在事务内使用 FOR UPDATE SKIP LOCKED 抢占，避免多实例重复处理。
+ * 新版参考分析最多等待 10 分钟；心跳丢失 2 分钟即报告中断，不自动重复提交。
  * 未超过重试上限的任务回到 queued 并重新入队；达到上限的任务标记 failed。
  * 返回的 queued 任务由调用方决定入队方式（Redis 队列或进程内降级执行）。
  */
@@ -55,16 +58,24 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
               workspace_id AS "workspaceId",
               task_type AS "taskType",
               retry_count AS "retryCount",
-              max_retries AS "maxRetries",
+              CASE WHEN parameters->>'renderMode' = 'ai-original' AND task_type IN ('frame-analysis', 'storyboard')
+                THEN GREATEST(max_retries, 3) ELSE max_retries END AS "maxRetries",
               status,
               provider,
               model,
               prompt_version AS "promptVersion",
+              (task_type='frame-analysis' AND parameters->>'workflowVersion'='2') AS "referenceAnalysis",
+              (updated_at + interval '2 minutes' <= now()) AS interrupted,
               EXISTS(SELECT 1 FROM billing_reservations br WHERE br.task_id=generation_tasks.id) AS billed
          FROM generation_tasks
         WHERE status = 'running'
           AND started_at IS NOT NULL
-          AND started_at + (timeout_seconds * interval '1 second') <= now()
+          AND (started_at + (CASE
+            WHEN task_type='frame-analysis' AND parameters->>'workflowVersion'='2' THEN LEAST(timeout_seconds,600)
+            WHEN parameters->>'renderMode' = 'ai-original' AND task_type IN ('frame-analysis', 'storyboard') THEN 1800
+            ELSE timeout_seconds
+          END * interval '1 second') <= now()
+            OR (task_type='frame-analysis' AND parameters->>'workflowVersion'='2' AND updated_at + interval '2 minutes' <= now()))
         ORDER BY started_at ASC
         LIMIT $1
         FOR UPDATE SKIP LOCKED`,
@@ -74,11 +85,14 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
     const rows = locked.rows ?? [];
     const requeue: RequeueTarget[] = [];
     for (const task of rows) {
-      const canRetry = !task.billed && task.retryCount < task.maxRetries;
+      const canRetry = !task.referenceAnalysis && !task.billed && task.retryCount < task.maxRetries;
       const fromStatus = task.status;
       const toStatus = canRetry ? 'queued' : 'failed';
-      const errorCode = 'GENERATION_TIMEOUT';
-      const errorMessage = canRetry
+      const errorCode = task.referenceAnalysis && task.interrupted ? 'GENERATION_WORKER_INTERRUPTED' : 'GENERATION_TIMEOUT';
+      const errorMessage = task.referenceAnalysis
+        ? task.interrupted ? '参考分析执行进程已中断（超过 2 分钟无心跳）。已保留完成的检查点，请重试；不会自动重复提交模型'
+          : '参考分析超过执行时限（最长 10 分钟）仍未完成，已停止等待并保留检查点。请检查模型/语音服务后重试，不会自动重复提交模型'
+        : canRetry
         ? `生成任务执行超时，已自动重新排队（第 ${task.retryCount + 1} 次重试，上限 ${task.maxRetries} 次）`
         : task.billed ? '收费任务执行超时，结果待核对，未自动重复提交供应商'
           : `生成任务执行超时，且已达到最大重试次数 ${task.maxRetries}`;

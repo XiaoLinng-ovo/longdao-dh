@@ -69,6 +69,7 @@ export interface ProductSelectionSearchResult {
   source: ProductSelectionSource;
   fallback: boolean;
   fallbackReason?: string;
+  emptyReason?: 'no_data' | 'mode_unavailable' | 'period_unavailable' | 'no_match';
   syncedAt: string;
   pageInfo?: ProductSelectionPageInfo;
 }

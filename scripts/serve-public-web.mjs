@@ -105,6 +105,16 @@ const server = createServer((req, res) => {
   }
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400).end(); return; }
+  if (url.pathname === '/__runtime.json') {
+    const body = JSON.stringify({ buildId: basename(dist) });
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-length': Buffer.byteLength(body),
+      'x-content-type-options': 'nosniff',
+    }).end(body);
+    return;
+  }
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) { proxyApi(req, res); return; }
   serveStatic(req, res, url.pathname).catch(error => {
     console.error('Static request failed:', error);

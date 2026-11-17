@@ -1,4 +1,5 @@
 import { buyinHotVideos } from './buyin-hot-videos';
+import { storageUploadError } from './storage-upload-error';
 import { fetchApiJson } from './api-json';
 import { associateVideosWithSelection, videoMatchesSelectedProducts, type SelectionVideoContext } from './product-video-matching';
 import type {
@@ -43,6 +44,7 @@ import type {
   AiModelConfig,
   AiModelConfigCreateInput,
   AiModelConfigUpdateInput,
+  AiModelConnectionTestResult,
   AiModelTestModelsInput,
   AiModelTestModelsResult,
   AiCostReport,
@@ -86,6 +88,9 @@ import type {
   PlatformAiCapability,
   PlatformAiCapabilityConfig,
   PlatformAiCapabilityInput,
+  BuyinCollectionOverview,
+  BuyinCollectionRun,
+  BuyinCollectionSchedule,
 } from '../features/workspace/types';
 import type {
   Budget,
@@ -182,6 +187,7 @@ type ServerProductSelectionRecord = {
   source?: string;
   fallback?: boolean;
   fallbackReason?: string;
+  emptyReason?: ProductSelectionPage['emptyReason'];
   syncedAt?: string;
 };
 
@@ -213,6 +219,7 @@ type ServerProductSelectionFilterOptions = ServerProductSelectionCategories & {
 };
 type ServerVideoMaterial = {
   id: string;
+  ingestState?: VideoMaterial['ingestState'];
   workspaceId: string;
   productId: string | null;
   assetId: string | null;
@@ -305,10 +312,15 @@ type ServerGenerationTask = {
     model?: string | null;
     promptVersion?: string | null;
     providerResult?: unknown;
+    videoAttempt?: GenerationTask['videoAttempt'];
+    videoConfigurationUpdated?: boolean;
     costAmount?: number | string | null;
     costCurrency?: string | null;
     errorCode?: string | null;
     errorMessage?: string | null;
+    batchId?: string | null;
+    batchItemId?: string | null;
+    batchDeleted?: boolean;
     createdAt: string;
     updatedAt: string;
   };
@@ -755,6 +767,7 @@ function mapVideo(record: ServerVideoMaterial): VideoMaterial {
   return {
     id: record.id,
     assetId: record.assetId ?? undefined,
+    ingestState: record.ingestState,
     originalSourceUrl: typeof metadata.originalSourceUrl === 'string' ? metadata.originalSourceUrl : typeof metadata.sourceUrl === 'string' ? metadata.sourceUrl : undefined,
     previewUrl: record.previewUrl,
     mediaValidated: metadata.mediaValidated === true,
@@ -914,10 +927,15 @@ function mapGenerationTask(record: ServerGenerationTask): GenerationTask {
     model: record.model ?? undefined,
     promptVersion: record.promptVersion ?? undefined,
     providerResult: record.providerResult,
+    videoAttempt: record.videoAttempt,
+    videoConfigurationUpdated: record.videoConfigurationUpdated,
     costAmount: record.costAmount == null ? undefined : asNumber(record.costAmount),
     costCurrency: record.costCurrency ?? undefined,
     errorCode: record.errorCode ?? undefined,
     errorMessage: record.errorMessage ?? undefined,
+    batchId: record.batchId ?? undefined,
+    batchItemId: record.batchItemId ?? undefined,
+    batchDeleted: record.batchDeleted,
     parameters: normalizeParameters(record.parameters),
   };
 }
@@ -1010,9 +1028,9 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
   const mapMaterial = (record: ServerVideoMaterial) => {
     const metadata = record.metadata && typeof record.metadata === 'object' ? record.metadata as Record<string, unknown> : {};
     const storedCoverId = metadata.coverAssetId;
-    const cover = record.coverUrl || (typeof storedCoverId === 'string' && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(storedCoverId)
-      ? '/api/v1/video-materials/' + encodeURIComponent(record.id) + '/cover'
-      : metadata.coverUrl);
+    const hasCover = Boolean(record.coverUrl || metadata.coverUrl
+      || (typeof storedCoverId === 'string' && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(storedCoverId)));
+    const cover = hasCover ? '/api/v1/video-materials/' + encodeURIComponent(record.id) + '/cover' : undefined;
     return mapVideo({ ...record, sourceUrl: mediaUrl(record.sourceUrl), previewUrl: mediaUrl(record.previewUrl) ?? undefined,
       coverUrl: typeof cover === 'string' ? mediaUrl(cover) ?? undefined : undefined });
   };
@@ -1275,9 +1293,20 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
           source: payload.source ?? 'server',
           fallback: payload.fallback ?? false,
           fallbackReason: payload.fallbackReason,
+          emptyReason: payload.emptyReason,
           syncedAt: payload.syncedAt,
         } satisfies ProductSelectionPage;
       },
+    },
+    buyinCollections: {
+      categories: async () => (await request<{ items: Array<{ id: string; name: string; industryId: string; industryName: string }> }>('/api/v1/buyin-collections/categories')).items,
+      cancel: (runId) => post<BuyinCollectionRun>(`/api/v1/buyin-collections/runs/${runId}/cancel`, {}),
+      status: () => request<BuyinCollectionOverview>('/api/v1/buyin-collections/status'),
+      runs: async () => (await request<{ items: BuyinCollectionRun[] }>('/api/v1/buyin-collections/runs')).items,
+      start: (input) => post<BuyinCollectionRun>('/api/v1/buyin-collections/runs', input ?? {}),
+      pause: (runId) => post<BuyinCollectionRun>(`/api/v1/buyin-collections/runs/${runId}/pause`, {}),
+      resume: (runId) => post<BuyinCollectionRun>(`/api/v1/buyin-collections/runs/${runId}/resume`, {}),
+      saveSchedule: (input) => put<BuyinCollectionSchedule>('/api/v1/buyin-collections/schedule', input),
     },
     videos: {
       getFissionSource: async (videoId, selectedProductIds) => {
@@ -1285,6 +1314,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
         const material = imported ?? (/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(videoId)
           ? mapMaterial(await request<ServerVideoMaterial>(`/api/v1/video-materials/${videoId}`)) : undefined);
         if (!material) throw new Error('所选源素材已不存在或无法读取，请重新选择视频');
+        if (!selectedProductIds.length) return { material };
         const ids = selectedProductIds.length ? selectedProductIds : [material.productId];
         const contexts = (await post<{ products: SelectionVideoContext[] }>('/api/v1/video-materials/selection-context', { productIds: ids })).products;
         const associated = associateVideosWithSelection([material], contexts, [...buyinHotVideos, material])[0];
@@ -1305,14 +1335,31 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
         const keyword = (filters.keyword ?? '').trim().toLocaleLowerCase();
         const relatedImports = needsContext ? associateVideosWithSelection(buyinHotVideos, contexts) :
           buyinHotVideos.filter((video) => !selectedIds.length || videoMatchesSelectedProducts(video, selectedIds));
-        const importedItems = relatedImports.filter((video) =>
-          (!filters.reviewStatus || video.reviewStatus === filters.reviewStatus) &&
-          (!keyword || `${video.title} ${video.creatorName} ${video.productName ?? ''}`.toLocaleLowerCase().includes(keyword)) &&
-          (!filters.platform || filters.platform === '全部平台' || video.platform === filters.platform) &&
-          (!filters.creatorLevel || filters.creatorLevel === '全部达人' ||
-            (filters.creatorLevel === '头部达人' ? video.views >= 1000000 : filters.creatorLevel === '腰部达人' ? video.views >= 100000 && video.views < 1000000 : video.views < 100000)) &&
-          (!filters.duration || filters.duration === '全部时长')
-        );
+        const importedItems = relatedImports.filter((video) => {
+          if (filters.reviewStatus && video.reviewStatus !== filters.reviewStatus) return false;
+          if (keyword && !`${video.title} ${video.creatorName} ${video.productName ?? ''}`.toLocaleLowerCase().includes(keyword)) return false;
+          if (filters.platform && filters.platform !== '全部平台' && video.platform !== filters.platform) return false;
+          if (filters.creatorLevel && filters.creatorLevel !== '全部达人' &&
+            !(filters.creatorLevel === '头部达人' ? video.views >= 1000000 :
+              filters.creatorLevel === '腰部达人' ? video.views >= 100000 && video.views < 1000000 : video.views < 100000)) return false;
+
+          if (filters.period && filters.period !== '全部周期') {
+            const publishedAt = (video as VideoMaterial & { publishedAt?: string }).publishedAt;
+            const published = publishedAt ? new Date(publishedAt).getTime() : Number.NaN;
+            const periodDays = filters.period === '近7天' ? 7 : filters.period === '近30天' ? 30 : 0;
+            if (!periodDays || !Number.isFinite(published) || published > Date.now() || published < Date.now() - periodDays * 86400000) return false;
+          }
+
+          if (filters.duration && filters.duration !== '全部时长') {
+            const seconds = video.durationSeconds;
+            if (!(seconds > 0)) return false;
+            if (filters.duration === '15秒以内' && seconds > 15) return false;
+            if (filters.duration === '15-30秒' && !(seconds > 15 && seconds <= 30)) return false;
+            if (filters.duration === '30-60秒' && !(seconds > 30 && seconds <= 60)) return false;
+            if (filters.duration === '60秒以上' && seconds <= 60) return false;
+          }
+          return true;
+        });
 
         let serverItems: VideoMaterial[] = [];
         let includeLegacyCatalogue = true;
@@ -1406,7 +1453,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
           idempotencyKey: newIdempotencyKey(),
           productId: input.productId || undefined,
           videoId: input.videoId || undefined,
-          parameters: { count: input.count, analysis: input.analysis, ...(input.renderMode ? { renderMode: input.renderMode, analysisTaskId: input.analysisTaskId, storyboardTaskId: input.storyboardTaskId } : {}) },
+          parameters: { count: input.count, analysis: input.analysis, ...(input.recreationSessionId ? { recreationSessionId: input.recreationSessionId } : {}), ...(input.renderMode ? { renderMode: input.renderMode, analysisTaskId: input.analysisTaskId, storyboardTaskId: input.storyboardTaskId } : {}) },
           async: true,
         });
         if (input.empty) return [];
@@ -1593,20 +1640,20 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
           headers: record.headers,
         };
       },
-      uploadVideo: async (file, productId, title) => {
+      uploadVideo: async (file, productId, title, metadata) => {
         if (!file.size || file.type !== 'video/mp4') throw new Error('请选择非空 MP4 视频文件');
-        if (!productId || !title.trim()) throw new Error('请选择关联商品并填写素材标题');
+        if (!title.trim()) throw new Error('请填写素材标题');
         const signed = await post<{ url: string; provider: string; bucket: string; objectKey: string }>('/api/v1/assets/upload-url', {
           assetType: 'video', mimeType: file.type, objectKey: `uploads/${crypto.randomUUID()}.mp4`,
         });
         const uploaded = await fetchImpl(signed.url, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file });
-        if (!uploaded.ok) throw new Error(`文件上传失败 (${uploaded.status})，尚未创建素材`);
+        if (!uploaded.ok) throw await storageUploadError(uploaded);
         const asset = await post<ServerAsset>('/api/v1/assets', {
           storageProvider: signed.provider, bucket: signed.bucket, objectKey: signed.objectKey,
           assetType: 'video', mimeType: file.type, byteSize: file.size,
         });
         const material = await post<ServerVideoMaterial>('/api/v1/video-materials', {
-          assetId: asset.id, productId, title: title.trim(), sourcePlatform: '本地上传',
+          assetId: asset.id, ...(productId ? { productId } : {}), title: title.trim(), sourcePlatform: '本地上传', metadata,
         });
         return mapMaterial(material);
       },
@@ -1715,6 +1762,14 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
       },
       remove: async (id: string, options?: MockRequestOptions) => {
         const record = await del<{ deleted: boolean; id: string }>(`/api/v1/ai-model-configs/${id}`);
+        if (options?.fail) throw new Error('Server API request failed');
+        return record;
+      },
+      testConnection: async (id: string, options?: MockRequestOptions) => {
+        const record = await post<AiModelConnectionTestResult>(
+          `/api/v1/ai-model-configs/${encodeURIComponent(id)}/test-connection`,
+          {},
+        );
         if (options?.fail) throw new Error('Server API request failed');
         return record;
       },

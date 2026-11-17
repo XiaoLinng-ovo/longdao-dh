@@ -9,6 +9,9 @@ import type {
 import { apiBaseUrl, apiMode } from './api-config';
 import { createHttpClient, type HttpClient } from './data/http-client';
 
+export type SmtpSettingsInput = { host: string; port: number; secure: boolean; username: string; sender: string; senderName: string; replyTo: string; password?: string };
+export type SmtpSettingsSnapshot = Omit<SmtpSettingsInput, 'password'> & { password: { configured: boolean; masked: string }; source: 'settings' | 'environment' };
+
 export interface SettingsClient {
   get(): Promise<BackendSettingsSnapshot>;
   getPublic(): Promise<BackendPublicSettings>;
@@ -18,6 +21,10 @@ export interface SettingsClient {
     updatedAt: string;
   }>;
   test(target: 'database' | 'redis' | 'storage'): Promise<BackendSettingsTestResult>;
+  getSmtp(): Promise<SmtpSettingsSnapshot>;
+  saveSmtp(input: SmtpSettingsInput): Promise<SmtpSettingsSnapshot>;
+  verifySmtp(): Promise<{ ok: boolean; message: string }>;
+  testSmtp(to:string): Promise<{target:string;ok:boolean;message:string}>;
   getApiCredentials(): Promise<BackendApiCredentialsSnapshot>;
   updateApiCredential(provider: 'juliang_baiying' | 'doubao_search' | 'douyin_marketing', input: {
     enabled?: boolean;
@@ -103,6 +110,7 @@ export function createSettingsClient(options: CreateSettingsClientOptions = {}):
   const root = (options.baseUrl ?? apiBaseUrl).replace(/\/+$/, '');
   const http = options.httpClient ?? createHttpClient({ baseUrl: root });
   let memory = mockSnapshot();
+  let smtp: SmtpSettingsSnapshot = { host: '', port: 587, secure: false, username: '', sender: '', senderName: '', replyTo: '', password: { configured: false, masked: '' }, source: 'settings' };
 
   if (mode === 'mock') {
     return {
@@ -120,6 +128,17 @@ export function createSettingsClient(options: CreateSettingsClientOptions = {}):
         };
         return { section, values: structuredClone(values), updatedAt: now() };
       },
+      getSmtp: async () => structuredClone(smtp),
+      saveSmtp: async (input) => {
+        smtp = { ...smtp, port: input.port, secure: input.secure };
+        for (const key of ['host', 'username', 'sender', 'senderName', 'replyTo'] as const) {
+          if (input[key].trim()) smtp[key] = input[key].trim();
+        }
+        if (input.password?.trim()) smtp.password = { configured: true, masked: '********' };
+        return structuredClone(smtp);
+      },
+      verifySmtp: async () => ({ ok: true, message: 'SMTP 连接测试成功' }),
+      testSmtp: async (to) => ({target:to,ok:true,message:'测试邮件已发送'}),
       test: async (target) => ({
         target,
         ok: true,
@@ -166,6 +185,10 @@ export function createSettingsClient(options: CreateSettingsClientOptions = {}):
       method: 'PATCH',
       body: { values },
     }),
+    getSmtp: () => http.request('/api/v1/settings/smtp'),
+    verifySmtp: () => http.request('/api/v1/settings/smtp/verify', { method: 'POST', body: {}, idempotencyKey: 'settings-smtp-verify:' + Date.now() }),
+    saveSmtp: (input) => http.request('/api/v1/settings/smtp', {method:'PUT',body:input,idempotencyKey:`settings-smtp:${Date.now()}`}),
+    testSmtp: (to) => http.request('/api/v1/settings/smtp/test', {method:'POST',body:{to},idempotencyKey:`settings-smtp-test:${Date.now()}`}),
     test: (target) => http.request<BackendSettingsTestResult>('/api/v1/settings/test', {
       method: 'POST',
       body: { target },

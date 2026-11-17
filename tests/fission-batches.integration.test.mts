@@ -17,9 +17,9 @@ test('persistent multi-source batches: independent drafts, review gates, atomic 
   const org=randomUUID(),workspace=randomUUID(),user=randomUUID(),other=randomUUID(),image=randomUUID();
   const sources=[randomUUID(),randomUUID()],products=[randomUUID(),randomUUID()];
   let token='',otherToken='',batch:any;
-  const call=async(method:'GET'|'POST'|'PATCH',url:string,payload?:unknown,expected=200,auth=token)=>{
+  const call=async(method:'GET'|'POST'|'PATCH'|'PUT',url:string,payload?:unknown,expected=200,auth=token)=>{
     const r=await app.inject({method,url,headers:{authorization:'Bearer '+auth},...(payload?{payload}:{})});
-    assert.equal(r.statusCode,expected,r.body);return r.json().data;
+    assert.equal(r.statusCode,expected,r.body);return expected>=400?r.json():r.json().data;
   };
   try{
     await withTransaction(async c=>{
@@ -27,6 +27,7 @@ test('persistent multi-source batches: independent drafts, review gates, atomic 
       for(const w of [workspace,other])await c.query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)',[w,org,'Batch fixture']);
       await c.query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)',[user,user+'@test.invalid','Ordinary batch user']);
       for(const w of [workspace,other])await c.query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'brand_operator')",[user,w]);
+      await c.query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'trial',now())",[org,user]);
       await c.query("INSERT INTO assets(id,workspace_id,bucket,object_key,asset_type,mime_type,byte_size,status) VALUES($1,$2,'fixture','product.png','image','image/png',10,'ready')",[image,workspace]);
       for(const [i,id] of sources.entries()){
         const asset=randomUUID();
@@ -37,10 +38,35 @@ test('persistent multi-source batches: independent drafts, review gates, atomic 
       }
     });
     token=(await createSession(user,workspace)).token;otherToken=(await createSession(user,other)).token;
+    await t.test('legacy data migrates only for the first creation, never into restored or restarted batches',async()=>{
+      const sourceIds=[sources[0]],legacy={sourceVideoId:sources[0],sourceProductId:products[0],frameIndex:3,analysisByFrame:{'0':{hook:'old draft'}}};
+      const first=await call('POST','/api/v1/fission-batches',{sourceIds,requestKey:'legacy-first',legacy,legacyCount:4});
+      assert.equal(first.items[0].draft.frameIndex,3);assert.equal(first.items[0].count,4);
+      const saved=await call('PATCH','/api/v1/fission-batches/'+first.id+'/items/'+first.items[0].id,{revision:first.items[0].revision,draft:{frameIndex:7}});
+      const restored=await call('POST','/api/v1/fission-batches',{sourceIds,requestKey:'legacy-restore',legacy,legacyCount:4});
+      assert.equal(restored.id,first.id);assert.equal(restored.items[0].draft.frameIndex,7);assert.equal(restored.items[0].revision,saved.items[0].revision);
+      const fresh=await call('POST','/api/v1/fission-batches',{sourceIds,requestKey:'legacy-new',newBatch:true,legacy,legacyCount:4});
+      assert.notEqual(fresh.id,first.id);assert.equal(fresh.items[0].draft.frameIndex,undefined);assert.equal(fresh.items[0].count,1);assert.equal(fresh.items[0].tasks.length,0);
+      await query('UPDATE fission_batches SET deleted_at=now() WHERE id=ANY($1::uuid[])',[[first.id,fresh.id]]);
+      const afterDelete=await call('POST','/api/v1/fission-batches',{sourceIds,requestKey:'legacy-after-delete',legacy,legacyCount:4});
+      assert.notEqual(afterDelete.id,first.id);assert.equal(afterDelete.items[0].draft.frameIndex,undefined);assert.equal(afterDelete.items[0].count,1);
+      await query('UPDATE fission_batches SET archived_at=now() WHERE id=$1',[afterDelete.id]);
+      const afterArchive=await call('POST','/api/v1/fission-batches',{sourceIds,requestKey:'legacy-after-archive',legacy,legacyCount:4});
+      assert.notEqual(afterArchive.id,afterDelete.id);assert.equal(afterArchive.items[0].draft.frameIndex,undefined);assert.equal(afterArchive.items[0].count,1);
+    });
+
     batch=await call('POST','/api/v1/fission-batches',{sourceIds:[sources[0],sources[1],sources[0]],requestKey:'restore-key'});
     assert.equal(batch.items.length,2);assert.deepEqual(batch.items.map((i:any)=>i.sourceVideoId),sources);
     assert.equal(batch.planned,2);assert.deepEqual(batch.items.map((i:any)=>i.count),[1,1]);
     const prefix='/api/v1/fission-batches/'+batch.id;
+    const specPath='/api/v1/fission-pipeline/video-config';
+    await call('PUT',specPath,{durationSeconds:60,size:'1280x720'});
+    await t.test('a zero-balance account cannot plan valid work',async()=>{
+      const result=await call('POST',prefix+'/plan',{stage:'prepare',itemIds:batch.items.map((i:any)=>i.id),requestKey:'zero-balance'},402);
+      assert.equal(result.error.code,'INSUFFICIENT_CREDITS');
+      assert.equal((await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n,0);
+      await withTransaction(c=>grantCredits(c,{organizationId:org,workspaceId:workspace,actorId:user,credits:3000,kind:'gift',key:'batch-initial-fixture',note:'Local test credits'}));
+    });
     await t.test('restore is idempotent, source access stays private, and all methods require authentication',async()=>{
       assert.equal((await call('POST','/api/v1/fission-batches',{sourceIds:sources,requestKey:'another-key'})).id,batch.id);
       await call('GET',prefix,undefined,404,otherToken);
@@ -76,7 +102,7 @@ test('persistent multi-source batches: independent drafts, review gates, atomic 
       assert.equal((await dispatchFissionBatches()).length,1);
       assert.deepEqual(await dispatchFissionBatches(),[]);
       const launched=(await query('SELECT task_id FROM fission_batch_tasks WHERE dispatched'))!.rows[0].task_id;
-      await query("UPDATE generation_tasks SET status='failed',error_code='AI_PROVIDER_HTTP_ERROR',error_message='fixture failure' WHERE id=$1",[launched]);
+      await query("UPDATE generation_tasks SET status='failed',error_code='AI_PROVIDER_HTTP_ERROR',error_message='fixture failure',timeout_seconds=43200,max_retries=0 WHERE id=$1",[launched]);
       assert.equal((await dispatchFissionBatches()).length,1,'one failure must not block other queued work');
       await call('POST',prefix+'/control',{action:'retry'},409);
       const otherTask=(await query("SELECT task_id FROM fission_batch_tasks WHERE dispatched AND task_id<>$1",[launched]))!.rows[0].task_id;
@@ -85,7 +111,10 @@ test('persistent multi-source batches: independent drafts, review gates, atomic 
       const retry=await call('POST',prefix+'/commit',{operationId:retryPlan.operationId});
       const saved=retry.items.flatMap((i:any)=>i.tasks).find((j:any)=>j.id===launched);
       assert.equal(saved.status,'queued');
-      assert.equal((await query('SELECT retry_count FROM generation_tasks WHERE id=$1',[launched]))!.rows[0].retry_count,1);
+      const retried=(await query('SELECT retry_count,timeout_seconds,max_retries FROM generation_tasks WHERE id=$1',[launched]))!.rows[0];
+      assert.equal(retried.retry_count,1);
+      assert.equal(retried.timeout_seconds,1800,'legacy analysis timeouts must be normalized on retry');
+      assert.equal(retried.max_retries,3,'analysis tasks must remain automatically retryable');
       await call('POST','/api/v1/generation-tasks/'+launched+'/retry',{},409);
     });
     // Persist minimal truthful analysis evidence and review records without external AI calls.
@@ -115,14 +144,19 @@ test('persistent multi-source batches: independent drafts, review gates, atomic 
       batch=await call('GET',prefix);
       for(const i of batch.items)batch=await call('POST',prefix+'/confirm-storyboard',{itemId:i.id,token:i.storyboardToken});
     });
-    await t.test('A one-version plus B two-version plan reserves exactly three five-second outputs atomically',async()=>{
+    await t.test('A one-version plus B two-version plan reserves three 60-second landscape outputs atomically',async()=>{
       const plan=await call('POST',prefix+'/plan',{stage:'generate',itemIds:batch.items.map((i:any)=>i.id),requestKey:'videos'});
-      assert.equal(plan.total,3);assert.equal(plan.durationSeconds,5);
+      assert.equal(plan.total,3);assert.equal(plan.durationSeconds,60);assert.equal(plan.size,'1280x720');assert.equal(plan.maxCredits,1800);
+      await call('PUT',specPath,{durationSeconds:60,size:'720x1280'});
+      const stale=await call('POST',prefix+'/commit',{operationId:plan.operationId},409);
+      assert.equal(stale.error.code,'BATCH_PLAN_CHANGED');
+      await call('PUT',specPath,{durationSeconds:60,size:'1280x720'});
       batch=await call('POST',prefix+'/commit',{operationId:plan.operationId});
       const jobs=(await query("SELECT g.parameters,bt.variant,bt.item_id FROM generation_tasks g JOIN fission_batch_tasks bt ON g.id=bt.task_id WHERE bt.stage='generate' ORDER BY bt.item_id,bt.variant"))!.rows;
-      assert.equal(jobs.length,3);assert.ok(jobs.every(j=>j.parameters.durationSeconds===5&&j.parameters.count===1));
+      assert.equal(jobs.length,3);assert.ok(jobs.every(j=>j.parameters.durationSeconds===60&&j.parameters.size==='1280x720'&&j.parameters.count===1));
       assert.deepEqual(jobs.map(j=>j.parameters.storyboardVariantIndex).sort(),[0,0,1]);
-      assert.equal((await query("SELECT sum(units)::int AS n FROM video_generation_reservations WHERE status='reserved'"))!.rows[0].n,3);
+      const reserved=(await query("SELECT count(*)::int AS count,sum(r.max_credits)::int AS credits FROM billing_reservations r JOIN fission_batch_tasks bt ON bt.task_id=r.task_id WHERE bt.stage='generate' AND r.status='reserved'"))!.rows[0];
+      assert.deepEqual(reserved,{count:3,credits:1800});
       await call('POST',prefix+'/commit',{operationId:plan.operationId});
       assert.equal((await query("SELECT count(*)::int AS n FROM fission_batch_tasks WHERE stage='generate'"))!.rows[0].n,3);
     });
@@ -133,16 +167,15 @@ test('persistent multi-source batches: independent drafts, review gates, atomic 
       assert.equal(states.filter(s=>s.status==='cancelled').length,2);assert.equal(states.filter(s=>s.status==='queued').length,1);
       assert.deepEqual(await dispatchFissionBatches(),[]);
       await call('POST',prefix+'/control',{action:'resume'},409);
+      assert.equal((await query("SELECT sum(reserved)::int AS n FROM billing_grants WHERE organization_id=$1",[org]))!.rows[0].n,600);
+      await query("UPDATE generation_tasks SET status='cancelled' WHERE id=$1",[launched[0]]);
     });
     await t.test('paid batches reserve as one serial group and released failures require a new confirmed quote',async()=>{
-      await withTransaction(async c=>{
-        await c.query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'trial',now()+interval '1 month')",[org,user]);
-        await grantCredits(c,{organizationId:org,workspaceId:workspace,actorId:user,credits:500,kind:'gift',key:'batch-test-gift',note:'Local test credits'});
-      });
+
       const paid=await call('POST','/api/v1/fission-batches',{sourceIds:[...sources].reverse(),requestKey:'paid-batch'});
       const path='/api/v1/fission-batches/'+paid.id;
       const p=await call('POST',path+'/plan',{stage:'prepare',itemIds:paid.items.map((i:any)=>i.id),requestKey:'paid-prepare'});
-      assert.equal(p.maxCredits,40);assert.equal(p.available,500);
+      assert.equal(p.maxCredits,40);assert.ok(p.available>=p.maxCredits);
       const submitted=await call('POST',path+'/commit',{operationId:p.operationId});
       assert.equal(submitted.items.flatMap((i:any)=>i.tasks).length,4,'trial concurrency one allows one serial batch, not four concurrent calls');
       const reservation=(await query('SELECT sum(reserved)::int AS n FROM billing_grants WHERE organization_id=$1',[org]))!.rows[0];

@@ -7,9 +7,11 @@ import { createSession } from '../apps/server/src/infrastructure/session.js';
 import { createQuote, grantCredits, reserveTask, type TaskSpecification } from '../apps/server/src/modules/billing/service.js';
 import { sweepTimedOutGenerationTasks } from '../apps/server/src/modules/generation-timeout.js';
 import { billingTestDatabase } from './billing-test-database.mts';
+import { createRegistrationVerificationCode, useTestEmailVerificationSecret } from './registration-email-verification-test-helper.mts';
 
 test('commercial billing in a disposable database', { skip: !process.env.DATABASE_URL, timeout: 120000 }, async t => {
   const dispose = await billingTestDatabase();
+  const restoreVerificationSecret = useTestEmailVerificationSecret();
   const previousRedis = process.env.REDIS_URL, previousRequire = process.env.BILLING_REQUIRE_ACCOUNT;
   delete process.env.REDIS_URL; process.env.BILLING_REQUIRE_ACCOUNT = 'true';
   const app = buildApp();
@@ -59,7 +61,7 @@ test('commercial billing in a disposable database', { skip: !process.env.DATABAS
     await t.test('quotes bind tenant, parameters, expiry and single use', async () => {
       const spec = { type: 'storyboard', parameters: { key: 'bound' } }, q = await quote(customer, spec);
       await assert.rejects(reserve(outsider, spec, q.id), /报价已失效/);
-      await assert.rejects(reserve(customer, { ...spec, parameters: { key: 'changed' } }, q.id), /任务规格已变化/);
+      await assert.rejects(reserve(customer, { ...spec, parameters: { key: 'changed' } }, q.id), { code: 'BILLING_QUOTE_MISMATCH' });
       const task = await reserve(customer, spec, q.id);
       await assert.rejects(reserve(customer, spec, q.id), /报价已使用/);
       await query("UPDATE generation_tasks SET status='cancelled' WHERE id=$1", [task]);
@@ -174,9 +176,11 @@ test('commercial billing in a disposable database', { skip: !process.env.DATABAS
     });
     await t.test('direct registration preserves billing enrollment; passwords upgrade on legacy login', async () => {
       const email = 'direct@billing.invalid';
-      const registered = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email, password: 'test-password' } });
+      const verificationCode = await createRegistrationVerificationCode(email);
+      const payload = { email, password: 'test-password', verificationCode };
+      const registered = await app.inject({ method: 'POST', url: '/api/auth/register', payload });
       assert.equal(registered.statusCode, 200, registered.body);
-      const reuse = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email, password: 'test-password' } });
+      const reuse = await app.inject({ method: 'POST', url: '/api/auth/register', payload });
       assert.equal(reuse.statusCode, 409);
       const account = (await query('SELECT a.subscription_until FROM billing_accounts a JOIN users u ON u.id=a.owner_user_id WHERE u.email=$1', [email]))!.rows[0];
       assert.ok(new Date(account.subscription_until).getTime() <= Date.now());
@@ -188,6 +192,7 @@ test('commercial billing in a disposable database', { skip: !process.env.DATABAS
   } finally {
     await app.close();
     await dispose();
+    restoreVerificationSecret();
     if (previousRedis === undefined) delete process.env.REDIS_URL; else process.env.REDIS_URL = previousRedis;
     if (previousRequire === undefined) delete process.env.BILLING_REQUIRE_ACCOUNT; else process.env.BILLING_REQUIRE_ACCOUNT = previousRequire;
   }

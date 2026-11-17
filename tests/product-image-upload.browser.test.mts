@@ -9,7 +9,7 @@ import { createSession } from '../apps/server/src/infrastructure/session.js';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.js';
 import { billingTestDatabase } from './billing-test-database.mts';
 
-test('browser uploads JPEG, previews and saves with storage network access blocked', {
+test('browser uploads, reloads in the full-size dialog and saves without direct storage access', {
   skip: process.env.IMAGE_UPLOAD_BROWSER_TEST !== '1' || !process.env.DATABASE_URL, timeout: 120000,
 }, async () => {
   const dispose = await billingTestDatabase();
@@ -31,12 +31,22 @@ test('browser uploads JPEG, previews and saves with storage network access block
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     await context.addCookies([{ name: 'ld_session', value: session.token, url: vite, httpOnly: true, sameSite: 'Lax' }]);
     const page = await context.newPage(); const errors: string[] = [], privateRequests: string[] = [], uploads: number[] = [];
+    const previewStatuses: number[] = [];
     page.on('pageerror', error => errors.push(error.message));
-    page.on('response', response => { if (new URL(response.url()).pathname === '/api/v1/assets/images') uploads.push(response.status()); });
+    page.on('response', response => {
+      const path = new URL(response.url()).pathname;
+      if (path === '/api/v1/assets/images') uploads.push(response.status());
+      if (/^\/api\/v1\/assets\/[a-f0-9-]+\/content$/.test(path)) previewStatuses.push(response.status());
+    });
+    let failFirstPreview = true;
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.port === '9000') { privateRequests.push(url.origin); await route.abort(); return; }
       if (url.pathname.startsWith('/api/')) {
+        if (failFirstPreview && /^\/api\/v1\/assets\/[a-f0-9-]+\/content$/.test(url.pathname)) {
+          failFirstPreview = false;
+          await route.fulfill({ status: 503, json: { error: { code: 'STORAGE_UNAVAILABLE' } } }); return;
+        }
         const response = await route.fetch({ url: api + url.pathname + url.search });
         await route.fulfill({ response }); return;
       }
@@ -49,7 +59,7 @@ test('browser uploads JPEG, previews and saves with storage network access block
       await route.continue();
     });
     await page.goto(vite + '/__product-image-upload-verification?productId=' + product);
-    const input = page.getByLabel('真实商品图片'); await input.waitFor();
+    const input = page.getByLabel('真实商品图片（选填）'); await input.waitFor();
     await page.waitForFunction(() => document.querySelector('input[type="file"]')?.matches(':enabled'));
     const base64 = await page.evaluate(() => {
       const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 256;
@@ -58,14 +68,27 @@ test('browser uploads JPEG, previews and saves with storage network access block
       return canvas.toDataURL('image/jpeg').split(',')[1];
     });
     await input.setInputFiles({ name: 'product.jpeg', mimeType: 'image/jpeg', buffer: Buffer.from(base64, 'base64') });
-    const image = page.getByAltText('真实商品图 1');
-    await image.waitFor({ timeout: 15000 }).catch(async error => {
-      console.error(JSON.stringify({ uploads, privateRequests, errors, pageText: await page.locator('body').innerText() }));
-      await page.screenshot({ path: fileURLToPath(new URL('../artifacts/product-image-upload-browser-error-20261027.png', import.meta.url)), fullPage: true });
+    await page.getByText('图片暂时无法读取，请重试').waitFor();
+    await page.getByRole('button', { name: '查看大图：真实商品图片 1' }).click();
+    const dialog = page.getByRole('dialog', { name: '真实商品图片 1' });
+    await dialog.getByRole('status').filter({ hasText: '图片暂时无法读取' }).waitFor();
+    assert.deepEqual(previewStatuses, [503]);
+    await page.screenshot({ path: fileURLToPath(new URL('../artifacts/fission-reference-preview-reload.png', import.meta.url)), fullPage: true });
+    await dialog.getByRole('button', { name: '重新加载图片' }).click();
+    const full = dialog.getByAltText('真实商品图片 1大图');
+    await full.waitFor({ timeout: 15000 }).catch(async error => {
+      console.error(JSON.stringify({ uploads, previewStatuses, privateRequests, errors, pageText: await page.locator('body').innerText() }));
+      await page.screenshot({ path: fileURLToPath(new URL('../artifacts/fission-reference-preview-error.png', import.meta.url)), fullPage: true });
       throw error;
     });
-    await page.waitForFunction(() => { const image = document.querySelector<HTMLImageElement>('img[alt="真实商品图 1"]'); return image?.complete && image.naturalWidth === 256; });
-    assert.match((await image.getAttribute('src'))!, /\/api\/v1\/assets\/[a-f0-9-]+\/content$/);
+    const imageUrl = await full.getAttribute('src');
+    assert.match(imageUrl!, /^blob:/);
+    await page.waitForFunction(() => document.querySelector<HTMLImageElement>('dialog[open] img')?.naturalWidth === 256);
+    await page.screenshot({ path: fileURLToPath(new URL('../artifacts/fission-reference-preview-browser.png', import.meta.url)), fullPage: true });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.getByAltText('真实商品图片 1', { exact: true }).getAttribute('src'), imageUrl);
+    assert.deepEqual(previewStatuses, [503, 200]);
     await page.getByLabel('商品外观约束').fill('White rectangular product on a green background');
     await page.getByLabel(/已确认的商品事实/).fill('White rectangular product');
     await page.getByRole('button', { name: '确认并保存商品资料' }).click();
@@ -75,8 +98,7 @@ test('browser uploads JPEG, previews and saves with storage network access block
     assert.equal(stored.length, 1); assert.equal(stored[0].mime_type, 'image/jpeg');
     assert.equal(Number(stored[0].byte_size), Buffer.from(base64, 'base64').length);
     assert.deepEqual(uploads, [201]); assert.deepEqual(privateRequests, []); assert.deepEqual(errors, []);
-    await page.screenshot({ path: fileURLToPath(new URL('../artifacts/product-image-upload-browser-20261027.png', import.meta.url)), fullPage: true });
-    console.log(JSON.stringify({ browserUploadStatus: uploads[0], previewNaturalWidth: 256, saved: true, privateStorageRequests: privateRequests.length, pageErrors: errors.length }));
+    console.log(JSON.stringify({ browserUploadStatus: uploads[0], previewStatuses, previewNaturalWidth: 256, saved: true, privateStorageRequests: privateRequests.length, pageErrors: errors.length }));
   } finally {
     await browser.close(); await app.close();
     const remaining = await query('SELECT object_key FROM assets WHERE workspace_id=$1', [workspace]);

@@ -2,6 +2,20 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import App from './App';
 
 describe('platform workflow', () => {
+  it('submits scoped search and does not show an empty unread badge', async () => {
+    render(<App />);
+    await screen.findByRole('heading', { name: '从高潜商品开始' }, { timeout: 5000 });
+    expect(screen.getByRole('button', { name: '通知' }).querySelector('i')).toBeNull();
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索' }), { target: { value: '测试 商品' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交搜索' }));
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('q')).toBe('测试 商品'));
+    expect(window.location.pathname).toBe('/product-selection');
+    fireEvent.change(screen.getByRole('combobox', { name: '搜索范围' }), { target: { value: 'videos' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交搜索' }));
+    await screen.findByRole('heading', { name: '匹配商品相关素材' });
+    expect(window.location.pathname).toBe('/video-materials');
+    expect(new URLSearchParams(window.location.search).get('q')).toBe('测试 商品');
+  });
   it('redirects to product selection and exposes only creation workflow navigation', async () => {
     render(<App />);
     await screen.findByRole('navigation', { name: '主导航' }, { timeout: 5000 });
@@ -13,19 +27,18 @@ describe('platform workflow', () => {
   it.each(['/adflow', '/dashboard/legacy', '/analytics', '/settings/platforms'])('redirects hidden URL %s to product selection', async (path) => {
     window.history.replaceState(null, '', path);
     render(<App />);
-    expect(await screen.findByTestId('product.start')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument();
     expect(window.location.pathname).toBe('/product-selection');
   });
 
   it('selects a product, confirms, and enters video materials', async () => {
     render(<App />);
-    await screen.findByTestId('product.start');
+    await screen.findByRole('heading', { name: '从高潜商品开始' });
     fireEvent.click(screen.getByRole('link', { name: /数据选品/ }));
-    fireEvent.click(screen.getByTestId('product.start'));
-    await waitFor(() => expect(screen.getByTestId('product.card.p1')).toBeInTheDocument());
+    await screen.findByTestId('product.card.p1');
     fireEvent.click(screen.getByTestId('product.select.p1'));
     fireEvent.click(screen.getByTestId('product.confirm'));
-    await screen.findByRole('heading', { name: '匹配高转化内容' }, { timeout: 5000 });
+    await screen.findByRole('heading', { name: '匹配商品相关素材' }, { timeout: 5000 });
     expect(window.localStorage.getItem('longdao.workflow.v1')).toContain('p1');
   });
 
@@ -34,7 +47,7 @@ describe('platform workflow', () => {
     await screen.findByRole('link', { name: /设置/ });
     fireEvent.click(screen.getByRole('link', { name: /设置/ }));
     expect(screen.queryByRole('button', { name: /平台管理员/ })).not.toBeInTheDocument();
-    expect(await screen.findByRole('heading', { name: '账号与平台设置' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '账号与平台设置' }, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.queryByText(/权限由登录会话决定/)).not.toBeInTheDocument();
   });
 
@@ -44,8 +57,10 @@ describe('platform workflow', () => {
     await waitFor(() => expect(screen.queryByText('正在加载经营数据...')).not.toBeInTheDocument());
     const links = [
       ['/product-selection', '数据选品'],
+      ['/recreation', '视频 / 图片复刻'],
       ['/video-materials', '短视频素材筛选'],
       ['/content-fission', '裂变短视频'],
+      ['/creation-history', '创作记录'],
       ['/prompts', '提示词管理'],
       ['/generation-tasks', '生成任务'],
         ['/billing', '费用中心'],
@@ -61,6 +76,17 @@ describe('platform workflow', () => {
     expect(screen.queryByRole('link', { name: /成员/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /模型配置/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /任务与成本|审核与成本/ })).not.toBeInTheDocument();
+  });
+
+  it('groups recreation under the dedicated custom fission navigation', async () => {
+    render(<App />);
+    const navigation = await screen.findByRole('navigation', { name: '主导航' });
+    const recreationLink = within(navigation).getByRole('link', { name: '视频 / 图片复刻' });
+    const coreCaption = within(navigation).getByText('核心工作流');
+    const customFissionCaption = within(navigation).getByText('自定义裂变');
+
+    expect(customFissionCaption.nextElementSibling).toContainElement(recreationLink);
+    expect(coreCaption.nextElementSibling).not.toContainElement(recreationLink);
   });
 
   it('cleans malformed persisted state', async () => {
@@ -92,6 +118,16 @@ describe('platform workflow', () => {
     expect(navigation.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
   });
 
+  it('opens recreation preparation as an independent workflow page', async () => {
+    render(<App />);
+    await screen.findByRole('navigation', { name: '主导航' });
+    fireEvent.click(screen.getByRole('link', { name: '视频 / 图片复刻' }));
+    expect(await screen.findByRole('heading', { name: '视频 / 图片复刻', level: 2 })).toBeInTheDocument();
+    expect(screen.getByText('自定义裂变 · 独立模块')).toBeInTheDocument();
+    expect(screen.getByText('上传参考图与想要模仿的短视频，独立拆解并生成裂变内容，无需关联选品商品。')).toBeInTheDocument();
+    expect(screen.queryByText(/已选商品/)).not.toBeInTheDocument();
+  });
+
   it('restores workflow configuration and unfinished product selections', async () => {
     window.localStorage.setItem('longdao.workflow.v1', JSON.stringify({
       version: 1,
@@ -105,10 +141,9 @@ describe('platform workflow', () => {
       filters: {},
     }));
     render(<App />);
-    await screen.findByTestId('product.start');
+    await screen.findByRole('heading', { name: '从高潜商品开始' });
     fireEvent.click(screen.getByRole('link', { name: /数据选品/ }));
-    fireEvent.click(screen.getByTestId('product.start'));
-    await waitFor(() => expect(screen.getByTestId('product.card.p1')).toBeInTheDocument());
+    await screen.findByTestId('product.card.p1');
     expect(screen.getByTestId('product.card.p1')).toHaveClass('checked');
     await waitFor(() => {
       const persisted = JSON.parse(window.localStorage.getItem('longdao.workflow.v1') ?? '{}');

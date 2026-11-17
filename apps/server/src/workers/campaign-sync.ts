@@ -1,4 +1,5 @@
 import type { Job } from 'bullmq';
+import { recordTaskFailure } from '../infrastructure/task-failure-logs.js';
 import { isDatabaseConfigured, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError } from '../infrastructure/http.js';
 import { getPlatformAdapterForWorkspace } from '../infrastructure/platform-adapters/index.js';
@@ -104,6 +105,8 @@ export async function processCampaignSyncJob(job: Job<CampaignSyncPayload>) {
       metrics: metricsResult.metrics,
     });
     if (ruleDecision?.executionError) {
+      await recordTaskFailure({ source: 'campaign-rule', taskId: campaignId, workspaceId,
+        error: ruleDecision.executionError, details: { stage: 'rule-execution', campaignId } });
       await job.log('campaign ' + campaignId + ' rule execution failed: ' + ruleDecision.executionError);
     }
 

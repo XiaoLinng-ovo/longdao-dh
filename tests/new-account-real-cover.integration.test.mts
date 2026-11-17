@@ -7,6 +7,7 @@ import { query } from '../apps/server/src/infrastructure/postgres.js';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.js';
 import { sharedCatalogueWorkspaceId } from '../apps/server/src/modules/product-selection/shared-catalogue.js';
 import { billingTestDatabase } from './billing-test-database.mts';
+import { createRegistrationVerificationCode, useTestEmailVerificationSecret } from './registration-email-verification-test-helper.mts';
 
 // Opt-in: reads one existing poster but writes fixtures only to a disposable database.
 test('a newly registered cookie session can read a real uploaded catalogue poster', {
@@ -32,6 +33,7 @@ test('a newly registered cookie session can read a real uploaded catalogue poste
   const expected = await storage.readObject(sample!.bucket, sample!.objectKey, 8 * 1024 * 1024);
   assert.equal(expected.length, Number(sample!.byteSize));
   const dispose = await billingTestDatabase();
+  const restoreVerificationSecret = useTestEmailVerificationSecret();
   const previousShared = process.env.PRODUCT_SELECTION_SHARED_WORKSPACE_ID;
   const previousRedis = process.env.REDIS_URL;
   delete process.env.REDIS_URL;
@@ -49,7 +51,9 @@ test('a newly registered cookie session can read a real uploaded catalogue poste
       VALUES($1,$2,$3,$4,'thumbnail',$5,$6,'ready')`, [cover, publisher, sample!.bucket, sample!.objectKey, sample!.mimeType, sample!.byteSize]);
     await query(`INSERT INTO video_materials(id,workspace_id,product_id,title,review_status,metadata) VALUES($1,$2,$3,$4,'pending',$5::jsonb)`,
       [material, publisher, product, sample!.title, JSON.stringify({ collectionFormat: 'buyin-csv-v1', coverAssetId: cover, downloadStatus: 'link_only', sourceUrl: 'https://www.douyin.com/video/real-cover-fixture' })]);
-    const registration = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: 'real-cover@test.invalid', password: 'regression-password' } });
+    const email = 'real-cover@test.invalid';
+    const verificationCode = await createRegistrationVerificationCode(email);
+    const registration = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email, password: 'regression-password', verificationCode } });
     assert.equal(registration.statusCode, 200, registration.body);
     assert.equal(registration.json().data.user.role, 'brand_operator');
     const cookies = registration.cookies.map(cookie => cookie.name + '=' + cookie.value).join('; ');
@@ -66,6 +70,7 @@ test('a newly registered cookie session can read a real uploaded catalogue poste
     assert.equal(poster.headers.location, undefined);
   } finally {
     await app.close(); await dispose();
+    restoreVerificationSecret();
     if (previousShared === undefined) delete process.env.PRODUCT_SELECTION_SHARED_WORKSPACE_ID; else process.env.PRODUCT_SELECTION_SHARED_WORKSPACE_ID = previousShared;
     if (previousRedis === undefined) delete process.env.REDIS_URL; else process.env.REDIS_URL = previousRedis;
   }

@@ -23,15 +23,15 @@ async function withRollback<T>(fn: (client: any) => Promise<T>): Promise<T> {
 }
 
 test(
-  '生成任务超时扫描：未达重试上限时回到 queued 并累加 retry_count',
+  '生成任务超时扫描：修复旧版原创分析任务的超时和重试策略',
   { skip: !process.env.DATABASE_URL },
   async () => {
     await withRollback(async (client) => {
       const key = `timeout-retry-${randomUUID()}`;
       const inserted = await client.query(
         `INSERT INTO generation_tasks
-           (workspace_id, task_type, status, idempotency_key, started_at, timeout_seconds, max_retries, retry_count, provider, model, prompt_version)
-         VALUES ($1, 'storyboard', 'running', $2, now() - interval '2 hours', 60, 3, 0, 'openai-compatible', 'retry-model', 'retry-prompt')
+           (workspace_id, task_type, status, idempotency_key, started_at, timeout_seconds, max_retries, retry_count, parameters, provider, model, prompt_version)
+         VALUES ($1, 'frame-analysis', 'running', $2, now() - interval '2 hours', 43200, 0, 0, '{"renderMode":"ai-original"}'::jsonb, 'openai-compatible', 'retry-model', 'retry-prompt')
          RETURNING id`,
         [workspaceId, key],
       );

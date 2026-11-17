@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile, readFile, access, rm } from 'node:fs/promises';
+import { join, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { test } from 'node:test';
+import Fastify from 'fastify';
+import { billingTestDatabase } from './billing-test-database.mts';
+import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
+import { createSession } from '../apps/server/src/infrastructure/session.ts';
+import { commitBuyinProduct } from '../apps/server/src/modules/buyin-product-delivery.ts';
+import { executeBuyinCollectionRun, recoverInterruptedBuyinCollectionRuns, resumeBuyinCollectionRun, cancelBuyinCollectionRun, dispatchDueBuyinCollectionSchedules } from '../apps/server/src/modules/buyin-collection.ts';
+import { registerBuyinCollectionRoutes } from '../apps/server/src/modules/buyin-collections.ts';
+import { config, bundle } from './buyin-product-delivery.test.mts';
+
+test('per-product delivery is atomic, idempotent, sequential and administrator-only', { skip: !process.env.DATABASE_URL, timeout: 90_000 }, async (t) => {
+  const dispose = await billingTestDatabase();
+  const oldEnv = { ...process.env };
+  const directory = await mkdtemp(join(tmpdir(), 'buyin-delivery-'));
+  let activeExecution: Promise<void> | undefined;
+  const app = Fastify();
+  try {
+    delete process.env.REDIS_URL;
+    process.env.BUYIN_COLLECTOR_ENABLED = 'true';
+    process.env.BUYIN_COLLECTOR_ROOT = resolve('tests/fixtures/buyin');
+    process.env.BUYIN_COLLECTOR_RUNS_DIR = directory;
+    process.env.BUYIN_COLLECTOR_PYTHON = 'py';
+    delete process.env.BUYIN_COLLECTOR_CDP_URL;
+    const workspace = randomUUID(), org = randomUUID();
+    await query('INSERT INTO organizations(id,name) VALUES($1,$2)', [org, 'Collector tests']);
+    await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspace, org, 'Collector tests']);
+    const makeRun = async (status = 'running', selectedConfig = config) => {
+      const id = randomUUID();
+      await query("INSERT INTO buyin_collection_runs(id,workspace_id,trigger_source,status,config) VALUES($1,$2,'manual',$3,$4::jsonb)", [id, workspace, status, JSON.stringify(selectedConfig)]);
+      return id;
+    };
+    const readRun = async (id: string) => (await query('SELECT * FROM buyin_collection_runs WHERE id=$1', [id]))!.rows[0];
+    const receiptCount = async (id: string) => Number((await query('SELECT count(*) FROM buyin_collection_receipts WHERE run_id=$1', [id]))!.rows[0].count);
+    await t.test('both periods roll back together and replay does not duplicate progress', async () => {
+      const id = await makeRun();
+      const broken = bundle(); broken.periods[1].videos[0]['视频链接'] = 'https://invalid.invalid';
+      await assert.rejects(commitBuyinProduct(id, workspace, config, broken), /mismatch/);
+      assert.equal((await query('SELECT count(*)::int AS count FROM products WHERE workspace_id=$1', [workspace]))!.rows[0].count, 0);
+      assert.equal(await receiptCount(id), 0);
+      await commitBuyinProduct(id, workspace, config, bundle());
+      assert.equal(await receiptCount(id), 1);
+      assert.equal((await readRun(id)).import_summary.committedProducts, 1);
+      assert.equal((await commitBuyinProduct(id, workspace, config, bundle())).duplicate, true);
+      assert.equal(await receiptCount(id), 1);
+      const changed = bundle(); changed.periods[0].product['商品标题'] = 'Changed';
+      await assert.rejects(commitBuyinProduct(id, workspace, config, changed), /PAYLOAD_CHANGED/);
+      const periods = (await query("SELECT metadata->'csvPeriods' AS periods FROM video_materials WHERE workspace_id=$1", [workspace]))!.rows[0].periods;
+      assert.deepEqual(Object.keys(periods).sort(), ['近30天', '近7天'].sort());
+      await query("UPDATE buyin_collection_runs SET status='succeeded' WHERE id=$1", [id]);
+    });
+    await t.test('second product begins only after first metadata is committed and visible', async () => {
+      const id = await makeRun('queued');
+      const out = join(directory, workspace, id);
+      await mkdir(out, { recursive: true });
+      await writeFile(join(out, 'hold-second'), '');
+      activeExecution = executeBuyinCollectionRun(id);
+      let observed = false;
+      for (let n = 0; n < 150; n++) {
+        try { await access(join(out, 'second-started')); observed = true; break; } catch {}
+        if ((await readRun(id)).status === 'paused') break;
+        await new Promise((done) => setTimeout(done, 100));
+      }
+      assert.ok(observed, JSON.stringify(await readRun(id)));
+      assert.equal(await receiptCount(id), 1);
+      assert.equal((await readRun(id)).import_summary.committedProducts, 1);
+      const saved = await query("SELECT id FROM products WHERE workspace_id=$1 AND metadata->>'productId'='1'", [workspace]);
+      assert.equal(saved!.rowCount, 1);
+      await writeFile(join(out, 'allow-second'), '');
+      await activeExecution;
+      assert.equal((await readRun(id)).status, 'succeeded', JSON.stringify(await readRun(id)));
+      assert.equal(await receiptCount(id), 2);
+      assert.deepEqual(JSON.parse(await readFile(join(out, 'committed.json'), 'utf8')), ['1', '2']);
+      // Previously imported data is never removed by an incremental limited collection.
+      assert.equal((await query("SELECT count(*)::int AS count FROM products WHERE workspace_id=$1 AND metadata->>'productId'='123456'", [workspace]))!.rows[0].count, 1);
+    });
+    await t.test('a failed database import stops before the next product', async () => {
+      const id = await makeRun('queued');
+      const out = join(directory, workspace, id);
+      await mkdir(out, { recursive: true });
+      await writeFile(join(out, 'fail-first'), '');
+      await writeFile(join(out, 'hold-second'), '');
+      activeExecution = executeBuyinCollectionRun(id);
+      await activeExecution;
+      assert.equal((await readRun(id)).status, 'paused');
+      assert.equal(await receiptCount(id), 0);
+      await assert.rejects(access(join(out, 'second-started')));
+      await cancelBuyinCollectionRun(workspace, id);
+    });
+    await t.test('a lost acknowledgement replays the exact pending bundle without double counting', async () => {
+      const id = await makeRun();
+      const first = bundle('1');
+      await commitBuyinProduct(id, workspace, config, first);
+      await query("UPDATE buyin_collection_runs SET status='queued' WHERE id=$1", [id]);
+      const out = join(directory, workspace, id);
+      await mkdir(out, { recursive: true });
+      await writeFile(join(out, 'pending.json'), JSON.stringify(first));
+      activeExecution = executeBuyinCollectionRun(id);
+      await activeExecution;
+      assert.equal((await readRun(id)).status, 'succeeded');
+      assert.equal(await receiptCount(id), 2);
+      assert.equal((await readRun(id)).import_summary.committedProducts, 2);
+    });
+    await t.test('confirmed zero-video metadata can be committed without inventing video rows', async () => {
+      const id = await makeRun();
+      const empty = bundle('3');
+      for (const period of empty.periods) { period.videos = []; period.totalVideos = 0; }
+      await commitBuyinProduct(id, workspace, config, empty);
+      assert.equal(await receiptCount(id), 1);
+      assert.equal((await readRun(id)).import_summary.committedVideos, 0);
+      await query("UPDATE buyin_collection_runs SET status='succeeded' WHERE id=$1", [id]);
+    });
+    await t.test('startup pauses interrupted runs and legacy runs cannot resume', async () => {
+      const legacy = { ...config, industries: '4,7,13', subcategories: 'all', deliveryMode: undefined };
+      const id = await makeRun('running', legacy);
+      await recoverInterruptedBuyinCollectionRuns();
+      assert.equal((await readRun(id)).status, 'paused');
+      await assert.rejects(resumeBuyinCollectionRun(workspace, id), /LEGACY_RUN/);
+      assert.equal(await receiptCount(id), 0);
+      await cancelBuyinCollectionRun(workspace, id);
+      assert.equal((await readRun(id)).status, 'cancelled');
+      await query("INSERT INTO buyin_collection_schedules(workspace_id,enabled,config,next_run_at) VALUES($1,true,$2::jsonb,now()-interval '1 hour')", [workspace, JSON.stringify(legacy)]);
+      assert.equal((await dispatchDueBuyinCollectionSchedules()).queued, 0);
+      assert.equal((await query('SELECT enabled FROM buyin_collection_schedules WHERE workspace_id=$1', [workspace]))!.rows[0].enabled, false);
+    });
+    await t.test('ordinary users cannot list collector categories or control runs', async () => {
+      await registerBuyinCollectionRoutes(app);
+      const userId = randomUUID();
+      await withTransaction(async (db) => {
+        await db.query('INSERT INTO users(id,email,display_name,password_hash) VALUES($1,$2,$3,$4)', [userId, userId + '@test.invalid', 'Tester', 'test']);
+        await db.query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'brand_operator')", [userId, workspace]);
+      });
+      const session = await createSession(userId, workspace);
+      const headers = { authorization: 'Bearer ' + session.token };
+      for (const [method, url, payload] of [
+        ['GET', '/api/v1/buyin-collections/categories', undefined],
+        ['POST', '/api/v1/buyin-collections/runs', { config }],
+        ['POST', '/api/v1/buyin-collections/runs/' + randomUUID() + '/pause', {}],
+        ['POST', '/api/v1/buyin-collections/runs/' + randomUUID() + '/resume', {}],
+        ['POST', '/api/v1/buyin-collections/runs/' + randomUUID() + '/cancel', {}],
+        ['PUT', '/api/v1/buyin-collections/schedule', { enabled: true, config }],
+      ] as const) {
+        const response = await app.inject({ method, url, headers, ...(payload ? { payload } : {}) });
+        assert.equal(response.statusCode, 403, response.body);
+      }
+      await query("UPDATE memberships SET role='platform_admin' WHERE user_id=$1 AND workspace_id=$2", [userId, workspace]);
+      const categories = await app.inject({ method: 'GET', url: '/api/v1/buyin-collections/categories', headers });
+      assert.equal(categories.statusCode, 200, categories.body);
+      assert.ok(categories.json().data.items.length > 30);
+      for (const invalid of [
+        {},
+        { industries: 'all', subcategories: 'all' },
+        { industries: '4,7', subcategories: config.subcategories },
+        { industries: '7', subcategories: config.subcategories },
+      ]) {
+        const response = await app.inject({ method: 'POST', url: '/api/v1/buyin-collections/runs', headers, payload: { config: invalid } });
+        assert.equal(response.statusCode, 400, response.body);
+      }
+    });
+  } finally {
+    await activeExecution;
+    await app.close();
+    process.env = oldEnv;
+    await dispose();
+    const target = resolve(directory);
+    assert.ok(target.startsWith(resolve(tmpdir()) + sep) && target.includes('buyin-delivery-'));
+    await rm(target, { recursive: true, force: true });
+  }
+});

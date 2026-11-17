@@ -6,9 +6,9 @@ import { test } from 'node:test';
 import { billingTestDatabase } from './billing-test-database.mts';
 import { query } from '../apps/server/src/infrastructure/postgres.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
-import { originalShot } from '../apps/server/src/modules/original-shot-service.ts';
+import { originalShot, videoExecutionFingerprint } from '../apps/server/src/modules/original-shot-service.ts';
 
-test('shot checkpoints submit exact five seconds, reuse caches and resume legacy paid eight-second jobs', { skip: !process.env.DATABASE_URL, timeout: 120000 }, async () => {
+test('shot checkpoints submit exact five seconds and resume verified legacy-duration jobs without changing their execution config', { skip: !process.env.DATABASE_URL, timeout: 120000 }, async () => {
   const restoreDatabase = await billingTestDatabase();
   const workspaceId = randomUUID(), organizationId = randomUUID(), taskId = randomUUID();
   const storage = getObjectStorage();
@@ -60,7 +60,7 @@ test('shot checkpoints submit exact five seconds, reuse caches and resume legacy
     assert.equal(metadata.durationPolicy, 'exact-v1');
 
     const legacyHash = createHash('sha256').update(JSON.stringify({ shot, brief, model: config.model, configId: config.configId, size: config.size })).digest('hex');
-    await query('INSERT INTO fission_original_shots(workspace_id,task_id,variant_index,shot_index,plan_hash,provider_job_id) VALUES($1,$2,2,1,$3,$4)', [workspaceId, taskId, legacyHash, 'legacy-paid']);
+    await query('INSERT INTO fission_original_shots(workspace_id,task_id,variant_index,shot_index,plan_hash,provider_job_id,provider_config_fingerprint) VALUES($1,$2,2,1,$3,$4,$5)', [workspaceId, taskId, legacyHash, 'legacy-paid', videoExecutionFingerprint(config)]);
     const legacy = await originalShot({ ...input, variantIndex: 2 });
     assert.equal(legacy.providerJobId, 'legacy-paid');
     assert.equal(legacy.generatedSeconds, 8);

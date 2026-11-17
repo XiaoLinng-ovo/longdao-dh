@@ -1,0 +1,65 @@
+"""Offline source fixture for the real per-product adapter/protocol."""
+import argparse
+import json
+import time
+from contextlib import nullcontext
+from pathlib import Path
+
+PROFILE_DIR = Path(__file__).parent
+HOT_VIDEO_URL = "https://example.invalid/{industry}/{level}/{time_range}/{sort}/{page_id}"
+
+def load_json(path):
+    return json.loads(path.read_text(encoding="utf8")) if path.exists() else None
+
+def save_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf8")
+    tmp.replace(path)
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser()
+    for name in ["industries", "subcategories", "products", "videos", "level", "sort", "time-range", "out-dir", "batch-date", "cdp-url"]:
+        parser.add_argument("--" + name)
+    parser.add_argument("--headless", action="store_true")
+    args = parser.parse_args(argv)
+    args.products, args.videos = int(args.products), int(args.videos)
+    args.page_id = "1"
+    return args
+
+class Browser:
+    def __init__(self):
+        self.chromium = self
+        self.pages = [self]
+    def launch_persistent_context(self, *args, **kwargs): return self
+    def goto(self, *args, **kwargs): pass
+    def close(self): pass
+
+def sync_playwright(): return nullcontext(Browser())
+def existing_chrome_endpoint(): return None
+def wait_for_login(*args, **kwargs): return True
+def load_category_catalog(*args): pass
+def collection_targets(args): return [(int(args.industries), int(args.subcategories))]
+
+def collect_products(page, industry, args, subcategory):
+    return [{"product_id": str(index), "promotion_id": str(index), "name": "Product " + str(index)} for index in range(1, args.products + 1)]
+
+def fetch_product(context, product, args):
+    out = Path(args.out_dir).parent
+    if product["product_id"] == "2" and (out / "hold-second").exists():
+        (out / "second-started").touch()
+        limit = time.monotonic() + 10
+        while not (out / "allow-second").exists():
+            if time.monotonic() > limit: raise RuntimeError("test fixture wait timed out")
+            time.sleep(0.05)
+    return {"info": {"price": 19}, "videos": [{"id": "987654"}], "collection": {"source_exhausted": True, "total_videos": 1}, "broken": (out / 'fail-first').exists() and product['product_id'] == '1'}
+
+def detail_complete(detail, target): return True
+
+def build_product_rows(products, details, display):
+    return [{"商品ID": p["product_id"], "商品标题": p["name"], "行业类目": "服装", "一级类目ID": "4", "二级类目": "服装", "二级类目ID": "1000003282", "详情状态": "OK", "价格": "19", "销量": "100"} for p in products]
+
+def build_video_rows(products, details):
+    if any(details[p['promotion_id']].get('broken') for p in products):
+        return [{"商品ID": p['product_id'], "视频ID": "987654", "一级类目ID": "4", "二级类目ID": "1000003282", "视频链接": "https://invalid.invalid"} for p in products]
+    return [{"商品ID": p["product_id"], "视频ID": "987654", "行业类目": "服装", "一级类目ID": "4", "二级类目": "服装", "二级类目ID": "1000003282", "视频链接": "https://www.douyin.com/video/987654", "发布时间": "2026-11-01 10:00:00", "播放量": "100", "视频时长(秒)": "10"} for p in products]

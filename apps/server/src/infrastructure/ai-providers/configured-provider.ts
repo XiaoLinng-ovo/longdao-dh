@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { query } from '../postgres.js';
-import { OpenAiCompatibleProvider } from './openai-compatible.js';
+import { OpenAiCompatibleProvider, type OpenAiCompatibleConfig } from './openai-compatible.js';
 import type { AiProvider } from './types.js';
 import { getPlatformCapabilityConfig, type AiCapability } from './platform-config.js';
 
@@ -16,7 +17,13 @@ export type ConfiguredAiProvider = {
   provider: AiProvider;
   model: string;
   configName: string;
+  cacheFingerprint: string;
 };
+
+function configuredProvider(config: OpenAiCompatibleConfig, configName: string): ConfiguredAiProvider {
+  const cacheFingerprint = createHash('sha256').update(JSON.stringify([config.baseUrl, config.apiKey, config.model, configName])).digest('hex');
+  return { provider: new OpenAiCompatibleProvider(config), model: config.model, configName, cacheFingerprint };
+}
 
 /**
  * 读取工作区当前生效的 OpenAI 兼容模型配置（默认配置优先）。
@@ -29,7 +36,7 @@ export type ConfiguredAiProvider = {
  */
 export async function getConfiguredAiProvider(workspaceId: string, capability?: AiCapability): Promise<ConfiguredAiProvider | null> {
   const dedicated = capability ? await getPlatformCapabilityConfig(capability) : null;
-  if (dedicated) return { provider: new OpenAiCompatibleProvider(dedicated), model: dedicated.model, configName: `平台专用模型/${capability}` };
+  if (dedicated) return configuredProvider(dedicated, `平台专用模型/${capability}`);
   const platform = await query<AiModelConfigRow>(
     `SELECT 'platform' AS id, '平台统一模型' AS name, base_url AS "baseUrl", api_key AS "apiKey", model,
             true AS "isDefault"
@@ -38,7 +45,7 @@ export async function getConfiguredAiProvider(workspaceId: string, capability?: 
   );
   const platformRow = platform?.rows[0];
   if (platformRow?.baseUrl && platformRow.apiKey && platformRow.model) {
-    return { provider: new OpenAiCompatibleProvider({ baseUrl: platformRow.baseUrl, apiKey: platformRow.apiKey, model: platformRow.model }), model: platformRow.model, configName: platformRow.name };
+    return configuredProvider({ baseUrl: platformRow.baseUrl, apiKey: platformRow.apiKey, model: platformRow.model }, platformRow.name);
   }
   const result = await query<AiModelConfigRow>(
     `SELECT id, name, base_url AS "baseUrl", api_key AS "apiKey", model,
@@ -61,11 +68,9 @@ export async function getConfiguredAiProvider(workspaceId: string, capability?: 
   const row = (result?.rows ?? []).find((candidate) => candidate.baseUrl && candidate.apiKey && candidate.model);
   if (!row?.baseUrl || !row.apiKey || !row.model) return null;
 
-  const provider = new OpenAiCompatibleProvider({
+  return configuredProvider({
     baseUrl: row.baseUrl,
     apiKey: row.apiKey,
     model: row.model,
-  });
-
-  return { provider, model: row.model, configName: row.name };
+  }, row.name);
 }

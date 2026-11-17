@@ -16,6 +16,8 @@
 .stage-spinner { animation: fission-stage-spin 1s linear infinite; }
 .app .fission-stage-activity[data-state=queued] { background: #f6f8fa; border-color: #dce3e9; color: #566779; }
 .app .fission-stage-activity[data-state=failed] { background: #fff5f4; border-color: #edc7c5; color: #a3333b; }
+.fission-stage-activity[data-state=failed] .loading-progress-fill { background: #a3333b; }
+.fission-stage-heading strong, .fission-stage-detail { overflow-wrap: anywhere; min-width: 0; }
 .app .fission-stage-activity[data-state=cancelled] { background: #f6f7f8; border-color: #dce0e4; color: #69717b; }
 .fission-stage-error { margin: 10px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 @keyframes fission-stage-spin { to { transform: rotate(360deg); } }

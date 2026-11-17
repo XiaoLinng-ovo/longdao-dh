@@ -1,5 +1,5 @@
 import { apiBaseUrl } from './api-config';
-import { createVideoDownloadApi, type VideoDownloadBatch } from './video-download-api';
+import { createVideoDownloadApi, type DownloadStatus, type VideoDownloadBatch } from './video-download-api';
 
 export interface VideoPreviewSource {
   materialId: string;
@@ -7,7 +7,15 @@ export interface VideoPreviewSource {
   expiresAt: string;
   coverUrl?: string;
 }
-export type VideoUploadPhase = 'uploading' | 'verifying';
+export type VideoUploadPhase = 'downloading' | 'uploading' | 'verifying';
+export interface VideoPreviewDownloadProgress {
+  batchId: string;
+  jobId: string;
+  status: DownloadStatus;
+  attempts: number;
+  elapsedMs: number;
+  browserAgent?: VideoDownloadBatch['browserAgent'];
+}
 
 export function createVideoPreviewApi(baseUrl = apiBaseUrl, fetchImpl: typeof fetch = fetch) {
   const downloads = createVideoDownloadApi(baseUrl, fetchImpl);
@@ -25,8 +33,66 @@ export function createVideoPreviewApi(baseUrl = apiBaseUrl, fetchImpl: typeof fe
     const mediaUrl = (url?: string) => url?.startsWith('/api/') ? baseUrl.replace(/\/$/, '') + url : url;
     return result ? { ...result, previewUrl: mediaUrl(result.previewUrl)!, coverUrl: mediaUrl(result.coverUrl) } : null;
   };
+  const waitForDownload = async (
+    initial: VideoDownloadBatch,
+    sourceId: string,
+    onProgress: (progress: VideoPreviewDownloadProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<VideoPreviewSource> => {
+    const startedAt = Date.now();
+    const deadline = startedAt + 10 * 60_000;
+    let current = initial;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw new DOMException('视频预览请求已取消', 'AbortError');
+      const job = current.jobs[0];
+      if (!job) throw new Error('后台下载任务未创建，请重试');
+      onProgress({
+        batchId: current.id,
+        jobId: job.id,
+        status: job.status,
+        attempts: job.attempts,
+        elapsedMs: Date.now() - startedAt,
+        browserAgent: current.browserAgent,
+      });
+      if (job.status === 'succeeded') {
+        await downloads.acknowledge(current.id).catch(() => undefined);
+        const preview = await resolve(sourceId);
+        if (!preview) throw new Error('原视频已入库，但暂时无法获取播放地址，请刷新重试');
+        return preview;
+      }
+      if (job.status === 'failed' || job.status === 'cancelled') {
+        throw new Error(job.error || '原视频下载失败，请稍后重试或上传本地视频');
+      }
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 1000));
+      current = await downloads.get(current.id);
+    }
+    throw new Error('原视频下载等待超过 10 分钟，后台任务可能仍在处理，请稍后刷新查看');
+  };
   return {
     resolve,
+    async download(sourceId: string, productIds: string[], onProgress: (progress: VideoPreviewDownloadProgress) => void): Promise<VideoPreviewSource> {
+      const batch = await request<VideoDownloadBatch>('preview-download', { sourceId, productIds, requestKey: crypto.randomUUID() });
+      return waitForDownload(batch, sourceId, onProgress);
+    },
+    async resumeDownload(
+      sourceId: string,
+      onProgress: (progress: VideoPreviewDownloadProgress) => void,
+      signal?: AbortSignal,
+    ): Promise<VideoPreviewSource | null> {
+      const batch = await request<VideoDownloadBatch | null>('preview-download-progress', { sourceId }, signal);
+      return batch ? waitForDownload(batch, sourceId, onProgress, signal) : null;
+    },
+    async openBrowserLogin(batchId: string): Promise<void> {
+      await downloads.openBrowserLogin(batchId);
+    },
+    async continueBrowserDownload(
+      sourceId: string,
+      batchId: string,
+      onProgress: (progress: VideoPreviewDownloadProgress) => void,
+    ): Promise<VideoPreviewSource> {
+      const batch = await downloads.continueAfterBrowserLogin(batchId);
+      return waitForDownload(batch, sourceId, onProgress);
+    },
     async upload(sourceId: string, productIds: string[], file: File, onPhase: (phase: VideoUploadPhase) => void): Promise<VideoPreviewSource> {
       if (!file.size || file.size > 250 * 1024 * 1024) throw new Error('请选择 250MB 以内的有效视频文件');
       onPhase('uploading');

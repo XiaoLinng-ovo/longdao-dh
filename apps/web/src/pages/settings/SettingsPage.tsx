@@ -1,3 +1,4 @@
+import { SmtpSettingsPanel } from './SmtpSettingsPanel';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -20,7 +21,7 @@ const roleLabels: Record<string, string> = {
   platform_admin: '平台管理员',
 };
 
-type SettingsPageKey = 'overview' | 'general' | 'data-sources' | 'api-credentials' | 'ai' | 'platforms' | 'infrastructure' | 'business-rules' | 'security';
+type SettingsPageKey = 'overview' | 'general' | 'data-sources' | 'api-credentials' | 'ai' | 'platforms' | 'infrastructure' | 'smtp' | 'business-rules' | 'security';
 
 const settingsNavigation = ([
   { key: 'overview', label: '设置总览', icon: '⌂' },
@@ -30,6 +31,7 @@ const settingsNavigation = ([
   { key: 'ai', label: 'AI 模型', icon: 'AI' },
   { key: 'platforms', label: '平台连接', icon: '⇄' },
   { key: 'infrastructure', label: '运行环境', icon: '▤' },
+  { key: 'smtp', label: '邮箱配置', icon: '@' },
   { key: 'business-rules', label: '业务规则', icon: '▦' },
   { key: 'security', label: '安全与审计', icon: '✓' },
 ] satisfies Array<{ key: SettingsPageKey; label: string; icon: string }>).filter(
@@ -465,6 +467,7 @@ function PasswordChangeCard({ Card, onSave, saving, minLength }: {
   );
 }
 
+
 export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) {
   const { section: routeSection } = useParams<{ section?: string }>();
   const section = parseSection(routeSection);
@@ -647,6 +650,7 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
             Status={Status}
           />
         )}
+        {section === 'smtp' && <SmtpSettingsPanel notify={notify} />}
         {section === 'ai' && <AiModelConfigSection />}
         {advertisingEnabled && section === 'platforms' && <PlatformConnectionsPage />}
         {section === 'infrastructure' && (

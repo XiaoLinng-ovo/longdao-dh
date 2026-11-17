@@ -29,6 +29,7 @@ function createClient() {
   return {
     aiModels: {
       list: vi.fn().mockResolvedValue(aiModels),
+      testConnection: vi.fn(),
       testModels: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),

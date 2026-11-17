@@ -5,6 +5,7 @@ import { insertOutboxEvent } from '../../infrastructure/outbox/index.js';
 import { publishOutboxEvent } from '../../infrastructure/jobs/outbox.js';
 import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../../infrastructure/outbox/events.js';
 import type { ProductSelectionProduct } from './types.js';
+import { catalogueProductMetadata } from './csv-periods.js';
 
 /**
  * 把选品结果映射为平台数据库里的真实商品记录（products + product_metrics）。
@@ -72,7 +73,7 @@ export async function upsertProduct(
 ): Promise<string> {
   const externalPlatform = externalPlatformOf(item);
   const metadata = {
-    ...item.metadata,
+    ...catalogueProductMetadata(item.metadata),
     source: item.source,
     industry: item.industry,
     categoryIds: item.categoryIds,

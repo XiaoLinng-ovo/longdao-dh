@@ -41,12 +41,14 @@ describe('平台导航与单超级管理员入口', () => {
     expect(findNavigationItem('/audit-other')).toBeUndefined();
   });
 
-  it('只保留三个主流程步骤和创作工具', () => {
+  it('将复刻素材准备放入独立自定义裂变入口，并保留三个持久化流程步骤', () => {
     const orderedPaths = navigationItems.map((item) => item.path);
     expect(orderedPaths).toEqual([
       '/product-selection',
+      '/recreation',
       '/video-materials',
       '/content-fission',
+      '/creation-history',
       '/prompts',
       '/generation-tasks',
       '/billing',
@@ -56,6 +58,8 @@ describe('平台导航与单超级管理员入口', () => {
       '/settings',
     ]);
     expect(navigationItems.filter(item => item.step).map(item => item.step)).toEqual(['product', 'video', 'fission']);
+    expect(navigationItems.filter(item => item.customFission).map(item => item.path)).toEqual(['/recreation']);
+    expect(navigationItems.find(item => item.path === '/recreation' && 'coreWorkflow' in item)).toBeUndefined();
   });
 
   it('拦截隐藏模块及子路径，不误伤同前缀路径', () => {

@@ -42,6 +42,28 @@ test('exact durations are model-aware and never rounded up', () => {
 test('all variants are preflighted before any paid shots start', () => {
   assert.throws(() => assertVideoPlanDurations([{ shots: [{ durationSeconds: 5 }] }, { shots: [{ durationSeconds: 3 }] }], 'minimax-h3'), /第 2 版第 1 个镜头.*不支持 3 秒/);
   assert.doesNotThrow(() => assertVideoPlanDurations([{ shots: [{ durationSeconds: 5 }, { durationSeconds: 10 }] }], 'minimax-h3'));
+  assert.doesNotThrow(() => assertVideoPlanDurations([{ shots: [{ durationSeconds: 3 }, { durationSeconds: 5 }] }], 'seedance-2.0-mini', new Set(['1:1'])));
+  assert.throws(() => assertVideoPlanDurations([{ shots: [{ durationSeconds: 3 }, { durationSeconds: 2 }] }], 'seedance-2.0-mini', new Set(['1:1'])), /第 1 版第 2 个镜头/);
+});
+
+test('Seedance validates exact gateway limits while storyboard shots retain their 12-second cap', () => {
+  for (const model of ['seedance-2.0', 'seedance-2.0-mini']) {
+    assert.deepEqual(videoClipDurations(model), Array.from({ length: 12 }, (_, i) => i + 4));
+    assert.equal(exactVideoClipSeconds(15, model), 15);
+    for (const seconds of [1, 3, 16, 4.5]) assert.throws(() => exactVideoClipSeconds(seconds, model), VideoDurationError);
+    assert.throws(() => assertVideoPlanDurations([{ shots: [{ durationSeconds: 3 }] }], model), /不支持 3 秒/);
+  }
+  assert.deepEqual(videoClipDurations('seedance-2.5'), Array.from({ length: 27 }, (_, i) => i + 4));
+  assert.equal(exactVideoClipSeconds(30, 'seedance-2.5'), 30);
+  assert.throws(() => exactVideoClipSeconds(31, 'seedance-2.5'), VideoDurationError);
+  for (const seconds of [5, 15, 30, 45, 60, 120, 180]) assert.doesNotThrow(() => assertVideoTargetDuration(seconds, 'seedance-2.0-mini'));
+  const prompt = JSON.parse(originalPrompt('storyboard', {
+    productBrief: { name: 'Cup', facts: ['500ml'], appearance: 'White cup', prohibitedClaims: '', imageAssetIds: [] },
+    creativeMethod: { hookPattern: 'Question', pacing: 'Quick', demonstration: 'Close-up', conversion: 'Details', reusableTechniques: ['Question'], avoidCopying: ['New scene'] },
+    durationSeconds: 15, videoGenerationModel: 'seedance-2.0-mini',
+  }).userPrompt);
+  assert.deepEqual(prompt.videoGeneration.allowedShotDurations, [4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.ok(prompt.videoGeneration.allowedShotDurations.includes(prompt.requiredOutput.shots[0].durationSeconds));
 });
 
 test('creative prompt receives exact model durations instead of the old 4/8/12 instruction', () => {

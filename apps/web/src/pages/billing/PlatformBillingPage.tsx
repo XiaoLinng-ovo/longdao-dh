@@ -1,7 +1,7 @@
 import { OperationProgress } from '../../components/OperationProgress';
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useAuthSession } from '../../features/auth/auth-session';
 import { billingApi, billingRequest, billingStatus, dateTime, money, type BillingCustomer, type BillingOrder } from '../../services/billing-api';
@@ -25,6 +25,8 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 export function PlatformBillingPage() {
   const { session, mode } = useAuthSession();
   const { data, error, isPending, isFetching, refetch } = useQuery({ queryKey: ['platform-billing', session?.id, session?.workspaceId], queryFn: billingApi.platform, enabled: mode === 'server', retry: false });
+  const [searchParams] = useSearchParams();
+  const selectedFromLink = useRef('');
   const [tab, setTab] = useState('customers');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -63,6 +65,15 @@ export function PlatformBillingPage() {
     setCustomer(row); setOwnerEmail(row.ownerEmail ?? ''); setPlan(row.planCode ?? 'trial');
     setUntil(localDate(row.subscriptionUntil)); setAccountStatus(row.status ?? 'active'); setReason(''); setNotice('');
   }
+  const linkedWorkspace=searchParams.get('workspaceId')??'';
+  useEffect(()=>{
+    if(!linkedWorkspace||selectedFromLink.current===linkedWorkspace)return;
+    const row=data?.customers.find(value=>value.workspaceId===linkedWorkspace);
+    if(!row)return;
+    selectedFromLink.current=linkedWorkspace;
+    setCustomer(row);setOwnerEmail(row.ownerEmail??'');setPlan(row.planCode??'trial');
+    setUntil(localDate(row.subscriptionUntil));setAccountStatus(row.status??'active');setReason('');setNotice('');setTab('customers');
+  },[data?.customers,linkedWorkspace]);
   if (mode !== 'server') return <p>商业化管理需要连接正式服务。</p>;
   if (isPending) return <OperationProgress title="正在加载商业化管理…" />;
   if (error || !data) return <section className="billing-page"><h2>商业化管理</h2><p role="alert">{error?.message ?? '加载失败'}</p><Link to="/billing">返回费用中心</Link></section>;
@@ -84,13 +95,13 @@ export function PlatformBillingPage() {
             <Field label="账户状态"><select value={accountStatus} onChange={e => setAccountStatus(e.target.value)}><option value="active">正常</option><option value="suspended">停用</option></select></Field>
             <button className="btn primary" disabled={busy}>保存客户配置</button>
           </form>
-          <h3>赠送额度</h3><form className="billing-form" onSubmit={submit(async () => {
+          <h3>分配算力</h3><form className="billing-form" onSubmit={submit(async () => {
             const body = { workspaceId: customer.workspaceId, credits: Number(gift), reason: reason.trim() };
             const signature = JSON.stringify(body);
             if (grantAttempt.current?.signature !== signature) grantAttempt.current = { signature, key: crypto.randomUUID() };
             await billingRequest('platform-billing/grants', { ...body, idempotencyKey: grantAttempt.current.key });
             grantAttempt.current = null; setReason('');
-          }, '赠送额度已入账')}><Field label="赠送点数"><input type="number" min="1" max="100000000" required value={gift} onChange={e => setGift(e.target.value)} /></Field><Field label="赠送原因"><input required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></Field><button className="btn outline" disabled={busy || !data.customers.find(row => row.workspaceId === customer.workspaceId)?.planCode}>确认赠送</button></form>
+          }, '分配算力已入账')}><Field label="分配点数"><input type="number" min="1" max="100000000" required value={gift} onChange={e => setGift(e.target.value)} /></Field><Field label="分配原因"><input required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></Field><button className="btn outline" disabled={busy || !data.customers.find(row => row.workspaceId === customer.workspaceId)?.planCode}>确认分配</button></form>
         </div>}
         <p className="billing-note">显示最近 200 个工作区。额度按客户组织共享；赠送不等同于收款。</p>
       </>}
@@ -127,7 +138,7 @@ export function PlatformBillingPage() {
       {tab === 'invitations' && <>
         <h3>邀请客户开户</h3><form className="billing-form" onSubmit={submit(async () => { const result = await billingRequest<{ code: string; expiresAt: string }>('platform-billing/invitations', { email: inviteEmail.trim() }); setInvitation({ ...result, email: inviteEmail.trim() }); }, '邀请码已生成')}><Field label="注册邮箱"><input type="email" required maxLength={254} value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} /></Field><button className="btn primary" disabled={busy}>生成邀请码</button></form>
         {invitation && <div className="billing-invitation" role="status"><h3>{invitation.email}</h3><p>邀请码仅在本次页面显示，请通过可信渠道交付给客户。</p><code>{invitation.code}</code><p>有效至 {dateTime(invitation.expiresAt)}，仅可由该邮箱使用一次。</p><button className="btn outline" onClick={() => setInvitation(null)}>隐藏邀请码</button></div>}
-        <p className="billing-note">注册后账户初始无可用算力，须由平台开通试用或核验购买订单。生产环境仅接受邀请注册。</p>
+        <p className="billing-note">注册后账户初始无可用算力，须由平台分配算力或核验购买订单。生产环境仅接受邀请注册。</p>
       </>}
     </section>
   </div>;

@@ -6,6 +6,7 @@ import { MAX_VIDEO_BYTES } from './video-ingest.js';
 
 export type VideoFrame = { timestampSeconds: number; buffer: Buffer };
 const localInputFormats = 'mov,matroska,webm,avi,mpegts,mpeg,m4v,flv,ogg';
+const maxVideoPixels = 4096 * 4096;
 
 function run(binary: string, args: string[], timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -24,7 +25,7 @@ function run(binary: string, args: string[], timeoutMs: number): Promise<string>
 }
 
 /** Decode local bytes only. Never let FFmpeg follow network URLs or playlists. */
-export async function extractVideoFrames(buffer: Buffer) {
+export async function extractVideoFrames(buffer: Buffer, adaptive = false) {
   if (!buffer.length || buffer.length > MAX_VIDEO_BYTES) throw new Error('原视频为空或超过 250MB');
   const directory = await mkdtemp(join(tmpdir(), 'longdao-vision-'));
   try {
@@ -40,19 +41,22 @@ export async function extractVideoFrames(buffer: Buffer) {
       throw new Error('原视频没有有效画面，或超过 10 分钟/4096 分辨率限制');
     }
     const frames: VideoFrame[] = [];
-    for (const ratio of [0.02, 0.33, 0.66, 0.9]) {
+    const ratios = adaptive ? Array.from({length: Math.min(16, Math.max(8, Math.ceil(durationSeconds / 4)))}, (_, i) => i) : [];
+    const sampleRatios = adaptive ? ratios.map((_, i) => 0.01 + 0.98 * i / (ratios.length - 1)) : [0.02, 0.33, 0.66, 0.9];
+    for (const ratio of sampleRatios) {
       const timestampSeconds = Number((Math.max(0, durationSeconds - 0.1) * ratio).toFixed(3));
       const output = join(directory, `frame-${frames.length}.jpg`);
       await run(process.env.FFMPEG_PATH?.trim() || 'ffmpeg', [
-        '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe', '-format_whitelist', localInputFormats, '-ss', String(timestampSeconds), '-i', input,
+        '-v', 'error', '-y', '-threads', '1', '-filter_threads', '1', '-protocol_whitelist', 'file,pipe',
+        '-format_whitelist', localInputFormats, '-max_pixels', String(maxVideoPixels), '-ss', String(timestampSeconds), '-i', input,
         '-map', '0:v:0', '-frames:v', '1', '-vf', "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease",
-        '-q:v', '3', output,
+        '-threads', '1', '-q:v', '3', output,
       ], 30_000);
       const size = (await stat(output)).size;
       if (!size || size > 2 * 1024 * 1024) throw new Error('视频关键帧为空或超过大小限制');
       frames.push({ timestampSeconds, buffer: await readFile(output) });
     }
-    return { frames, durationSeconds, width: Number(track.width), height: Number(track.height) };
+    return { frames, durationSeconds, width: Number(track.width), height: Number(track.height), hasAudioTrack: probe.streams.some((stream: {codec_type: string}) => stream.codec_type === 'audio') };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

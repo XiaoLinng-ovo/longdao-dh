@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { apiMode } from '../../services/api-config';
-import { serverAuth, type ServerAuth, type SessionState } from '../../services/server-auth';
+import { serverAuth, type RegistrationEmailCodeResult, type ServerAuth, type SessionState } from '../../services/server-auth';
 
 export type AuthStatus = 'idle' | 'checking' | 'authenticated' | 'anonymous';
 
@@ -11,7 +11,8 @@ export interface AuthSessionValue {
   error: string;
   clearError(): void;
   login(email: string, password: string): Promise<void>;
-  register(input: { email: string; password: string; displayName?: string; workspaceName?: string }): Promise<void>;
+  sendRegistrationEmailCode(email: string, invitationCode?: string): Promise<RegistrationEmailCodeResult>;
+  register(input: { email: string; password: string; verificationCode: string; invitationCode?: string; displayName?: string; workspaceName?: string }): Promise<void>;
   logout(): Promise<void>;
 }
 
@@ -50,7 +51,17 @@ export function AuthSessionProvider({ children, auth = serverAuth }: AuthSession
     }
   }, [auth]);
 
-  const register = useCallback(async (input: { email: string; password: string; displayName?: string; workspaceName?: string }) => {
+  const sendRegistrationEmailCode = useCallback(async (email: string, invitationCode?: string) => {
+    setError('');
+    try {
+      return await auth.sendRegistrationEmailCode(email, invitationCode);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '验证码发送失败，请稍后重试。');
+      throw cause;
+    }
+  }, [auth]);
+
+  const register = useCallback(async (input: { email: string; password: string; verificationCode: string; invitationCode?: string; displayName?: string; workspaceName?: string }) => {
     setError('');
     try {
       const next = await auth.register(input);
@@ -71,7 +82,17 @@ export function AuthSessionProvider({ children, auth = serverAuth }: AuthSession
     }
   }, [auth]);
 
-  const value = useMemo<AuthSessionValue>(() => ({ mode: apiMode, status, session, error, clearError, login, register, logout }), [status, session, error, clearError, login, register, logout]);
+  const value = useMemo<AuthSessionValue>(() => ({
+    mode: apiMode,
+    status,
+    session,
+    error,
+    clearError,
+    login,
+    sendRegistrationEmailCode,
+    register,
+    logout,
+  }), [status, session, error, clearError, login, sendRegistrationEmailCode, register, logout]);
   return <AuthSessionContext.Provider value={value}>{children}</AuthSessionContext.Provider>;
 }
 
@@ -79,4 +100,8 @@ export function useAuthSession(): AuthSessionValue {
   const value = useContext(AuthSessionContext);
   if (!value) throw new Error('useAuthSession must be used within an AuthSessionProvider');
   return value;
+}
+
+export function useOptionalAuthSession(): AuthSessionValue | null {
+  return useContext(AuthSessionContext);
 }

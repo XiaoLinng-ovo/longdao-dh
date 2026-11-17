@@ -1,7 +1,8 @@
 import { OperationProgress } from '../../components/OperationProgress';
 import { useRef, useState, type KeyboardEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Building2, ChevronLeft, ChevronRight, CircleCheck, Clock3, Film, Pencil, RefreshCw, Save, Search, ShieldCheck, Users, X } from 'lucide-react';
+import { billingRequest } from '../../services/billing-api';
+import { Building2, ChevronLeft, ChevronRight, CircleCheck, Clock3, Film, Pencil, Save, Search, ShieldCheck, Users, X } from 'lucide-react';
 import { platformDataClient } from '../../services/data/platform-data-client';
 import type { PlatformAdminUser, PlatformAdminUserUpdateInput } from '../../features/workspace/types';
 
@@ -10,10 +11,10 @@ const roleLabels: Record<string, string> = {
 };
 const detailTabs = [{ id: 'overview', label: '账号概览' }, { id: 'permissions', label: '权限与额度' }, { id: 'workspace', label: '工作空间' }] as const;
 type DetailTab = typeof detailTabs[number]['id'];
-type PolicyDraft = Pick<PlatformAdminUser, 'status' | 'canUsePlatform' | 'canGenerateVideo'> & { videoGenerationLimit: string };
+type PolicyDraft = Pick<PlatformAdminUser, 'status' | 'canUsePlatform' | 'canGenerateVideo'>;
 
 function policyDraft(user: PlatformAdminUser): PolicyDraft {
-  return { status: user.status, canUsePlatform: user.canUsePlatform, canGenerateVideo: user.canGenerateVideo, videoGenerationLimit: user.videoGenerationLimit == null ? '' : String(user.videoGenerationLimit) };
+  return { status: user.status, canUsePlatform: user.canUsePlatform, canGenerateVideo: user.canGenerateVideo };
 }
 
 function formatDate(value: string): string {
@@ -30,8 +31,37 @@ function Avatar({ user }: { user: PlatformAdminUser }) {
   return <span className="admin-user-avatar" aria-hidden="true">{Array.from(user.displayName || user.email || '?')[0].toLocaleUpperCase()}</span>;
 }
 
-function remainingQuota(user: PlatformAdminUser) {
-  return user.role === 'platform_admin' ? '不限次数' : `剩余 ${Math.max(0, Math.min(user.videoGenerationLimit ?? 3, 3) - user.videoGenerationUsed)} 次`;
+function CreditAllocation({ userId, workspaceId }: { userId: string; workspaceId: string }) {
+  const [open, setOpen] = useState(false);
+  const [credits, setCredits] = useState('');
+  const [reason, setReason] = useState('');
+  const attempt = useRef<{ fingerprint: string; key: string } | undefined>(undefined);
+  const allocation = useMutation({
+    mutationFn: async () => {
+      const points = Number(credits), note = reason.trim();
+      const fingerprint = JSON.stringify([points, note]);
+      if (attempt.current?.fingerprint !== fingerprint) attempt.current = { fingerprint, key: crypto.randomUUID() };
+      await billingRequest(`admin/users/${userId}/credits`, { workspaceId, credits: points, reason: note, idempotencyKey: attempt.current.key });
+    },
+    onSuccess: () => { attempt.current = undefined; setCredits(''); setReason(''); setOpen(false); },
+  });
+  if (!open) return <div className="admin-user-detail-actions">
+    <button type="button" className="btn outline compact" onClick={() => { allocation.reset(); setOpen(true); }}>分配算力</button>
+    {allocation.isSuccess && <span role="status">算力已分配</span>}
+  </div>;
+  return <form className="admin-user-policy-form" aria-label="分配算力" onSubmit={event => { event.preventDefault(); if (reason.trim() && !allocation.isPending) allocation.mutate(); }}>
+    <label className="admin-user-field">分配点数 <input className="ui-input" type="number" required min={1} max={100000000} step={1} disabled={allocation.isPending} value={credits} onChange={e => setCredits(e.target.value)} /></label>
+    <label className="admin-user-field">分配原因 <input className="ui-input" required maxLength={500} disabled={allocation.isPending} value={reason} onChange={e => setReason(e.target.value)} /></label>
+    <div className="admin-user-detail-actions">
+      <button className="btn primary compact" disabled={allocation.isPending || !reason.trim()}>{allocation.isPending ? '正在分配…' : '确认分配'}</button>
+      <button type="button" className="btn outline compact" disabled={allocation.isPending} onClick={() => setOpen(false)}>取消</button>
+    </div>
+    {allocation.isError && <span role="alert">{allocation.error.message}</span>}
+  </form>;
+}
+
+function generationBillingLabel(user: PlatformAdminUser) {
+  return user.role === 'platform_admin' ? '管理员' : '按算力使用';
 }
 
 export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
@@ -45,7 +75,7 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
   const [tab, setTab] = useState<DetailTab>('overview');
   const [drafts, setDrafts] = useState<Record<string, PolicyDraft>>({});
   const [feedback, setFeedback] = useState<Record<string, { text: string; error?: boolean }>>({});
-  const [confirmResetId, setConfirmResetId] = useState<string | null>(null);
+
   const detailRef = useRef<HTMLElement>(null);
   const keyword = search.trim().toLocaleLowerCase();
   const filteredUsers = users.filter(user =>
@@ -62,22 +92,19 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
   const dirty = Boolean(selectedUser && draft && JSON.stringify(draft) !== JSON.stringify(policyDraft(selectedUser)));
   const roles = [...new Set(users.map(user => user.role))];
   const updateMutation = useMutation({
-    mutationFn: ({ userId, input }: { userId: string; input: PlatformAdminUserUpdateInput; kind: 'save' | 'reset'; submitted?: PolicyDraft }) => platformDataClient.admin!.users.update(userId, input),
+    mutationFn: ({ userId, input }: { userId: string; input: PlatformAdminUserUpdateInput; submitted: PolicyDraft }) => platformDataClient.admin!.users.update(userId, input),
     onSuccess: async (saved, variables) => {
       await queryClient.cancelQueries({ queryKey: ['platform-admin-users'], exact: true });
       if (saved?.id === variables.userId) {
         queryClient.setQueryData<PlatformAdminUser[]>(['platform-admin-users'], current => current?.map(user => user.id === saved.id ? { ...user, ...saved } : user));
       }
-      if (variables.kind === 'save') {
-        setDrafts(current => {
-          if (JSON.stringify(current[variables.userId]) !== JSON.stringify(variables.submitted)) return current;
-          const next = { ...current };
-          delete next[variables.userId];
-          return next;
-        });
-      }
-      setFeedback(current => ({ ...current, [variables.userId]: { text: variables.kind === 'reset' ? '已重置已用次数' : '权限与额度已保存' } }));
-      setConfirmResetId(null);
+      setDrafts(current => {
+        if (JSON.stringify(current[variables.userId]) !== JSON.stringify(variables.submitted)) return current;
+        const next = { ...current };
+        delete next[variables.userId];
+        return next;
+      });
+      setFeedback(current => ({ ...current, [variables.userId]: { text: '权限与额度已保存' } }));
       await queryClient.invalidateQueries({ queryKey: ['platform-admin-users'], exact: true });
     },
     onError: (error, variables) => setFeedback(current => ({ ...current, [variables.userId]: { text: error instanceof Error ? error.message : '保存失败，请重试', error: true } })),
@@ -85,7 +112,7 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
 
   const selectUser = (user: PlatformAdminUser) => {
     setSelectedId(user.id);
-    setConfirmResetId(null);
+
     if (window.matchMedia?.('(max-width: 1100px)').matches) {
       requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
     }
@@ -97,13 +124,7 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
   };
   const save = () => {
     if (!selectedUser || !draft) return;
-    const rawLimit = draft.videoGenerationLimit.trim();
-    const limit = rawLimit === '' ? null : Number(rawLimit);
-    if (limit !== null && (!Number.isSafeInteger(limit) || limit < 0 || limit > 2147483647)) {
-      setFeedback(current => ({ ...current, [selectedUser.id]: { text: '视频次数必须是 0 至 2147483647 的整数，普通账号最多 3 次，留空按 3 次', error: true } }));
-      return;
-    }
-    updateMutation.mutate({ userId: selectedUser.id, kind: 'save', submitted: draft, input: { ...draft, videoGenerationLimit: limit } });
+    updateMutation.mutate({ userId: selectedUser.id, submitted: draft, input: { ...draft } });
   };
   const clearFilters = () => { setSearch(''); setStatusFilter(''); setRoleFilter(''); setPage(1); };
   const moveTab = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -134,12 +155,12 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
           <select aria-label="筛选用户角色" value={roleFilter} onChange={event => { setRoleFilter(event.target.value); setPage(1); }}><option value="">全部角色</option>{roles.map(role => <option key={role} value={role}>{roleLabels[role] ?? role}</option>)}</select>
           <button className="btn ghost admin-user-icon-button" type="button" aria-label="清除筛选" title="清除筛选" onClick={clearFilters} disabled={!search && !statusFilter && !roleFilter}><X size={15} aria-hidden="true" /></button>
         </div>
-        <div className="table-wrap platform-admin-table-wrap admin-users-table" role="region" aria-label="用户权限列表" tabIndex={0}><table><thead><tr><th scope="col">用户</th><th scope="col">工作空间 / 角色</th><th scope="col">状态</th><th scope="col">视频额度</th><th scope="col">注册时间</th><th scope="col">操作</th></tr></thead><tbody>
+        <div className="table-wrap platform-admin-table-wrap admin-users-table" role="region" aria-label="用户权限列表" tabIndex={0}><table><thead><tr><th scope="col">用户</th><th scope="col">工作空间 / 角色</th><th scope="col">状态</th><th scope="col">生成计费</th><th scope="col">注册时间</th><th scope="col">操作</th></tr></thead><tbody>
           {pageUsers.map(user => <tr key={user.id} className={`admin-user-row${selectedUser?.id === user.id ? ' is-selected' : ''}`} onClick={() => { if (!window.getSelection()?.toString()) selectUser(user); }}>
             <td><div className="admin-user-identity"><Avatar user={user} /><div><button className="admin-user-select" type="button" title={user.displayName} aria-label={`选择用户 ${user.email}`} aria-pressed={selectedUser?.id === user.id} aria-controls="admin-user-detail" onClick={event => { event.stopPropagation(); selectUser(user); }}>{user.displayName || '未命名用户'}</button><small title={user.email}>{user.email}</small><small className="admin-user-id" title={user.id}>{user.id}</small></div></div></td>
             <td><strong className="admin-user-workspace" title={user.workspaceName ?? undefined}>{user.workspaceName ?? '未创建工作空间'}</strong><span className={`admin-user-role${user.role === 'platform_admin' ? ' is-admin' : ''}`}>{roleLabels[user.role] ?? user.role}</span></td>
             <td><StatusBadge user={user} />{!user.canGenerateVideo && <small>视频未开通</small>}</td>
-            <td><strong>{remainingQuota(user)}</strong><small>已用 {user.videoGenerationUsed} / {user.role === 'platform_admin' ? '不限' : Math.min(user.videoGenerationLimit ?? 3, 3)}</small></td>
+            <td>{generationBillingLabel(user)}</td>
             <td><small className="admin-user-date">{formatDate(user.createdAt)}</small></td>
             <td><button className="admin-user-view" type="button" aria-label={`查看 ${user.email}`} aria-pressed={selectedUser?.id === user.id} aria-controls="admin-user-detail" onClick={event => { event.stopPropagation(); selectUser(user); }}>查看<ChevronRight size={13} aria-hidden="true" /></button></td>
           </tr>)}
@@ -155,7 +176,7 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
         </nav>
       </div>
       {selectedUser && draft && <aside id="admin-user-detail" className="admin-user-detail" aria-label="用户详情" ref={detailRef}>
-        <header className="admin-user-detail-header"><div className="admin-user-identity"><Avatar user={selectedUser} /><div><h4>{selectedUser.displayName || '未命名用户'}</h4><small>{selectedUser.email}</small></div></div><button className="btn ghost admin-user-icon-button" type="button" aria-label="关闭用户详情" title="关闭用户详情" onClick={() => { setSelectedId(null); setConfirmResetId(null); }}><X size={16} aria-hidden="true" /></button></header>
+        <header className="admin-user-detail-header"><div className="admin-user-identity"><Avatar user={selectedUser} /><div><h4>{selectedUser.displayName || '未命名用户'}</h4><small>{selectedUser.email}</small></div></div><button className="btn ghost admin-user-icon-button" type="button" aria-label="关闭用户详情" title="关闭用户详情" onClick={() => { setSelectedId(null);  }}><X size={16} aria-hidden="true" /></button></header>
         <div className="admin-user-detail-badges"><StatusBadge user={selectedUser} /><span className={`admin-user-role${selectedUser.role === 'platform_admin' ? ' is-admin' : ''}`}>{roleLabels[selectedUser.role] ?? selectedUser.role}</span>{dirty && <span className="admin-user-unsaved">未保存</span>}</div>
         <div className="admin-user-tabs" role="tablist" aria-label="用户详情分类">{detailTabs.map((item, index) => <button id={`admin-user-tab-${item.id}`} key={item.id} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`admin-user-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} onClick={() => setTab(item.id)} onKeyDown={event => moveTab(event, index)}>{item.label}</button>)}</div>
         <div className="admin-user-detail-body">
@@ -166,8 +187,8 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
               <div><dt>账号名称</dt><dd>{selectedUser.displayName || '未命名用户'}</dd></div><div><dt>平台注册角色</dt><dd>{roleLabels[selectedUser.role] ?? selectedUser.role}</dd></div>
               <div className="full-width"><dt>注册时间</dt><dd><Clock3 size={13} aria-hidden="true" />{formatDate(selectedUser.createdAt)}</dd></div>
             </dl>
-            <h5>当前权限</h5><dl className="admin-user-current-state"><div><dt>平台访问</dt><dd>{selectedUser.status === 'active' && selectedUser.canUsePlatform ? '允许访问' : '已受限'}</dd></div><div><dt>视频生成</dt><dd>{selectedUser.status === 'active' && selectedUser.canUsePlatform && selectedUser.canGenerateVideo ? '已开通' : '未开通'}</dd></div><div><dt>已用次数</dt><dd>{selectedUser.videoGenerationUsed} 次</dd></div></dl>
-            <div className="admin-user-quota-summary"><span>视频生成额度</span><strong>{remainingQuota(selectedUser)}</strong></div>
+            <h5>当前权限</h5><dl className="admin-user-current-state"><div><dt>平台访问</dt><dd>{selectedUser.status === 'active' && selectedUser.canUsePlatform ? '允许访问' : '已受限'}</dd></div><div><dt>视频生成</dt><dd>{selectedUser.status === 'active' && selectedUser.canUsePlatform && selectedUser.canGenerateVideo ? '已开通' : '未开通'}</dd></div></dl>
+            <div className="admin-user-quota-summary"><span>生成计费</span><strong>{generationBillingLabel(selectedUser)}</strong></div>
           </section>
           <section id="admin-user-panel-permissions" role="tabpanel" aria-labelledby="admin-user-tab-permissions" hidden={tab !== 'permissions'}>
             <form id="admin-user-policy-form" className="admin-user-policy-form" aria-label="用户权限设置" onSubmit={event => { event.preventDefault(); save(); }}>
@@ -176,12 +197,11 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
                 <label className="admin-user-field"><span>账号状态</span><select value={draft.status} onChange={event => editDraft({ status: event.target.value as PlatformAdminUser['status'] })} aria-label={`${selectedUser.email} 状态`}><option value="active">正常</option><option value="suspended">已暂停</option></select></label>
                 <label className="admin-user-permission"><span>平台访问</span><input type="checkbox" aria-label={`${selectedUser.email} 平台访问`} checked={draft.canUsePlatform} onChange={event => editDraft({ canUsePlatform: event.target.checked })} /></label>
                 <label className="admin-user-permission"><span>视频生成</span><input type="checkbox" aria-label={`${selectedUser.email} 视频生成`} checked={draft.canGenerateVideo} onChange={event => editDraft({ canGenerateVideo: event.target.checked })} /></label>
-                <h5>视频生成额度</h5>
-                <label className="admin-user-field"><span>生成次数上限 <small>{selectedUser.role === 'platform_admin' ? '管理员不受试用次数限制' : '最多 3 次，留空按 3 次；0 次禁止生成'}</small></span><input type="number" min="0" max="2147483647" step="1" value={draft.videoGenerationLimit} onChange={event => editDraft({ videoGenerationLimit: event.target.value })} placeholder={selectedUser.role === 'platform_admin' ? '不限次数' : '3 次'} aria-label={`${selectedUser.email} 视频生成上限`} /></label>
-                <div className="admin-user-usage"><span>已用 <strong>{selectedUser.videoGenerationUsed}</strong> 次</span><button className="btn ghost compact" type="button" onClick={() => setConfirmResetId(selectedUser.id)} disabled={confirmResetId === selectedUser.id}><RefreshCw size={13} aria-hidden="true" />重置</button></div>
-                {confirmResetId === selectedUser.id && <div className="admin-user-reset-confirm" role="group" aria-label="确认重置用量"><p>确认将已用次数清零？生成上限和未保存的权限保持不变。</p><div><button className="btn outline compact" type="button" onClick={() => setConfirmResetId(null)}>取消</button><button className="btn primary compact" type="button" onClick={() => updateMutation.mutate({ userId: selectedUser.id, kind: 'reset', input: { videoGenerationUsed: 0 } })}>确认重置</button></div></div>}
               </fieldset>
             </form>
+            <h5>算力账户</h5>
+            <p>按算力使用，无免费生成额度。算力由所属客户组织共享。</p>
+            {selectedUser.workspaceId && selectedUser.role !== 'platform_admin' && <CreditAllocation key={selectedUser.id} workspaceId={selectedUser.workspaceId} userId={selectedUser.id} />}
           </section>
           <section id="admin-user-panel-workspace" role="tabpanel" aria-labelledby="admin-user-tab-workspace" hidden={tab !== 'workspace'}>
             <h5>所属工作空间</h5><div className="admin-user-workspace-heading"><Building2 size={20} aria-hidden="true" /><strong>{selectedUser.workspaceName ?? '未创建工作空间'}</strong></div>

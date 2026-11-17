@@ -46,7 +46,7 @@
 }
 .app .run-monitor .table-panel:hover { border-color: var(--run-border); box-shadow: none; }
 .app .run-monitor .table-panel > table { width: 100%; min-width: 880px; border-collapse: separate; border-spacing: 0; table-layout: auto; }
-.app .generation-tasks-page > .table-panel > table { min-width: 980px; }
+.app .generation-tasks-page > .table-panel > table { min-width: 1140px; }
 .app .run-monitor .table-panel th {
   height: 38px;
   padding: 8px 14px;
@@ -74,6 +74,16 @@
 .app .run-monitor .table-panel > table tbody tr td { border-radius: 0; box-shadow: none; white-space: normal; }
 .app .run-monitor .table-panel tbody tr:not(.run-version-row):hover > td { background: #fafbfc; }
 .app .run-monitor .table-panel td:first-child { min-width: 130px; max-width: 220px; font-family: Consolas, 'SFMono-Regular', monospace; font-size: 11px; }
+.app .generation-task-table > tbody > tr:not(.run-version-row) > td:first-child { min-width: 330px; max-width: none; }
+.app .generation-task-identifier { display: grid; grid-template-columns: minmax(0, 1fr) 28px; align-items: center; gap: 0 8px; }
+.app .generation-task-id { font-family: Consolas, 'SFMono-Regular', monospace; font-size: 12px; line-height: 1.6; letter-spacing: 0; white-space: normal; overflow-wrap: anywhere; user-select: text; }
+.app .run-monitor .generation-copy-id { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; min-height: 30px; padding: 0; }
+.app .generation-copy-feedback { grid-column: 1 / -1; min-height: 18px; color: #27754e; font-family: inherit; font-size: 11px; line-height: 18px; }
+.app .generation-copy-feedback.error { color: #b33f49; }
+.app .generation-task-references { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 0 0 16px; font-family: inherit; }
+.app .generation-task-references > div { display: grid; gap: 4px; min-width: 0; max-width: 100%; }
+.app .generation-task-references dt { color: var(--run-muted); font-size: 11px; }
+.app .generation-task-references dd { margin: 0; font-family: Consolas, 'SFMono-Regular', monospace; font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 .app .run-monitor .table-panel td small { display: block; margin-top: 3px; color: var(--run-muted); font-size: 11px; }
 .app .run-monitor .table-heading { min-width: 0; padding: 14px 16px; border-bottom: 1px solid var(--run-border); background: #fff; color: var(--run-text); font-size: 13px; }
 .app .run-monitor .run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 190px; }

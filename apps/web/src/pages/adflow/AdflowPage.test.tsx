@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { AdflowPage } from './AdflowPage';
@@ -48,16 +48,16 @@ describe('AdflowPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
 
     expect(screen.getByText('花知晓小雏菊腮红 · 智能增长计划')).toBeInTheDocument();
-    expect(screen.getByText('草稿')).toBeInTheDocument();
+    expect(within(screen.getByTestId('campaign.card.campaign-p1')).getByText('草稿')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('campaign.stoploss.campaign-p1'));
     fireEvent.click(screen.getByTestId('campaign.launch'));
-    expect(screen.getByText('投放中')).toBeInTheDocument();
-    expect(screen.getByText('¥2,160')).toBeInTheDocument();
+    expect(within(screen.getByTestId('campaign.card.campaign-p1')).getByText('投放中')).toBeInTheDocument();
+    expect(screen.getByTestId('campaign.card.campaign-p1')).toHaveTextContent('消耗 ¥2,160');
 
     fireEvent.click(screen.getByTestId('campaign.pause'));
-    expect(screen.getByText('已暂停')).toBeInTheDocument();
+    expect(within(screen.getByTestId('campaign.card.campaign-p1')).getByText('已暂停')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('campaign.pause'));
-    expect(screen.getByText('投放中')).toBeInTheDocument();
+    expect(within(screen.getByTestId('campaign.card.campaign-p1')).getByText('投放中')).toBeInTheDocument();
   });
 
   it('backfills a saved draft into the editing form', () => {
@@ -114,11 +114,11 @@ describe('AdflowPage', () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
     fireEvent.click(screen.getByTestId('campaign.launch'));
-    expect(screen.getByText('ROI异常')).toBeInTheDocument();
+    expect(within(screen.getByTestId('campaign.card.campaign-p1')).getByText('ROI异常')).toBeInTheDocument();
     expect(screen.getByText('0.62')).toBeInTheDocument();
     expect(notify).toHaveBeenCalledWith('ROI 低于阈值，计划已自动止损暂停');
     fireEvent.click(screen.getByTestId('campaign.pause'));
-    expect(screen.getByText('投放中')).toBeInTheDocument();
+    expect(within(screen.getByTestId('campaign.card.campaign-p1')).getByText('投放中')).toBeInTheDocument();
   });
 
   it('cancels editing and returns to a fresh draft form', () => {

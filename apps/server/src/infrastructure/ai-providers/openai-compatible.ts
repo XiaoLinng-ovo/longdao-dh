@@ -1,4 +1,7 @@
 import type { AiProvider, AiGenerateInput, AiGenerateResult } from './types.js';
+import { describeAiNetworkFailure } from './network-failure.js';
+import { RequestTimeoutError, withRequestDeadline } from '../request-deadline.js';
+import { analysisRequestPolicy } from './analysis-policy.js';
 
 export type OpenAiCompatibleConfig = {
   baseUrl: string;
@@ -66,7 +69,7 @@ function buildMessages(input: AiGenerateInput): ChatMessage[] {
     : asString(input.inputReferences);
 
   const content: ContentPart[] = [{ type: 'text', text: user }];
-  for (const frame of frames.slice(0, 4)) {
+  for (const frame of frames.slice(0, frames.some(frame => isRecord(frame) && frame.kind === 'product') ? 4 : 16)) {
     if (!isRecord(frame) || typeof frame.dataUrl !== 'string' || !/^data:image\/(jpeg|png|webp);base64,/.test(frame.dataUrl)) continue;
     content.push({ type: 'text', text: frame.kind === 'product' ? '真实商品参考图（不是参考视频画面），请保持外观一致' : `原视频关键帧，时间 ${frame.timestampSeconds} 秒` });
     content.push({ type: 'image_url', image_url: { url: frame.dataUrl, detail: 'auto' } });
@@ -134,29 +137,33 @@ export class OpenAiCompatibleProvider implements AiProvider {
   async generate(input: AiGenerateInput): Promise<AiGenerateResult> {
     const url = chatCompletionsEndpoint(this.config.baseUrl);
     const messages = buildMessages(input);
-    const maxRetries = Math.max(0, Math.min(this.config.maxRetries ?? 2, 5));
-    const timeoutMs = Math.max(5_000, this.config.timeoutMs ?? 120_000);
-    let lastError: { code: string; message: string; httpStatus?: number; rawResponse?: unknown } | null = null;
+    const policy = analysisRequestPolicy(input.taskType, input.parameters);
+    const maxRetries = Math.max(0, Math.min(this.config.maxRetries ?? 2, policy?.maxRetries ?? 5));
+    const timeoutMs = Math.max(5_000, Math.min(this.config.timeoutMs ?? policy?.timeoutMs ?? 120_000, policy?.timeoutMs ?? Infinity));
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      const startedAt = Date.now();
+      let phase: 'request' | 'response' = 'request';
+      let httpStatus: number | undefined;
       try {
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.config.apiKey}`,
-          },
-          body: JSON.stringify({
-            model: this.config.model,
-            messages,
-            temperature: 0.7,
-          }),
-          signal: controller.signal,
+        const { response, text } = await withRequestDeadline(timeoutMs, async signal => {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${this.config.apiKey}`,
+            },
+            body: JSON.stringify({
+              model: this.config.model,
+              messages,
+              temperature: 0.7,
+            }),
+            signal,
+          });
+          phase = 'response';
+          httpStatus = response.status;
+          return { response, text: await response.text() };
         });
-
-        const text = await response.text();
         let json: Record<string, unknown>;
         try {
           const parsed = JSON.parse(text) as unknown;
@@ -173,12 +180,6 @@ export class OpenAiCompatibleProvider implements AiProvider {
             : response.status === 404
             ? `HTTP 404: ${message}（POST ${endpoint} 未找到，请检查 Base URL 是否为聊天接口，且不要选择仅支持语音的连接）`
             : `HTTP ${response.status}: ${message}`;
-          lastError = {
-            code: shouldRetry(response.status) ? 'AI_PROVIDER_RETRYABLE_ERROR' : 'AI_PROVIDER_HTTP_ERROR',
-            message: actionableMessage,
-            httpStatus: response.status,
-            rawResponse: json,
-          };
           if (attempt < maxRetries && shouldRetry(response.status)) {
             await sleep(Math.min(1_000 * 2 ** attempt, 8_000));
             continue;
@@ -188,8 +189,8 @@ export class OpenAiCompatibleProvider implements AiProvider {
             metadata: {
               provider: this.name,
               model: this.config.model,
-              errorCode: lastError.code,
-              errorMessage: lastError.message,
+              errorCode: shouldRetry(response.status) ? 'AI_PROVIDER_RETRYABLE_ERROR' : 'AI_PROVIDER_HTTP_ERROR',
+              errorMessage: actionableMessage,
               httpStatus: response.status,
               endpoint,
               attempts: attempt + 1,
@@ -204,11 +205,6 @@ export class OpenAiCompatibleProvider implements AiProvider {
         const content = asString(message.content).trim();
 
         if (!content) {
-          lastError = {
-            code: 'AI_PROVIDER_EMPTY_CONTENT',
-            message: 'OpenAI-compatible provider returned empty content',
-            rawResponse: json,
-          };
           if (attempt < maxRetries) {
             await sleep(Math.min(1_000 * 2 ** attempt, 8_000));
             continue;
@@ -218,8 +214,8 @@ export class OpenAiCompatibleProvider implements AiProvider {
             metadata: {
               provider: this.name,
               model: this.config.model,
-              errorCode: lastError.code,
-              errorMessage: lastError.message,
+              errorCode: 'AI_PROVIDER_EMPTY_CONTENT',
+              errorMessage: 'OpenAI-compatible provider returned empty content',
               attempts: attempt + 1,
             },
             rawResponse: json,
@@ -250,6 +246,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
             attempts: attempt + 1,
             structured: Boolean(structured.parsed),
             contentLength: content.length,
+            durationMs: Date.now() - startedAt,
           },
           providerRequestId: typeof json.id === 'string' ? json.id : undefined,
           costAmountNumber: totalTokens > 0 ? Number(((totalTokens / 1000) * 0.002).toFixed(6)) : 0,
@@ -257,22 +254,27 @@ export class OpenAiCompatibleProvider implements AiProvider {
           rawResponse: json,
         };
       } catch (error) {
-        const aborted = error instanceof Error && error.name === 'AbortError';
-        const message = aborted
-          ? `OpenAI-compatible request timed out after ${timeoutMs}ms`
-          : error instanceof Error
-            ? error.message
-            : String(error);
-        lastError = {
-          code: aborted ? 'AI_PROVIDER_TIMEOUT' : 'AI_PROVIDER_NETWORK_ERROR',
-          message,
-        };
-        if (attempt < maxRetries) {
+        const timedOut = error instanceof RequestTimeoutError;
+        const failure = describeAiNetworkFailure(error, url, { timedOut, timeoutMs, phase });
+        if (attempt < maxRetries && failure.retryable) {
           await sleep(Math.min(1_000 * 2 ** attempt, 8_000));
           continue;
         }
-      } finally {
-        clearTimeout(timeout);
+        return {
+          status: 'failed',
+          metadata: {
+            provider: this.name,
+            model: this.config.model,
+            errorCode: timedOut ? 'AI_PROVIDER_TIMEOUT' : 'AI_PROVIDER_NETWORK_ERROR',
+            errorMessage: failure.message,
+            gateway: failure.gateway,
+            networkCode: failure.networkCode,
+            phase: failure.phase,
+            httpStatus,
+            attemptDurationMs: Date.now() - startedAt,
+            attempts: attempt + 1,
+          },
+        };
       }
     }
 
@@ -281,11 +283,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
       metadata: {
         provider: this.name,
         model: this.config.model,
-        errorCode: lastError?.code ?? 'AI_PROVIDER_UNAVAILABLE',
-        errorMessage: lastError?.message ?? 'OpenAI-compatible provider failed',
-        attempts: maxRetries + 1,
+        errorCode: 'AI_PROVIDER_UNAVAILABLE',
+        errorMessage: 'OpenAI-compatible provider failed',
       },
-      rawResponse: lastError?.rawResponse,
     };
   }
 }

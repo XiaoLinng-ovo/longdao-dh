@@ -1,0 +1,35 @@
+.smtp-settings-panel { display: grid; gap: 24px; min-width: 0; color: #172033; }
+.smtp-card { min-width: 0; background: #fff; border: 1px solid #e6e9ee; border-radius: 8px; box-shadow: 0 1px 2px rgb(16 24 40 / 6%); }
+.smtp-card-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 20px 24px 18px; border-bottom: 1px solid #f0f1f4; }
+.smtp-card-header h3 { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; }
+.smtp-card-header p { margin: 5px 0 0; color: #758094; font-size: 13px; line-height: 20px; }
+.smtp-settings-panel .btn { display: inline-flex; justify-content: center; align-items: center; gap: 6px; flex-shrink: 0; min-height: 34px; border-radius: 6px; font-size: 12px; white-space: nowrap; }
+.smtp-fields { min-width: 0; margin: 0; padding: 24px; border: 0; }
+.smtp-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.smtp-field-grid label, .smtp-test-form label { display: flex; flex-direction: column; min-width: 0; gap: 8px; font-size: 14px; line-height: 20px; color: #344054; }
+.smtp-settings-panel input:not([type=checkbox]) { box-sizing: border-box; width: 100%; min-width: 0; height: 42px; padding: 10px 16px; border: 1px solid #dfe3eb; border-radius: 8px; background: #fff; color: #172033; font-family: inherit; font-size: 14px; line-height: 20px; }
+.smtp-settings-panel input::placeholder { color: #98a2b3; }
+.smtp-settings-panel input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.smtp-password-field small { display: block; margin-top: 5px; color: #758094; font-size: 12px; line-height: 18px; }
+.smtp-tls-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-top: 24px; padding-top: 18px; border-top: 1px solid #f0f1f4; cursor: pointer; }
+.smtp-tls-row strong { display: block; font-size: 16px; line-height: 24px; font-weight: 500; }
+.smtp-tls-row small { display: block; margin-top: 2px; color: #758094; font-size: 13px; line-height: 20px; }
+.smtp-settings-panel .smtp-toggle { appearance: none; position: relative; box-sizing: border-box; flex: 0 0 44px; width: 44px; height: 24px; margin: 0; padding: 0; border: 0; border-radius: 12px; background: #cbd2dc; cursor: pointer; transition: background .15s; }
+.smtp-toggle::after { content: ''; position: absolute; width: 20px; height: 20px; top: 2px; left: 2px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 15%); transition: transform .15s; }
+.smtp-settings-panel .smtp-toggle:checked { background: var(--primary); }
+.smtp-toggle:checked::after { transform: translateX(20px); }
+.smtp-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+.smtp-save-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 24px 20px; }
+.smtp-save-row small { color: #758094; font-size: 12px; line-height: 18px; }
+.smtp-test-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 16px; padding: 24px; }
+.smtp-test-form .btn { min-height: 42px; }
+.smtp-settings-panel :disabled { cursor: not-allowed; opacity: .55; }
+.smtp-loading { display: flex; align-items: center; gap: 16px; padding: 24px; }
+@media (max-width: 680px) {
+  .smtp-card-header { padding: 18px 16px; gap: 12px; }
+  .smtp-fields, .smtp-test-form { padding: 20px 16px; }
+  .smtp-field-grid, .smtp-test-form { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .smtp-card-header h3 { font-size: 16px; }
+  .smtp-save-row { padding: 0 16px 20px; flex-wrap: wrap; }
+  .smtp-test-form .btn { justify-self: end; }
+}

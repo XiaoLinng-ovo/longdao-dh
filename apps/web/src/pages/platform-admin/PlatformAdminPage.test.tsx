@@ -4,12 +4,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlatformAdminPage } from './PlatformAdminPage';
 import type { PlatformAiCapability, PlatformAiCapabilityConfig, PlatformAiCapabilityInput } from '../../features/workspace/types';
 
+const allocateCredits = vi.hoisted(() => vi.fn());
+vi.mock('../../services/billing-api', () => ({ billingRequest: allocateCredits }));
+
 const api = vi.hoisted(() => ({ users: { list: vi.fn(), update: vi.fn() }, aiConfig: { get: vi.fn(), save: vi.fn() }, aiCapabilities: { list: vi.fn(), save: vi.fn() } }));
 vi.mock('../../services/data/platform-data-client', () => ({ platformDataClient: { admin: api } }));
 
 describe('platform administration controls', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    allocateCredits.mockResolvedValue({ created: true });
     api.users.list.mockResolvedValue([{ id: 'user-1', email: 'direct@example.test', displayName: 'Direct user', role: 'brand_operator', createdAt: '2026-10-25T00:00:00Z', status: 'active', canUsePlatform: true, canGenerateVideo: true, videoGenerationLimit: 5, videoGenerationUsed: 2 }]);
     api.users.update.mockImplementation(async (id, input) => {
       const users = await api.users.list();
@@ -19,8 +23,12 @@ describe('platform administration controls', () => {
     });
     api.aiConfig.get.mockResolvedValue({ baseUrl: 'https://example.test/v1', model: 'shared-model', enabled: true, hasApiKey: true, apiKeyMasked: 'sk-t****1234' });
     api.aiConfig.save.mockResolvedValue({});
-    api.aiCapabilities.list.mockResolvedValue(['storyboard', 'video_analysis', 'video_generation', 'transcription', 'speech', 'transcript_proofread'].map(capability => ({ capability, baseUrl: `https://${capability}.example.test/v1`, model: `${capability}-model`, enabled: true, hasApiKey: true, apiKeyMasked: '****', voice: 'zf_001' })));
-    api.aiCapabilities.save.mockImplementation(async (capability: PlatformAiCapability, input: PlatformAiCapabilityInput) => ({ saved: true, config: { capability, configured: true, baseUrl: input.baseUrl.replace(/\/+$/, ''), model: input.model, enabled: input.enabled, voice: input.voice || 'zf_001', hasApiKey: true, apiKeyMasked: '****' } }));
+    api.aiCapabilities.list.mockResolvedValue(['storyboard', 'video_analysis', 'video_generation', 'transcription', 'speech', 'transcript_proofread'].map(capability => ({ capability, configured: true, sourceConfigId: capability + '-source', sourceStatus: 'bound', baseUrl: `https://${capability}.example.test/v1`, model: `${capability}-model`, enabled: true, hasApiKey: true, apiKeyMasked: '****', voice: 'zf_001' })));
+    api.aiCapabilities.save.mockImplementation(async (capability: PlatformAiCapability, input: PlatformAiCapabilityInput) => {
+      const previous = (await api.aiCapabilities.list()).find((item: PlatformAiCapabilityConfig) => item.capability === capability);
+      const source = previous?.sources?.find((item: { id: string }) => item.id === input.sourceConfigId);
+      return { saved: true, config: { ...previous, configured: true, ...input, ...(source ? { baseUrl: source.baseUrl, model: source.model, sourceStatus: 'bound' } : {}), voice: input.voice ?? previous.voice } };
+    });
   });
 
   async function page(model = '') {
@@ -32,29 +40,21 @@ describe('platform administration controls', () => {
     return client;
   }
 
-  it('saves an empty quota as unlimited and zero as a real limit', async () => {
+  it('allocates organization credits without changing access policy', async () => {
+    const first = (await api.users.list())[0];
+    api.users.list.mockResolvedValue([{ ...first, workspaceId: 'workspace-1' }]);
     await page();
+    expect(screen.queryByText('已用 2 / 3')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: '权限与额度' }));
-    const quota = screen.getByLabelText('direct@example.test 视频生成上限');
-    fireEvent.change(quota, { target: { value: '' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    await waitFor(() => expect(api.users.update).toHaveBeenCalledWith('user-1', expect.objectContaining({ videoGenerationLimit: null })));
-    await waitFor(() => expect(screen.getByRole('button', { name: '保存' })).toBeEnabled());
-    fireEvent.change(quota, { target: { value: '0' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    await waitFor(() => expect(api.users.update).toHaveBeenLastCalledWith('user-1', expect.objectContaining({ videoGenerationLimit: 0 })));
-  });
-
-  it('resets usage independently from unsaved permission edits', async () => {
-    await page();
-    fireEvent.click(screen.getByRole('tab', { name: '权限与额度' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: 'direct@example.test 视频生成' }));
-    fireEvent.click(screen.getByRole('button', { name: '重置' }));
+    expect(screen.queryByLabelText('direct@example.test 视频生成上限')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '分配算力' }));
+    const form = screen.getByRole('form', { name: '分配算力' });
+    fireEvent.change(within(form).getByLabelText('分配点数'), { target: { value: '120' } });
+    fireEvent.change(within(form).getByLabelText('分配原因'), { target: { value: '运营分配' } });
+    fireEvent.submit(form);
+    await screen.findByText('算力已分配');
+    expect(allocateCredits).toHaveBeenCalledWith('admin/users/user-1/credits', expect.objectContaining({ workspaceId: 'workspace-1', credits: 120, reason: '运营分配', idempotencyKey: expect.any(String) }));
     expect(api.users.update).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '确认重置' }));
-    await waitFor(() => expect(api.users.update).toHaveBeenCalledWith('user-1', { videoGenerationUsed: 0 }));
-    await screen.findByText('已重置已用次数');
-    expect(screen.getByRole('checkbox', { name: 'direct@example.test 视频生成' })).not.toBeChecked();
   });
 
   it('keeps the existing API key when no replacement is entered', async () => {
@@ -72,23 +72,23 @@ describe('platform administration controls', () => {
     expect(screen.getByRole('button', { name: '保存配置' })).toBeDisabled();
   });
 
-  it('saves only the selected capability and retains an unchanged secret', async () => {
+  it('saves only the selected capability without copying model or credentials', async () => {
     await page('video_analysis');
     const form = within(await screen.findByRole('form', { name: '视频 AI 分析配置' }));
-    fireEvent.change(form.getByLabelText('模型 ID'), { target: { value: 'vision-new' } });
+    expect(form.getByLabelText('模型 ID')).toHaveAttribute('readonly');
     fireEvent.click(form.getByRole('button', { name: '保存视频 AI 分析' }));
-    await waitFor(() => expect(api.aiCapabilities.save).toHaveBeenCalledWith('video_analysis', { baseUrl: 'https://video_analysis.example.test/v1', model: 'vision-new', enabled: true }));
+    await waitFor(() => expect(api.aiCapabilities.save).toHaveBeenCalledWith('video_analysis', { enabled: true }));
     expect(api.aiConfig.save).not.toHaveBeenCalled();
   });
 
-  it('supports a separate speech connection, replacement key and voice', async () => {
+  it('supports a separate voice while keeping shared credentials read-only', async () => {
     await page('speech');
     const form = within(await screen.findByRole('form', { name: '配音合成配置' }));
     fireEvent.change(form.getByLabelText('音色 ID'), { target: { value: 'voice-new' } });
-    fireEvent.change(form.getByLabelText(/API Key/), { target: { value: 'new-speech-secret' } });
+    expect(form.getByLabelText(/API Key/)).toHaveAttribute('readonly');
     fireEvent.click(form.getByRole('button', { name: '保存配音合成' }));
-    await waitFor(() => expect(api.aiCapabilities.save).toHaveBeenCalledWith('speech', expect.objectContaining({ apiKey: 'new-speech-secret', voice: 'voice-new' })));
-    await waitFor(() => expect(form.getByLabelText(/API Key/)).toHaveValue(''));
+    await waitFor(() => expect(api.aiCapabilities.save).toHaveBeenCalledWith('speech', { enabled: true, voice: 'voice-new' }));
+    expect(form.getByLabelText(/API Key/)).toHaveValue('已配置 · 不显示密钥');
   });
 
   it('prefills existing connections without enabling sharing or requiring the secret again', async () => {
@@ -108,13 +108,13 @@ describe('platform administration controls', () => {
     fireEvent.click(form.getByRole('checkbox'));
     expect(form.getByLabelText(/API Key/)).not.toBeRequired();
     fireEvent.click(form.getByRole('button', { name: '保存视频生成' }));
-    await waitFor(() => expect(api.aiCapabilities.save).toHaveBeenCalledWith('video_generation', { baseUrl: 'https://video.test/v1', model: 'video-existing', enabled: true, sourceConfigId: 'video-id' }));
-    await waitFor(() => expect(form.getByRole('button')).toBeEnabled());
+    await waitFor(() => expect(api.aiCapabilities.save).toHaveBeenCalledWith('video_generation', { enabled: true, sourceConfigId: 'video-id' }));
+    await waitFor(() => expect(form.getByRole('button', { name: '保存视频生成' })).toBeEnabled());
     fireEvent.change(form.getByLabelText('已有模型连接'), { target: { value: 'other-id' } });
     expect(form.getByLabelText('Base URL')).toHaveValue('https://other.test/v1');
     expect(form.getByLabelText('模型 ID')).toHaveValue('video-other');
     fireEvent.change(form.getByLabelText('已有模型连接'), { target: { value: '' } });
-    expect(form.getByLabelText('Base URL')).toHaveValue('https://video.test/v1');
+    expect(form.getByLabelText('Base URL')).toHaveValue('');
     expect(form.getByLabelText(/API Key/)).not.toBeRequired();
   });
 
@@ -181,10 +181,10 @@ describe('platform administration controls', () => {
     expect(form.getByLabelText('模型 ID')).toHaveValue('saved-speech');
     fireEvent.change(form.getByLabelText('已有模型连接'), { target: { value: 'audio-id' } });
     expect(form.getByLabelText('模型 ID')).toHaveValue('kokoro-zh');
-    expect(form.getByLabelText('音色 ID')).toHaveValue('zf_001');
+    expect(form.getByLabelText('音色 ID')).toHaveValue('saved-voice');
     fireEvent.click(form.getByRole('checkbox'));
-    fireEvent.click(form.getByRole('button'));
-    await waitFor(() => expect(api.aiCapabilities.save).toHaveBeenCalledWith('speech', { baseUrl: 'http://127.0.0.1:8001/v1', model: 'kokoro-zh', voice: 'zf_001', enabled: false, sourceConfigId: 'audio-id' }));
+    fireEvent.click(form.getByRole('button', { name: '保存配音合成' }));
+    await waitFor(() => expect(api.aiCapabilities.save).toHaveBeenCalledWith('speech', { voice: 'saved-voice', enabled: false, sourceConfigId: 'audio-id' }));
   });
 
   it('retains the sharing draft and shows import errors for retry', async () => {
@@ -207,7 +207,7 @@ describe('platform administration controls', () => {
     fireEvent.change(picker, { target: { value: 'speech' } });
     const speech = within(screen.getByRole('form', { name: '配音合成配置' }));
     fireEvent.change(speech.getByLabelText('音色 ID'), { target: { value: 'draft-voice' } });
-    fireEvent.change(speech.getByLabelText(/API Key/), { target: { value: 'draft-secret' } });
+    expect(speech.getByLabelText(/API Key/)).toHaveAttribute('readonly');
     fireEvent.click(speech.getByRole('checkbox'));
     fireEvent.change(picker, { target: { value: 'fallback' } });
     expect(screen.getAllByRole('form')).toHaveLength(1);
@@ -216,7 +216,7 @@ describe('platform administration controls', () => {
     expect(screen.queryByRole('form')).not.toBeInTheDocument();
     fireEvent.change(picker, { target: { value: 'speech' } });
     expect(speech.getByLabelText('音色 ID')).toHaveValue('draft-voice');
-    expect(speech.getByLabelText(/API Key/)).toHaveValue('draft-secret');
+    expect(speech.getByLabelText(/API Key/)).toHaveValue('已配置 · 不显示密钥');
     expect(speech.getByRole('checkbox')).not.toBeChecked();
     fireEvent.change(picker, { target: { value: 'fallback' } });
     expect(screen.getByLabelText('模型')).toHaveValue('draft-fallback');
@@ -258,7 +258,6 @@ describe('platform administration controls', () => {
     await page();
     fireEvent.click(screen.getByRole('tab', { name: '权限与额度' }));
     const table = within(screen.getByRole('region', { name: '用户权限列表' }));
-    fireEvent.change(screen.getByLabelText('direct@example.test 视频生成上限'), { target: { value: '17' } });
     fireEvent.change(screen.getByLabelText('direct@example.test 状态'), { target: { value: 'suspended' } });
     fireEvent.change(screen.getByLabelText('筛选账号状态'), { target: { value: 'active' } });
     expect(table.queryByText('creator@example.test')).not.toBeInTheDocument();
@@ -273,7 +272,6 @@ describe('platform administration controls', () => {
     expect(table.queryByText('creator@example.test')).not.toBeInTheDocument();
     expect(table.getByText('admin@example.test')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
-    expect(screen.getByLabelText('direct@example.test 视频生成上限')).toHaveValue(17);
     expect(screen.getByLabelText('direct@example.test 状态')).toHaveValue('suspended');
     expect(api.users.update).not.toHaveBeenCalled();
   });
@@ -321,22 +319,18 @@ describe('platform administration controls', () => {
     api.users.list.mockResolvedValue([first, { ...first, id: 'user-2', email: 'second@example.test' }]);
     await page();
     fireEvent.click(screen.getByRole('button', { name: '编辑权限与额度' }));
-    fireEvent.change(screen.getByLabelText('direct@example.test 视频生成上限'), { target: { value: '17' } });
     fireEvent.click(screen.getByRole('checkbox', { name: 'direct@example.test 平台访问' }));
     fireEvent.click(screen.getByRole('button', { name: '查看 second@example.test' }));
-    expect(screen.getByLabelText('second@example.test 视频生成上限')).toHaveValue(5);
     expect(screen.getByLabelText('second@example.test 平台访问')).toBeChecked();
-    fireEvent.change(screen.getByLabelText('second@example.test 视频生成上限'), { target: { value: '9' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'second@example.test 视频生成' }));
     fireEvent.click(screen.getByRole('button', { name: '关闭用户详情' }));
     expect(screen.queryByRole('complementary', { name: '用户详情' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '查看 direct@example.test' }));
-    expect(screen.getByLabelText('direct@example.test 视频生成上限')).toHaveValue(17);
     expect(screen.getByLabelText('direct@example.test 平台访问')).not.toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: '放弃修改' }));
-    expect(screen.getByLabelText('direct@example.test 视频生成上限')).toHaveValue(5);
     expect(screen.getByLabelText('direct@example.test 平台访问')).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: '查看 second@example.test' }));
-    expect(screen.getByLabelText('second@example.test 视频生成上限')).toHaveValue(9);
+    expect(screen.getByRole('checkbox', { name: 'second@example.test 视频生成' })).not.toBeChecked();
     expect(api.users.update).not.toHaveBeenCalled();
   });
 
@@ -347,13 +341,12 @@ describe('platform administration controls', () => {
     const stat = screen.getByText('可用账号').closest('div')!;
     expect(stat).toHaveTextContent('1');
     fireEvent.change(screen.getByLabelText('direct@example.test 状态'), { target: { value: 'suspended' } });
-    fireEvent.change(screen.getByLabelText('direct@example.test 视频生成上限'), { target: { value: '0' } });
     expect(table.getByText('启用')).toBeVisible();
     expect(screen.getByText('未保存')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await screen.findByText('权限与额度已保存');
     expect(table.getByText('已暂停')).toBeVisible();
-    expect(table.getByText('剩余 0 次')).toBeVisible();
+    expect(table.getByText('按算力使用')).toBeVisible();
     expect(stat).toHaveTextContent('0');
     expect(screen.queryByText('未保存')).not.toBeInTheDocument();
   });
@@ -368,18 +361,6 @@ describe('platform administration controls', () => {
     expect(screen.getByLabelText('direct@example.test 平台访问')).not.toBeChecked();
     expect(within(screen.getByRole('region', { name: '用户权限列表' })).getByText('启用')).toBeVisible();
     expect(screen.getByRole('button', { name: '保存' })).toBeEnabled();
-  });
-
-  it('cancels usage reset without writing or discarding a quota draft', async () => {
-    await page();
-    fireEvent.click(screen.getByRole('tab', { name: '权限与额度' }));
-    fireEvent.change(screen.getByLabelText('direct@example.test 视频生成上限'), { target: { value: '17' } });
-    fireEvent.click(screen.getByRole('button', { name: '重置' }));
-    expect(screen.getByRole('group', { name: '确认重置用量' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    expect(screen.queryByRole('group', { name: '确认重置用量' })).not.toBeInTheDocument();
-    expect(screen.getByLabelText('direct@example.test 视频生成上限')).toHaveValue(17);
-    expect(api.users.update).not.toHaveBeenCalled();
   });
 
   it('searches user IDs and filters restricted accounts using persisted policies', async () => {
@@ -422,18 +403,18 @@ describe('platform administration controls', () => {
     fireEvent.click(screen.getByRole('tab', { name: '权限与额度' }));
     const table = within(screen.getByRole('region', { name: '用户权限列表' }));
     expect(table.getAllByRole('row')).toHaveLength(11);
-    fireEvent.change(screen.getByLabelText('direct@example.test 视频生成上限'), { target: { value: '17' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'direct@example.test 视频生成' }));
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     expect(table.getAllByRole('row')).toHaveLength(3);
     expect(table.queryByText('direct@example.test')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: '上一页' }));
-    expect(screen.getByLabelText('direct@example.test 视频生成上限')).toHaveValue(17);
+    expect(screen.getByRole('checkbox', { name: 'direct@example.test 视频生成' })).not.toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     fireEvent.change(screen.getByLabelText('搜索用户'), { target: { value: 'direct@' } });
     expect(table.getAllByRole('row')).toHaveLength(2);
     expect(screen.getByRole('button', { name: '上一页' })).toBeDisabled();
-    expect(screen.getByLabelText('direct@example.test 视频生成上限')).toHaveValue(17);
+    expect(screen.getByRole('checkbox', { name: 'direct@example.test 视频生成' })).not.toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
     fireEvent.change(screen.getByLabelText('每页用户数'), { target: { value: '20' } });
     expect(table.getAllByRole('row')).toHaveLength(13);

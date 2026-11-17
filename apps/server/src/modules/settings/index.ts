@@ -6,6 +6,7 @@ import { isRedisConfigured, getRedisClient } from '../../infrastructure/redis.js
 import { getObjectStorage } from '../../infrastructure/storage.js';
 import { getQueue, queueNames } from '../../infrastructure/jobs/queues.js';
 import { ok } from '../../types.js';
+import { getPlatformSmtpStatus, savePlatformSmtpConfig, sendSmtpTestEmail, verifySmtpConnection } from './smtp.js';
 import {
   defaultSettings,
   getWorkspaceSettings,
@@ -77,6 +78,32 @@ async function systemStatus() {
 }
 
 export async function registerSettingsRoutes(app: FastifyInstance) {
+  app.get('/api/v1/settings/smtp', async (request) => {
+    await workspaceUser(request, ['platform_admin']);
+    return ok(request, await getPlatformSmtpStatus());
+  });
+
+  app.put<{ Body: { host: string; port: number; secure: boolean; username: string; sender: string; senderName?: string; replyTo?: string; password?: string } }>('/api/v1/settings/smtp', {
+    schema: { body: { type: 'object', additionalProperties: false, required: ['host','port','secure','username','sender'], properties: { host: { type:'string', maxLength:255 }, port: {type:'integer',minimum:1,maximum:65535}, secure:{type:'boolean'}, username:{type:'string',maxLength:254}, sender:{type:'string',maxLength:254}, senderName:{type:'string',maxLength:100}, replyTo:{type:'string',maxLength:254}, password:{type:'string',maxLength:2000} } } },
+  }, async (request) => {
+    const user = await workspaceUser(request, ['platform_admin']);
+    await savePlatformSmtpConfig({ ...request.body, replyTo: request.body.replyTo ?? '', password: request.body.password ?? '' }, user.id, request.requestId, user.workspaceId);
+    return ok(request, await getPlatformSmtpStatus());
+  });
+
+  app.post('/api/v1/settings/smtp/verify', async (request) => {
+    await workspaceUser(request, ['platform_admin']);
+    try { await verifySmtpConnection(); return ok(request, { ok: true, message: 'SMTP 连接测试成功' }); }
+    catch (error) { throw new HttpError(503, 'SMTP_VERIFY_FAILED', error instanceof Error ? error.message : 'SMTP_VERIFY_FAILED'); }
+  });
+
+  app.post<{ Body: { to: string } }>('/api/v1/settings/smtp/test', {
+    schema: { body: { type:'object', additionalProperties:false, required:['to'], properties:{ to:{type:'string',format:'email',maxLength:254} } } },
+  }, async (request) => {
+    await workspaceUser(request, ['platform_admin']);
+    try { await sendSmtpTestEmail(request.body.to); return ok(request, { target: request.body.to, ok: true, message: '测试邮件已发送' }); }
+    catch (error) { throw new HttpError(503, 'SMTP_TEST_FAILED', error instanceof Error ? error.message : 'SMTP_TEST_FAILED'); }
+  });
   app.get('/api/v1/settings/public', async (request) => {
     const user = await workspaceUser(request);
     const settings = await getWorkspaceSettings(user.workspaceId);

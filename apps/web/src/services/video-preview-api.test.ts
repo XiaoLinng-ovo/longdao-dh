@@ -31,6 +31,52 @@ describe('video preview upload API', () => {
     expect(phase.mock.calls).toEqual([['uploading'], ['verifying']]);
   });
 
+  it('creates an isolated preview download, waits for background ingest, then resolves the stored video', async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: 'batch', jobs: [{ id: 'job', status: 'queued', attempts: 0 }] }))
+      .mockResolvedValueOnce(response({ id: 'batch', jobs: [{ id: 'job', status: 'succeeded', attempts: 0 }] }))
+      .mockResolvedValueOnce(response({ id: 'batch' })).mockResolvedValueOnce(response(preview));
+    const progress = vi.fn();
+    const downloading = createVideoPreviewApi('', fetcher).download('source', ['product'], progress);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(downloading).resolves.toEqual(preview);
+    expect(fetcher.mock.calls[0][0]).toBe('/api/v1/video-materials/preview-download');
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({ sourceId: 'source', productIds: ['product'] });
+    expect(fetcher.mock.calls[1][0]).toBe('/api/v1/video-downloads/batch');
+    expect(fetcher.mock.calls[2][0]).toBe('/api/v1/video-downloads/batch/acknowledge');
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ batchId: 'batch', jobId: 'job', status: 'queued', attempts: 0 }));
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ batchId: 'batch', jobId: 'job', status: 'succeeded' }));
+  });
+
+  it('keeps queue, browser, download and validation stages distinct while polling', async () => {
+    vi.useFakeTimers();
+    const agent = { state: 'ready', detail: '专用浏览器在线', online: true, lastHeartbeatAt: '2026-10-16T15:59:59Z' };
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: 'batch', browserAgent: agent, jobs: [{ id: 'job', status: 'awaiting_rpa', attempts: 0 }] }))
+      .mockResolvedValueOnce(response({ id: 'batch', browserAgent: agent, jobs: [{ id: 'job', status: 'downloading', attempts: 1 }] }))
+      .mockResolvedValueOnce(response({ id: 'batch', browserAgent: agent, jobs: [{ id: 'job', status: 'verifying', attempts: 1 }] }))
+      .mockResolvedValueOnce(response({ id: 'batch', browserAgent: agent, jobs: [{ id: 'job', status: 'succeeded', attempts: 1, materialId: 'stored' }] }))
+      .mockResolvedValueOnce(response({ id: 'batch' })).mockResolvedValueOnce(response(preview));
+    const progress = vi.fn();
+    const downloading = createVideoPreviewApi('', fetcher).download('source', ['product'], progress);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(downloading).resolves.toEqual(preview);
+    expect(progress.mock.calls.map(([value]) => value.status)).toEqual(['awaiting_rpa', 'downloading', 'verifying', 'succeeded']);
+    expect(progress.mock.calls[1][0]).toMatchObject({ attempts: 1, browserAgent: agent });
+  });
+
+  it('restores an existing preview download without creating a second batch', async () => {
+    const progress = vi.fn();
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: 'batch', browserAgent: { state: 'ready', detail: '在线', online: true }, jobs: [{ id: 'job', status: 'succeeded', attempts: 1 }] }))
+      .mockResolvedValueOnce(response({ id: 'batch' })).mockResolvedValueOnce(response(preview));
+    await expect(createVideoPreviewApi('', fetcher).resumeDownload('source', progress)).resolves.toEqual(preview);
+    expect(fetcher.mock.calls[0][0]).toBe('/api/v1/video-materials/preview-download-progress');
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ sourceId: 'source' });
+    expect(fetcher.mock.calls.some(([url]) => url === '/api/v1/video-materials/preview-download')).toBe(false);
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ batchId: 'batch', jobId: 'job', status: 'succeeded' }));
+  });
+
   it('cleans up failed preview-only uploads and reports the validation error', async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(response({ id: 'batch', jobs: [{ id: 'job' }] }))
       .mockResolvedValueOnce(response({ url: 'https://storage.example/upload', token: 'lease' }))

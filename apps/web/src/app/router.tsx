@@ -19,6 +19,7 @@ const AdAccountsPage = lazy(() => import('../pages/ad-accounts/AdAccountsPage').
 const AuditLogsPage = lazy(() => import('../pages/audit/AuditLogsPage').then(module => ({ default: module.AuditLogsPage })));
 const PromptManagementPage = lazy(() => import('../pages/prompts/PromptManagementPage').then(module => ({ default: module.PromptManagementPage })));
 const GenerationTasksPage = lazy(() => import('../pages/generation-tasks/GenerationTasksPage').then(module => ({ default: module.GenerationTasksPage })));
+const CreationHistoryPage = lazy(() => import('../pages/creation-history/CreationHistoryPage').then(module => ({ default: module.CreationHistoryPage })));
 const CampaignPerformancePage = lazy(() => import('../pages/campaign-performance/CampaignPerformancePage').then(module => ({ default: module.CampaignPerformancePage })));
 const WorkflowCenterPage = lazy(() => import('../pages/workflow-center/WorkflowCenterPage').then(module => ({ default: module.WorkflowCenterPage })));
 const ReviewCenterPage = lazy(() => import('../pages/review-center/ReviewCenterPage').then(module => ({ default: module.ReviewCenterPage })));
@@ -36,7 +37,7 @@ const BillingPage = lazy(() => import('../pages/billing/BillingPage').then(modul
 const PlatformBillingPage = lazy(() => import('../pages/billing/PlatformBillingPage').then(module => ({ default: module.PlatformBillingPage })));
 const PlatformAdminPage = lazy(() => import('../pages/platform-admin/PlatformAdminPage').then(module => ({ default: module.PlatformAdminPage })));
 import { CreditConfirmation } from '../features/billing/CreditConfirmation';
-import { ForbiddenPage, FissionRoute, NotFoundPage, PermissionDeniedPage, ProductRoute, VideoRoute } from './routes';
+import { ForbiddenPage, FissionRoute, NotFoundPage, PermissionDeniedPage, ProductRecreationRoute, ProductRoute, RecreationFissionRoute, RecreationVideoRoute, VideoRoute } from './routes';
 
 export function PlatformRouter() {
   const { role, setRole } = useRole();
@@ -83,8 +84,15 @@ export function PlatformRouter() {
       <Route path="/dashboard/data" element={<DataBoundDashboard Stat={Stat} />} />
       <Route path="/dashboard/query" element={<QueryBoundDashboard Stat={Stat} />} />
       <Route path="/product-selection" element={<ProductRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/recreation" element={<ProductRecreationRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/recreation/sessions/:recreationSessionId" element={<ProductRecreationRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/recreation/video-materials" element={<RecreationVideoRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/recreation/content-fission" element={<RecreationFissionRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/product-recreation" element={<Navigate to="/recreation" replace />} />
       <Route path="/video-materials" element={<VideoRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
       <Route path="/content-fission" element={<FissionRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/content-fission/batches/:batchId" element={<FissionRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/creation-history" element={<PermissionGate role={role} permission={PERMISSIONS.contentRead}><CreationHistoryPage /></PermissionGate>} />
       <Route path="/adflow" element={<PermissionGate role={role} permission={PERMISSIONS.campaignsRead}><AdflowPage state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} /></PermissionGate>} />
       <Route path="/analytics" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><AnalyticsPage state={state} notify={notify} startAction={startAction} finishAction={finishAction} Card={Card} Status={Status} TrendChart={TrendChart} Funnel={Funnel} /></PermissionGate>} />
       <Route path="/operations" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><OperationsPage state={state} Card={Card} Stat={Stat} /></PermissionGate>} />

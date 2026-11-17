@@ -15,12 +15,21 @@ describe('video source links', () => {
     render(<VideoCard video={source} selected={false} favorite={false} onPreview={vi.fn()} onFavorite={vi.fn()} onSelect={vi.fn()} />);
     expect(screen.getByTestId('video.source.source-a')).toHaveAttribute('href', source.sourceUrl);
     expect(screen.getByTestId('video.ingest.source-a')).toHaveTextContent('仅有原视频链接，未下载');
+    expect(screen.queryByTestId('video.cover-action.source-a')).not.toBeInTheDocument();
+  });
+
+  it('shows an available cover without an upload badge when the original video is not downloaded', () => {
+    const { container } = render(<VideoCard video={{ ...source, coverUrl: 'https://storage.example/cover.jpg' }} selected={false} favorite={false} onPreview={vi.fn()} onFavorite={vi.fn()} onSelect={vi.fn()} />);
+    expect(container.querySelector('img')).toHaveAttribute('src', 'https://storage.example/cover.jpg');
+    expect(screen.queryByTestId('video.cover-action.source-a')).not.toBeInTheDocument();
+    expect(screen.getByText('00:20')).toBeInTheDocument();
   });
 
   it('marks a material with an attached asset as playable', () => {
     render(<VideoCard video={{ ...source, assetId: 'asset-a', previewUrl: 'https://storage.example/video.mp4', downloadStatus: 'downloaded' }} selected={false} favorite={false} onPreview={vi.fn()} onFavorite={vi.fn()} onSelect={vi.fn()} />);
     expect(screen.getByTestId('video.ingest.source-a')).toHaveTextContent('已入库，可播放');
     expect(screen.getByTestId('video.preview.open.source-a')).toHaveAttribute('aria-label', '播放原视频');
+    expect(screen.getByTestId('video.cover-action.source-a')).toBeInTheDocument();
   });
 
   it('prioritizes a verified preview over a stale link-only collection flag', () => {

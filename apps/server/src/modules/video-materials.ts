@@ -10,15 +10,17 @@ import { completeWorkflowStepForRef } from './workflows.js';
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { publishOutboxEvent } from '../infrastructure/jobs/outbox.js';
 import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
-import { createDownloadBatch, getDownloadBatch } from './video-download-service.js';
+import { createDownloadBatch, findPreviewDownloadBatch, getDownloadBatch } from './video-download-service.js';
 import { projectCsvVideo } from './product-selection/csv-periods.js';
 import { assertVideoAssetAvailable } from './material-availability.js';
 import { sendMediaPreview, type PreviewObject } from '../infrastructure/media-response.js';
+import { cacheRemoteVideoCover, CoverCacheWriteError } from './video-cover-cache.js';
+import { CoverSourceError } from './video-cover-source.js';
 
 type ListQuery = { page: number; pageSize: number; reviewStatus?: string; productId?: string; productIds?: string; platform?: string; keyword?: string; sort?: string; duration?: string; period?: string; creatorLevel?: string };
 type ListMaterial = { id: string; workspaceId: string; productId: string | null; assetId: string | null; title: string;
   creatorName: string | null; views: number; conversionRate: number; durationSeconds: number;
-  platform: string | null; reviewStatus: string; metadata: Record<string, unknown>; createdAt: string | Date };
+  platform: string | null; reviewStatus: string; metadata: Record<string, unknown>; createdAt: string | Date; previewUrl?: string };
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -67,6 +69,15 @@ type PreviewAssetRow = {
   mimeType?: string | null;
 };
 
+type CoverMaterialRow = {
+  id: string;
+  workspaceId: string;
+  sourceCoverUrl: string | null;
+  bucket: string | null;
+  objectKey: string | null;
+  mimeType: string | null;
+};
+
 /** Attach protected preview routes only to assets owned by each material's workspace. */
 async function attachPreviewUrls<T extends { id: string; workspaceId?: string; assetId?: string | null; metadata?: unknown }>(rows: T[], rescore = true): Promise<T[]> {
   if (rescore) rows = rows.map((row) => scoreVideoMaterial(row));
@@ -87,7 +98,7 @@ async function attachPreviewUrls<T extends { id: string; workspaceId?: string; a
     const coversById = new Map(candidates.filter(asset => asset.mimeType?.startsWith('image/')).map(asset => [asset.id, asset]));
     await Promise.all(rows.map(async row => {
       const asset = row.assetId ? byId.get(row.assetId) : undefined;
-      if (asset?.mimeType?.startsWith('video/') && asset.workspaceId === row.workspaceId) {
+      if (asset?.mimeType?.startsWith('video/') && asset.workspaceId === row.workspaceId && metadataOf(row).requiresIngest !== true) {
         const url = '/api/v1/video-materials/' + encodeURIComponent(row.id) + '/media';
         Object.assign(row, { sourceUrl: url, previewUrl: url });
       }
@@ -122,6 +133,7 @@ const createSchema = {
     views: { type: 'integer', minimum: 0 },
     conversionRate: { type: 'number', minimum: 0 },
     durationSeconds: { type: 'integer', minimum: 0 },
+    metadata: { type: 'object', additionalProperties: true },
   },
 };
 
@@ -132,7 +144,7 @@ const reviewSchema = {
 
 type CreateMaterial = {
   assetId: string; productId?: string; title: string; sourcePlatform?: string; creatorName?: string;
-  views?: number; conversionRate?: number; durationSeconds?: number;
+  views?: number; conversionRate?: number; durationSeconds?: number; metadata?: Record<string, unknown>;
 };
 
 export async function registerVideoMaterialRoutes(app: FastifyInstance) {
@@ -161,17 +173,19 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
     if (!storage.isConfigured()) throw new HttpError(503, 'STORAGE_UNAVAILABLE', '素材存储尚未配置');
     const sharedVideo = await resolveSharedVideo(user.workspaceId, request.params.id);
     const readableWorkspaceId = sharedVideo?.workspaceId ?? user.workspaceId;
-    const covers = await query<{ bucket: string; objectKey: string; mimeType: string }>(
-      `SELECT a.bucket, a.object_key AS "objectKey", a.mime_type AS "mimeType"
-         FROM video_materials v JOIN assets a ON a.id::text=v.metadata->>'coverAssetId' AND a.workspace_id=v.workspace_id
-        WHERE v.workspace_id=$1 AND (v.id::text=$2 OR v.metadata->>'originalSourceId'=$2)
-          AND v.metadata->>'archivedAt' IS NULL AND a.status='ready' AND a.deleted_at IS NULL
-          AND a.byte_size>0 AND a.byte_size<=8388608
+    const materials = await query<CoverMaterialRow>(
+      `SELECT v.id, v.workspace_id AS "workspaceId", v.metadata->>'coverUrl' AS "sourceCoverUrl",
+              a.bucket, a.object_key AS "objectKey", a.mime_type AS "mimeType"
+         FROM video_materials v
+         LEFT JOIN assets a ON a.id::text=v.metadata->>'coverAssetId' AND a.workspace_id=v.workspace_id
+          AND a.status='ready' AND a.deleted_at IS NULL AND a.byte_size>0 AND a.byte_size<=8388608
           AND a.mime_type IN ('image/jpeg','image/png','image/webp','image/avif','image/gif')
-          AND ($3::uuid IS NULL OR v.id=$3)
-        ORDER BY v.created_at DESC`, [readableWorkspaceId, request.params.id, sharedVideo?.id ?? null],
+        WHERE v.workspace_id=$1 AND (v.id::text=$2 OR v.metadata->>'originalSourceId'=$2)
+          AND v.metadata->>'archivedAt' IS NULL AND ($3::uuid IS NULL OR v.id=$3)
+        ORDER BY (v.id::text=$2) DESC, v.created_at DESC`, [readableWorkspaceId, request.params.id, sharedVideo?.id ?? null],
     );
-    for (const cover of covers?.rows ?? []) {
+    for (const cover of materials?.rows ?? []) {
+      if (!cover.bucket || !cover.objectKey || !cover.mimeType) continue;
       try {
         if (!await storage.checkObject(cover.bucket, cover.objectKey)) continue;
         const bytes = await storage.readObject(cover.bucket, cover.objectKey, 8 * 1024 * 1024);
@@ -179,7 +193,24 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
         return reply.type(cover.mimeType).send(bytes);
       } catch (error) {
         request.log.warn({ err: error }, 'Video cover storage unavailable');
-        throw new HttpError(503, 'STORAGE_UNAVAILABLE', '素材封面暂时无法读取');
+        throw new HttpError(503, 'STORAGE_UNAVAILABLE', '封面存储暂时无法访问，请稍后重试');
+      }
+    }
+    const source = materials?.rows.find((row) => typeof row.sourceCoverUrl === 'string' && row.sourceCoverUrl.trim());
+    if (source?.sourceCoverUrl) {
+      try {
+        const cover = await cacheRemoteVideoCover(source.workspaceId, source.id, source.sourceCoverUrl);
+        reply.header('X-Content-Type-Options', 'nosniff');
+        return reply.type(cover.mimeType).send(cover.bytes);
+      } catch (error) {
+        request.log.warn({ err: error, materialId: source.id }, 'Video source cover could not be cached');
+        if (error instanceof CoverSourceError) throw new HttpError(error.statusCode, error.code, error.message);
+        if (error instanceof CoverCacheWriteError) {
+          reply.header('X-Content-Type-Options', 'nosniff');
+          reply.header('X-Cover-Cache', 'not-persisted');
+          return reply.type(error.image.mimeType).send(error.image.bytes);
+        }
+        throw new HttpError(503, 'COVER_UNAVAILABLE', '封面暂时无法读取，请稍后重试');
       }
     }
     throw new HttpError(404, 'MATERIAL_COVER_NOT_FOUND');
@@ -231,6 +262,27 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
     reply.code(201);
     return ok(request, await getDownloadBatch(user.workspaceId, user.id, id));
   });
+  app.post<{ Body: { sourceId: string; productIds: string[]; requestKey: string } }>('/api/v1/video-materials/preview-download', {
+    schema: { body: { type: 'object', additionalProperties: false, required: ['sourceId', 'productIds', 'requestKey'], properties: {
+      sourceId: { type: 'string', minLength: 1, maxLength: 256 }, requestKey: uuidSchema,
+      productIds: { type: 'array', maxItems: 2000, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 256 } },
+    } } },
+  }, async (request, reply) => {
+    const user = await workspaceUser(request, writerRoles);
+    const existing = await findPreviewDownloadBatch(user.workspaceId, user.id, request.body.sourceId, true);
+    if (existing) return ok(request, existing);
+    const id = await createDownloadBatch(user.workspaceId, user.id, request.body.requestKey, [request.body.sourceId], request.body.productIds, request.requestId, 'preview-download');
+    reply.code(201);
+    return ok(request, await getDownloadBatch(user.workspaceId, user.id, id));
+  });
+  app.post<{ Body: { sourceId: string } }>('/api/v1/video-materials/preview-download-progress', {
+    schema: { body: { type: 'object', additionalProperties: false, required: ['sourceId'], properties: {
+      sourceId: { type: 'string', minLength: 1, maxLength: 256 },
+    } } },
+  }, async (request) => {
+    const user = await workspaceUser(request, writerRoles);
+    return ok(request, await findPreviewDownloadBatch(user.workspaceId, user.id, request.body.sourceId));
+  });
   // Bulk selections are sent in the body: 356 external IDs exceed common URL/header limits.
   app.post<{ Body: { productIds: string[] } }>('/api/v1/video-materials/selection-context', {
     schema: { body: { type: 'object', additionalProperties: false, required: ['productIds'], properties: {
@@ -250,9 +302,9 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
         const product = await client.query("SELECT 1 FROM products WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, body.productId]);
         if (!product.rowCount) throw new HttpError(404, 'PRODUCT_NOT_FOUND');
       }
-      const result = await client.query(`INSERT INTO video_materials (workspace_id, asset_id, product_id, title, source_platform, creator_name, views, conversion_rate, duration_seconds)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${fields}`,
-        [user.workspaceId, body.assetId, body.productId ?? null, body.title.trim(), body.sourcePlatform ?? null, body.creatorName ?? null, body.views ?? 0, body.conversionRate ?? 0, body.durationSeconds ?? 0]);
+      const result = await client.query(`INSERT INTO video_materials (workspace_id, asset_id, product_id, title, source_platform, creator_name, views, conversion_rate, duration_seconds, metadata)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) RETURNING ${fields}`,
+        [user.workspaceId, body.assetId, body.productId ?? null, body.title.trim(), body.sourcePlatform ?? null, body.creatorName ?? null, body.views ?? 0, body.conversionRate ?? 0, body.durationSeconds ?? 0, JSON.stringify(body.metadata ?? {})]);
       const material = result.rows[0];
       await audit(client, user.workspaceId, user.id, 'video_material.create', 'video_material', material.id, request.requestId);
       return material;
@@ -261,7 +313,7 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
     return ok(request, outcome);
   });
 
-  app.get<{ Querystring: ListQuery }>('/api/v1/video-materials', { schema: { querystring: { type: 'object', additionalProperties: false, properties: { ...pageProperties, reviewStatus: { type: 'string', enum: ['pending', 'approved', 'rejected'] }, productId: uuidSchema, productIds: { type: 'string' }, platform: { type: 'string' }, keyword: { type: 'string' }, sort: { type: 'string', enum: ['rank', 'views', 'conversion'] }, duration: { type: 'string', enum: ['15秒以内', '15-30秒', '30-60秒', '60秒以上'] }, period: { type: 'string', enum: ['近7天', '近30天'] }, creatorLevel: { type: 'string', enum: ['全部达人', '头部达人', '腰部达人', '素人博主'] } } } } }, async (request) => {
+  app.get<{ Querystring: ListQuery }>('/api/v1/video-materials', { schema: { querystring: { type: 'object', additionalProperties: false, properties: { ...pageProperties, reviewStatus: { type: 'string', enum: ['pending', 'approved', 'rejected'] }, productId: uuidSchema, productIds: { type: 'string' }, platform: { type: 'string' }, keyword: { type: 'string' }, sort: { type: 'string', enum: ['rank', 'views', 'conversion'] }, duration: { type: 'string', enum: ['15秒以内', '15-30秒', '30-60秒', '60秒以上'] }, period: { type: 'string', enum: ['全部周期', '近7天', '近30天'] }, creatorLevel: { type: 'string', enum: ['全部达人', '头部达人', '腰部达人', '素人博主'] } } } } }, async (request) => {
     const user = await workspaceUser(request);
     const { page = 1, pageSize = 20, reviewStatus, productId, productIds, platform, keyword, sort = 'rank', duration, period, creatorLevel } = request.query;
     const resolvedProductIds = resolveProductIds(productIds);
@@ -323,7 +375,7 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
         if (keyword && ![row.title, row.creatorName ?? ''].some(value => value.toLowerCase().includes(keyword.toLowerCase()))) return false;
         if (creatorLevel && creatorLevel !== '全部达人' && row.metadata.creatorLevel !== creatorLevel) return false;
         const seconds = row.durationSeconds;
-        if (duration === '15秒以内' && seconds > 15) return false;
+        if (duration === '15秒以内' && !(seconds > 0 && seconds <= 15)) return false;
         if (duration === '15-30秒' && !(seconds > 15 && seconds <= 30)) return false;
         if (duration === '30-60秒' && !(seconds > 30 && seconds <= 60)) return false;
         if (duration === '60秒以上' && seconds <= 60) return false;
@@ -331,8 +383,10 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
       })
         .sort((a, b) => compareVideoMaterials(a, b, sort));
       const itemsWithPreview = (await attachPreviewUrls(sorted.slice((page - 1) * pageSize, page * pageSize), false))
-        .map(row => row.workspaceId === user.workspaceId ? row : { ...row, assetId: null,
-          metadata: { ...row.metadata, downloadStatus: row.assetId ? 'downloaded' : 'link_only' } });
+        .map(row => row.workspaceId === user.workspaceId
+          ? { ...row, ingestState: row.assetId && row.previewUrl ? 'workspace_ready' : 'not_ready' }
+          : { ...row, assetId: null, ingestState: row.previewUrl ? 'shared_preview' : 'not_ready',
+            metadata: { ...row.metadata, downloadStatus: 'link_only' } });
       const settings = await client.query<{ enabled: boolean }>(
         `SELECT COALESCE((values->>'legacyVideoCatalogueEnabled')::boolean, true) AS enabled
            FROM workspace_settings WHERE workspace_id=ANY($1::uuid[]) AND section='data-sources'`,

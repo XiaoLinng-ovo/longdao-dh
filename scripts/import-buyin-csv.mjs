@@ -11,7 +11,7 @@ if (!after('--products') || !after('--videos') || !after('--workspace')) throw n
 try {
   console.log(JSON.stringify(await importBuyinCsv({
     productsFile: resolve(after('--products')), videosFile: resolve(after('--videos')),
-    workspaceId: after('--workspace'), backupDirectory: resolve(after('--backup-dir') || 'incoming/buyin-csv/backups'),
+    workspaceId: after('--workspace'),
     dataPeriod: csvPeriod(after('--period')), dryRun: args.includes('--dry-run'), replace: args.includes('--replace'),
   }), null, 2));
 } finally { await closeDatabase(); }

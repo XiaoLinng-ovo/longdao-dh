@@ -102,4 +102,14 @@ $null
 
 # Local collection exports and imported platform data
 /incoming/
+**/incoming/
+
+# Root-level scraped and debug artifacts
+/api-*.json
+/api-call-guide.html
+/dir-*.json
+/index.*.js
+/page-*.html
+/search-video.json
+/*.mp4
 

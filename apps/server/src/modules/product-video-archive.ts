@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, lstat, readdir, readFile, writeFile, rename, realpath, stat, rm } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { query } from '../infrastructure/postgres.js';
@@ -6,7 +6,7 @@ import { getObjectStorage } from '../infrastructure/storage.js';
 import { MAX_POSTER_BYTES, MAX_VIDEO_BYTES, inspectVideoFile } from '../infrastructure/video-ingest.js';
 import { createDysyncClient, type DysyncVideo } from '../infrastructure/dysync-client.js';
 import { downloadResolvedVideo } from '../infrastructure/video-resolver.js';
-import { importArchivedSourceVideo } from './video-download-service.js';
+import { createDownloadBatch, importArchivedSourceVideo } from './video-download-service.js';
 
 export type ArchiveVideo = { sourceId: string; videoId: string; title: string; sourceUrl: string; assetId: string | null };
 export type ArchiveProduct = { productId: string; sourceProductId: string; title: string; category: string; videos: ArchiveVideo[] };
@@ -53,6 +53,59 @@ export async function loadArchiveCatalogue(workspaceId: string): Promise<Archive
   return catalogue;
 }
 
+export type ProductVideoArchiveQueueResult = { queued: number; batches: number; batchIds: string[] };
+
+function browserQueueRequestKey(workspaceId: string, sourceIds: string[]) {
+  const hash = createHash('sha256').update(`buyin-browser-queue:${workspaceId}:${sourceIds.join(',')}`).digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
+}
+
+/** Queue collected source links for the local browser executor without re-queueing active or ready rows. */
+export async function queueProductVideoArchive(options: {
+  workspaceId: string;
+  userId: string;
+  requestId?: string;
+  batchSize?: number;
+}): Promise<ProductVideoArchiveQueueResult> {
+  const batchSize = options.batchSize ?? 50;
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 50) throw new Error('浏览器下载批次大小必须是 1 到 50 的整数');
+  const eligible = await query<{ sourceId: string; productId: string }>(
+    `SELECT v.id AS "sourceId",v.product_id AS "productId"
+       FROM video_materials v
+       JOIN products p ON p.id=v.product_id AND p.workspace_id=v.workspace_id AND p.status='active'
+       LEFT JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id
+         AND a.status='ready' AND a.deleted_at IS NULL AND a.byte_size>0 AND a.mime_type LIKE 'video/%'
+      WHERE v.workspace_id=$1 AND v.metadata->>'collectionFormat'='buyin-csv-v1'
+        AND v.metadata->>'archivedAt' IS NULL AND a.id IS NULL
+        AND COALESCE(v.metadata->>'sourceUrl','') ~ '^https://www\\.douyin\\.com/video/[0-9]{10,25}(?:[?#].*)?$'
+        AND NOT EXISTS (
+          SELECT 1 FROM video_download_jobs j
+           WHERE j.workspace_id=v.workspace_id AND j.source_id=v.id::text
+             AND j.status IN ('queued','awaiting_rpa','downloading','uploading','verifying')
+        )
+      ORDER BY v.product_id,v.metadata->>'sourceVideoId',v.id`,
+    [options.workspaceId],
+  );
+  const rows = eligible?.rows ?? [];
+  const batchIds: string[] = [];
+  for (let offset = 0; offset < rows.length; offset += batchSize) {
+    const group = rows.slice(offset, offset + batchSize);
+    const sourceIds = group.map(row => row.sourceId);
+    const productIds = [...new Set(group.map(row => row.productId))];
+    const batchId = await createDownloadBatch(
+      options.workspaceId,
+      options.userId,
+      browserQueueRequestKey(options.workspaceId, sourceIds),
+      sourceIds,
+      productIds,
+      options.requestId ?? `buyin-browser-queue:${offset / batchSize + 1}`,
+      'selection',
+    );
+    batchIds.push(batchId);
+  }
+  return { queued: rows.length, batches: batchIds.length, batchIds };
+}
+
 async function atomicWrite(path: string, content: string | Buffer) {
   const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
   try {
@@ -89,6 +142,48 @@ export async function scanLocalVideos(root: string): Promise<Map<string, string[
   }
   await visit(resolved);
   return result;
+}
+
+export async function pruneProductVideoArchiveCopies(workspaceId: string, rootPath: string) {
+  const root = resolve(rootPath);
+  let rootRealPath: string;
+  try { rootRealPath = await realpath(root); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { products: 0, videos: 0, covers: 0 };
+    throw error;
+  }
+  const products = await loadArchiveCatalogue(workspaceId);
+  const keepProducts = new Set(products.map(product => product.sourceProductId));
+  const keepVideos = new Set(products.flatMap(product => product.videos.map(video => video.videoId)));
+  let removedProducts = 0;
+  let removedVideos = 0;
+  let removedCovers = 0;
+
+  for (const entry of await readdir(rootRealPath, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || !/^\d{1,25}$/.test(entry.name)) continue;
+    const folder = join(rootRealPath, entry.name);
+    const info = await lstat(folder);
+    if (!info.isDirectory() || info.isSymbolicLink() || relative(rootRealPath, await realpath(folder)) !== entry.name) continue;
+    if (!keepProducts.has(entry.name)) {
+      await rm(folder, { recursive: true, force: false });
+      removedProducts++;
+      continue;
+    }
+    for (const file of await readdir(folder, { withFileTypes: true })) {
+      if (!file.isFile() || file.isSymbolicLink()) continue;
+      const extension = extname(file.name).toLowerCase();
+      if (!mediaExtensions.has(extension) && !['.jpg', '.jpeg', '.png', '.webp'].includes(extension)) continue;
+      const videoId = basename(file.name, extension);
+      if (!sourceIdPattern.test(videoId) || keepVideos.has(videoId)) continue;
+      const path = join(folder, file.name);
+      const fileInfo = await lstat(path);
+      if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) continue;
+      await rm(path, { force: false });
+      if (mediaExtensions.has(extension)) removedVideos++;
+      else removedCovers++;
+    }
+  }
+  return { products: removedProducts, videos: removedVideos, covers: removedCovers };
 }
 
 export function selectLocalVideo(paths: string[] | undefined) {
@@ -173,12 +268,19 @@ export async function syncProductVideoArchive(options: ArchiveOptions) {
         if (options.upload) {
           const result = await importArchivedSourceVideo(options.workspaceId, options.userId!, video.sourceId, await fileBytes(file));
           state.status = 'uploaded'; state.assetId = result.assetId;
-          const poster = (await query<{bucket:string;objectKey:string}>(            `SELECT a.bucket,a.object_key AS "objectKey" FROM video_materials v JOIN assets a ON a.id::text=v.metadata->>'coverAssetId' AND a.workspace_id=v.workspace_id WHERE v.workspace_id=$1 AND v.id=$2 AND a.status='ready' AND a.deleted_at IS NULL`,[options.workspaceId,video.sourceId]))?.rows[0];
-          if(poster){
-            const coverFile=archiveChild(root,product.sourceProductId,video.videoId+'.jpg');
-            await atomicWrite(coverFile,await getObjectStorage().readObject(poster.bucket,poster.objectKey,MAX_POSTER_BYTES));
-            state.coverFile=relative(root,coverFile).replaceAll('\\','/');
+          const poster = (await query<{bucket:string;objectKey:string}>(
+            `SELECT a.bucket,a.object_key AS "objectKey" FROM video_materials v
+             JOIN assets a ON a.id::text=v.metadata->>'coverAssetId' AND a.workspace_id=v.workspace_id
+             WHERE v.workspace_id=$1 AND v.id=$2 AND a.status='ready' AND a.deleted_at IS NULL
+               AND a.mime_type LIKE 'image/%'`,
+            [options.workspaceId,video.sourceId],
+          ))?.rows[0];
+          if(!poster || !await getObjectStorage().headObject(poster.bucket,poster.objectKey)) {
+            throw new Error('视频封面缺失或上传后无法读取');
           }
+          const coverFile=archiveChild(root,product.sourceProductId,video.videoId+'.jpg');
+          await atomicWrite(coverFile,await getObjectStorage().readObject(poster.bucket,poster.objectKey,MAX_POSTER_BYTES));
+          state.coverFile=relative(root,coverFile).replaceAll('\\','/');
           if (result.reused) { summary.reused++; if (reusedLocal) processed--; } else summary.uploaded++;
         } else if (reusedLocal) processed--;
       } catch (error) {

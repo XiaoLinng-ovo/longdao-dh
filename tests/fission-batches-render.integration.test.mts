@@ -24,7 +24,7 @@ test('two references produce three distinct five-second videos and resume only t
   const video=ffmpeg(['-f','lavfi','-i','color=c=green:s=64x64:r=24:d=5','-c:v','libx264','-pix_fmt','yuv420p','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']);
   const image=ffmpeg(['-f','lavfi','-i','color=c=white:s=64x64','-frames:v','1','-f','image2pipe','-vcodec','png','pipe:1']);
   const wav=ffmpeg(['-f','lavfi','-i','sine=frequency=440:duration=0.7','-ar','24000','-f','wav','pipe:1']);
-  let chats=0,creates=0,failLast=true,handlerError:unknown;
+  let chats=0,creates=0,failLast=true,rejectSubmissions=true,handlerError:unknown;
   const mock=createServer(async(req,res)=>{
     try{
       const chunks:Buffer[]=[];for await(const c of req)chunks.push(Buffer.from(c));const raw=Buffer.concat(chunks).toString();
@@ -35,10 +35,12 @@ test('two references produce three distinct five-second videos and resume only t
       }
       if(req.url==='/v1/audio/speech'){res.setHeader('content-type','audio/wav');res.end(wav);return;}
       if(req.url==='/v1/videos'&&req.method==='POST'){
-        creates++;assert.match(raw,/name="seconds"\r\n\r\n5/);res.end(JSON.stringify({id:'scene-'+creates,status:'completed',seconds:'5'}));return;
+        creates++;assert.match(raw,/name="seconds"\r\n\r\n5/);
+        if(rejectSubmissions){res.statusCode=403;res.end('Fixture submission denied');return;}
+        res.end(JSON.stringify({id:'scene-'+creates,status:'completed',seconds:'5'}));return;
       }
       if(req.url?.endsWith('/content')){
-        if(req.url.includes('scene-3')&&failLast){res.statusCode=403;res.end('Fixture content denied');return;}
+        if(req.url.includes('scene-6')&&failLast){res.statusCode=403;res.end('Fixture content denied');return;}
         res.setHeader('content-type','video/mp4');res.end(video);return;
       }
       res.end(JSON.stringify({id:req.url?.split('/').at(-1),status:'completed',seconds:'5'}));
@@ -105,12 +107,34 @@ test('two references produce three distinct five-second videos and resume only t
     for(const i of batch.items)batch=await call('POST',path+'/confirm-storyboard',{itemId:i.id,token:i.storyboardToken});
     const generate=await call('POST',path+'/plan',{stage:'generate',itemIds:batch.items.map((i:any)=>i.id),requestKey:randomUUID()});assert.equal(generate.total,3);
     await call('POST',path+'/commit',{operationId:generate.operationId});batch=await drain();
-    assert.equal(batch.completed,2,JSON.stringify(batch.items.map((i:any)=>i.tasks)));assert.equal(creates,3);
+    assert.equal(batch.completed,0);assert.equal(creates,3);
+    const failures=batch.items.flatMap((i:any)=>i.tasks.filter((t:any)=>t.stage==='generate'));
+    assert.ok(failures.every((t:any)=>t.status==='failed'&&t.errorCode==='VIDEO_PROVIDER_HTTP_ERROR'));
+    assert.equal((await query('SELECT id FROM fission_original_shots WHERE task_id=ANY($1::uuid[])',[failures.map((t:any)=>t.id)]))!.rowCount,0,'explicit rejections do not leave ambiguous submission markers');
+    const empty=await call('POST',path+'/plan',{stage:'generate',itemIds:batch.items.map((i:any)=>i.id),requestKey:randomUUID()});
+    assert.equal(empty.specs.length,0);assert.ok(empty.skipped.every((s:any)=>s.reason.includes('重试失败项')));
+    assert.equal((await app.inject({method:'POST',url:path+'/commit',headers:{authorization:'Bearer '+token},payload:{operationId:empty.operationId}})).statusCode,409);
+    // Reproduce old releases: a definite rejection left an empty shot marker.
+    const legacy=failures[0].id,uncertain=failures[1].id;
+    for(const id of [legacy,uncertain])await query(`INSERT INTO fission_original_shots(workspace_id,task_id,variant_index,shot_index,plan_hash) VALUES($1,$2,1,1,'fixture-old-rejected')`,[workspace,id]);
+    await query("UPDATE generation_tasks SET error_code='VIDEO_SUBMISSION_UNCERTAIN' WHERE id=$1",[uncertain]);
+    const protectedPlan=await call('POST',path+'/plan',{stage:'retry',itemIds:batch.items.map((i:any)=>i.id),requestKey:randomUUID()});
+    assert.equal(protectedPlan.specs.length,1);assert.ok(protectedPlan.skipped.some((s:any)=>s.reason.includes('重复付费')));
+    assert.equal((await query('SELECT id FROM fission_original_shots WHERE task_id=$1',[legacy]))!.rowCount,1,'planning must not delete evidence');
+    await query('DELETE FROM fission_original_shots WHERE task_id=$1',[uncertain]);
+    await query("UPDATE generation_tasks SET error_code='VIDEO_PROVIDER_HTTP_ERROR' WHERE id=$1",[uncertain]);
+    rejectSubmissions=false;
+    const rejectedRetry=await call('POST',path+'/plan',{stage:'retry',itemIds:batch.items.map((i:any)=>i.id),requestKey:randomUUID()});
+    assert.equal(rejectedRetry.specs.length,3,JSON.stringify(rejectedRetry.skipped));
+    await call('POST',path+'/commit',{operationId:rejectedRetry.operationId});
+    assert.equal((await query('SELECT id FROM fission_original_shots WHERE task_id=$1',[legacy]))!.rowCount,0,'confirmed retry recovers the historical rejection');
+    batch=await drain();
+    assert.equal(batch.completed,2,JSON.stringify(batch.items.map((i:any)=>i.tasks)));assert.equal(creates,6);
     assert.equal((await query('SELECT video_generation_used FROM user_access_policies WHERE user_id=$1',[user]))!.rows[0].video_generation_used,2);
     failLast=false;
     const retry=await call('POST',path+'/plan',{stage:'retry',itemIds:batch.items.map((i:any)=>i.id),requestKey:randomUUID()});assert.equal(retry.specs.length,1);
     await call('POST',path+'/commit',{operationId:retry.operationId});batch=await drain();
-    assert.equal(batch.completed,3);assert.equal(batch.status,'completed');assert.equal(creates,3,'successful clips and saved provider jobs must never be resubmitted');assert.equal(chats,6,'resuming outputs must not regenerate scripts');
+    assert.equal(batch.completed,3);assert.equal(batch.status,'completed');assert.equal(creates,6,'successful clips and saved provider jobs must never be resubmitted');assert.equal(chats,6,'resuming outputs must not regenerate scripts');
     const outputs=(await query("SELECT a.duration_seconds,v.metadata FROM video_materials v JOIN assets a ON a.id=v.asset_id WHERE v.workspace_id=$1 AND v.metadata->>'generationTaskId' IS NOT NULL",[workspace]))!.rows;
     assert.equal(outputs.length,3);assert.ok(outputs.every(v=>Math.abs(Number(v.duration_seconds)-5)<0.15));
     assert.equal((await query('SELECT video_generation_used FROM user_access_policies WHERE user_id=$1',[user]))!.rows[0].video_generation_used,3);

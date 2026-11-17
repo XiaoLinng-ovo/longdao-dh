@@ -13,9 +13,17 @@ import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
 import { publishOutboxEvent } from '../infrastructure/jobs/outbox.js';
 import { accountForWorkspace, freeGenerationAccess, requireActive } from './billing/service.js';
-import { requireTrialAllowance, videoTrialUsage } from './video-trial.js';
+import { presentGeneration } from './fission-presentation.js';
+import { assertOriginalVideoResume } from './original-shot-service.js';
+import { videoConfig } from './fission-original.js';
+import { isLegacyRejectedVideoSubmission } from '../infrastructure/ai-providers/video-submission.js';
 
 type ListQuery = { page: number; pageSize: number; status?: string; statuses?: string; type?: string };
+const videoConfigurationUpdated = `CASE WHEN status='failed' AND (provider_result->'metadata'->'videoAttempt' IS NOT NULL
+  OR error_code IN ('VIDEO_PROVIDER_HTTP_ERROR','VIDEO_SUBMISSION_UNCERTAIN')) THEN EXISTS (
+  SELECT 1 FROM platform_ai_capabilities p LEFT JOIN ai_model_configs c ON c.id=p.source_config_id
+  WHERE p.capability='video_generation' AND GREATEST(p.updated_at,c.updated_at)>generation_tasks.updated_at
+  ) ELSE false END AS "videoConfigurationUpdated"`;
 
 const bodySchema = {
   type: 'object', additionalProperties: false,
@@ -85,22 +93,27 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
       const statusFilter = normalizedStatuses?.length ? 'AND status=ANY($2::text[])' : 'AND ($2::text IS NULL OR status=$2)';
       const values = [user.workspaceId, normalizedStatuses ?? status ?? null];
       const count = await client.query(`SELECT count(*) FROM generation_tasks WHERE workspace_id=$1 ${statusFilter}`, values);
-      const rows = await client.query(`SELECT ${fields} FROM generation_tasks WHERE workspace_id=$1 ${statusFilter} ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4`, [...values, pageSize, (page - 1) * pageSize]);
-      return pageResult(rows.rows, Number(count.rows[0].count), page, pageSize);
+      const rows = await client.query(`SELECT ${fields}, ${videoConfigurationUpdated},
+        (SELECT batch_id FROM fission_batch_tasks WHERE task_id=generation_tasks.id) AS "batchId",
+        (SELECT item_id FROM fission_batch_tasks WHERE task_id=generation_tasks.id) AS "batchItemId",
+        EXISTS(SELECT 1 FROM fission_batch_tasks bt JOIN fission_batches b ON b.id=bt.batch_id
+          WHERE bt.task_id=generation_tasks.id AND b.deleted_at IS NOT NULL) AS "batchDeleted"
+        FROM generation_tasks WHERE workspace_id=$1 ${statusFilter} ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4`, [...values, pageSize, (page - 1) * pageSize]);
+      return pageResult(rows.rows.map(row => presentGeneration(row, user.role)), Number(count.rows[0].count), page, pageSize);
     });
     return ok(request, result);
   });
 
   app.get<{ Params: { id: string } }>('/api/v1/generation-tasks/:id', { schema: { params: idParams } }, async (request) => {
     const user = await workspaceUser(request);
-    const result = await query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2`, [request.params.id, user.workspaceId]);
+    const result = await query(`SELECT ${fields}, ${videoConfigurationUpdated} FROM generation_tasks WHERE id=$1 AND workspace_id=$2`, [request.params.id, user.workspaceId]);
     if (!result?.rows[0]) throw new HttpError(404, 'TASK_NOT_FOUND');
-    return ok(request, result.rows[0]);
+    return ok(request, presentGeneration(result.rows[0], user.role));
   });
 
   app.get<{ Params: { id: string } }>('/api/v1/generation-tasks/:id/versions', { schema: { params: idParams } }, async (request) => {
     const user = await workspaceUser(request);
-    const task = await query('SELECT 1 FROM generation_tasks WHERE id=$1 AND workspace_id=$2', [request.params.id, user.workspaceId]);
+    const task = await query('SELECT parameters FROM generation_tasks WHERE id=$1 AND workspace_id=$2', [request.params.id, user.workspaceId]);
     if (!task?.rows[0]) throw new HttpError(404, 'TASK_NOT_FOUND');
     const result = await query(`SELECT id, task_id AS "taskId", version, origin, provider, model,
       prompt_version AS "promptVersion", input_asset_ids AS "inputAssetIds", output_asset_ids AS "outputAssetIds",
@@ -108,7 +121,7 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
       FROM generation_versions
       WHERE task_id=$1 AND workspace_id=$2
       ORDER BY version DESC`, [request.params.id, user.workspaceId]);
-    const rows = result?.rows ?? [];
+    const rows = (result?.rows ?? []).map(row => presentGeneration(row, user.role, task.rows[0].parameters));
     const visual = rows.filter(row => row.origin !== 'manual-edit' && row.parameters?.analysisEvidence?.analysisBasis === 'video-frames');
     if (visual.length) {
       const frames = await analysisFramePreviews(user.workspaceId, request.params.id).catch(error => {
@@ -195,12 +208,22 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
         }
         if (command === 'retry' || command === 'start') {
           const account = await accountForWorkspace(client, user.workspaceId, true);
-          if (account && !await freeGenerationAccess(client, user, account)) requireActive(account);
-          if (!['product-video', 'batch-fission'].includes(current.type)) requireTrialAllowance(await videoTrialUsage(client, current.createdBy ?? user.id, user.workspaceId));
+          if (!await freeGenerationAccess(client, user, account)) {
+            if (account) requireActive(account);
+            throw new HttpError(402, 'BILLING_QUOTE_REQUIRED', '请重新确认算力报价后创建任务，旧免费任务不能直接启动或重试');
+          }
         }
         const spec = taskTransition(current.status as TaskStatus, command as TaskCommand);
         if (!spec) throw new HttpError(409, 'INVALID_TRANSITION', `Task cannot move from ${current.status} for ${command}`);
         if (current.status === spec.to) return current;
+        if (command === 'retry' && current.parameters?.renderMode === 'ai-original' && current.type !== 'storyboard') {
+          const legacyRejection = isLegacyRejectedVideoSubmission(current.errorCode, current.errorMessage);
+          if (await assertOriginalVideoResume(user.workspaceId, current.id, undefined, client, legacyRejection)) {
+            await assertOriginalVideoResume(user.workspaceId, current.id, await videoConfig(user.workspaceId, current.parameters), client, legacyRejection);
+          }
+          if (legacyRejection) await client.query(`DELETE FROM fission_original_shots WHERE workspace_id=$1 AND task_id=$2
+            AND provider_job_id IS NULL AND asset_id IS NULL AND provider_config_fingerprint IS NULL`, [user.workspaceId, current.id]);
+        }
 
         if (command === 'complete') {
           const outputAssetId = body.outputAssetId;

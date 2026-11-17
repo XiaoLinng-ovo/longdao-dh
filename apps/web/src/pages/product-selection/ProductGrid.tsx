@@ -2,9 +2,11 @@ import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import type { Product } from '../../features/workspace/types';
 import { leaderboardDescription, leaderboardLabel } from './product-selection-data';
+import { formatCny } from '../../services/format-cny';
 
 interface ProductGridProps {
   products: Product[];
+  selectionMode?: 'creator' | 'merchant';
   selectedProductIds: string[];
   period: string;
   leaderboard: string;
@@ -12,6 +14,7 @@ interface ProductGridProps {
   error: string;
   fallback?: boolean;
   fallbackReason?: string;
+  emptyMessage?: string;
   total: number;
   page: number;
   totalPages: number;
@@ -51,7 +54,7 @@ function displayMetric(value: number | null | undefined, raw: unknown, suffix = 
 }
 
 function displayPrice(value: number | null | undefined, raw: unknown) {
-  return value === null || value === undefined ? displayRaw(raw) : `¥${value}`;
+  return value === null || value === undefined ? displayRaw(raw) : formatCny(value, false);
 }
 
 function getCollections(product: Product) {
@@ -85,6 +88,18 @@ function getCollectedPlayText(product: Product) {
       ? `${(count / 10_000).toFixed(1).replace(/\.0$/, '')}万`
       : `${Math.round(count).toLocaleString('zh-CN')}`;
   return `${metadata.playCountIsLowerBound === true ? '≥' : ''}${compact}`;
+}
+
+function getDataConfidence(product: Product) {
+  const { metadata } = getCollections(product);
+  const scoring = isRecord(metadata.scoring) ? metadata.scoring : {};
+  const missing = new Set([...(Array.isArray(metadata.missingFields) ? metadata.missingFields : []), ...(Array.isArray(scoring.missingFields) ? scoring.missingFields : [])]);
+  const estimated = metadata.gmvCalculationMode === 'settlement_div_commission_estimate'
+    || (Array.isArray(scoring.estimatedFields) && scoring.estimatedFields.length > 0);
+  const nonExact = Array.isArray(scoring.nonExactFields) && scoring.nonExactFields.length > 0;
+  return [estimated ? '含估算指标' : nonExact ? '含区间或下限指标' : '来源数据，未独立核验',
+    missing.size ? '已标记缺失/不可用字段 ' + missing.size + ' 项' : metadata.dataQuality === 'complete' ? '评分所需输入完整' : '未提供字段完整性统计',
+    '未提供统计置信度'].join('；');
 }
 
 function getScoreTitle(product: Product) {
@@ -136,7 +151,7 @@ function scoringUpdatedAt(product: Product) {
 
 function formatMoney(value: number | null | undefined, raw: unknown) {
   if (value === null || value === undefined || !Number.isFinite(value)) return displayRaw(raw);
-  return `¥${value >= 1_000 ? `${formatNumber(value / 1_000)}K` : formatNumber(value, 2)}`;
+  return formatCny(value);
 }
 
 function getScoringMetrics(product: Product) {
@@ -155,10 +170,10 @@ function getScoringMetrics(product: Product) {
   const efficiencyScore = finiteNumber(scoring.categoryEfficiencyScore);
   const monthText = displayRaw(firstValue(monthPeriod.settlement, getProductValue(product, 'recentMonthSettlementRaw')));
   return {
-    month: monthText !== '-' ? monthText : monthWan === null ? '待补数据' : `¥${formatNumber(monthWan, 2)}万`,
+    month: monthText !== '-' ? monthText : monthWan === null ? '待补数据' : formatCny(monthWan * 10000),
     share: share === null ? '待补数据' : `${formatNumber(share * 100)}%`,
     shareScore: shareScore === null ? '待补数据' : formatNumber(shareScore),
-    efficiency: efficiency === null ? '待补数据' : `¥${formatNumber(efficiency, 2)}`,
+    efficiency: efficiency === null ? '待补数据' : formatCny(efficiency),
     rank: rank === null ? '待补数据' : `第${rank}名`,
     efficiencyScore: efficiencyScore === null ? '待补数据' : formatNumber(efficiencyScore),
     shareTitle: `近7天结算 ${displayRaw(weekPeriod.settlement)} / 近30天结算 ${monthText}。${estimatedShare ? '按金额下限估算，不代表真实占比或占比下限。' : '周/月占比不是增长率。'}`,
@@ -175,11 +190,11 @@ function ProductCover({ product, onOpenDetail }: { product: Product; onOpenDetai
   </button>;
 }
 
-function DetailField({ label, value }: { label: string; value: unknown }) {
-  return <div className="product-detail-field"><small>{label}</small><strong>{displayRaw(value)}</strong></div>;
+function DetailField({ label, value, title }: { label: string; value: unknown; title?: string }) {
+  return <div className="product-detail-field" title={title}><small>{label}</small><strong>{displayRaw(value)}</strong></div>;
 }
 
-function ProductDetailDialog({ product, onClose }: { product: Product; onClose(): void }) {
+function ProductDetailDialog({ product, selectionMode, period, onClose }: { product: Product; selectionMode: 'creator' | 'merchant'; period: string; onClose(): void }) {
   const { metadata, rawCollection } = getCollections(product);
   const trend = firstValue(metadata.shortVideoSalesTrend, rawCollection.shortVideoSalesTrend);
   const trendRecord = isRecord(trend) ? trend : null;
@@ -192,6 +207,7 @@ function ProductDetailDialog({ product, onClose }: { product: Product; onClose()
   const shortVideo30dSalesShare = getProductValue(product, 'shortVideo30dSalesShareRaw', 'shortVideo30dSalesShare');
   const creatorCount = getCreatorCount(product);
   const isCreatorCollection = metadata.collectionFormat === 'buyin-creator-v1';
+  const isCreatorSelection = selectionMode === 'creator';
 
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -208,7 +224,7 @@ function ProductDetailDialog({ product, onClose }: { product: Product; onClose()
         <div>
           <span className="eyebrow">商品详情</span>
           <h3 id={`product-detail-title-${product.id}`}>{product.name}</h3>
-          <p>{brand ? `${displayRaw(brand)} · ` : ''}{categoryLabel || '暂无类目'} · 商品ID：{product.id}</p>
+          <p>{!isCreatorSelection && brand ? `${displayRaw(brand)} · ` : ''}{categoryLabel || '暂无类目'} · 商品ID：{product.id}</p>
         </div>
         <div className="product-score-badge" title={getScoreTitle(product)}><small>加权综合得分</small><b>{product.score === null || product.score === undefined ? '待补数据' : product.score}</b></div>
       </div>
@@ -218,22 +234,27 @@ function ProductDetailDialog({ product, onClose }: { product: Product; onClose()
         </div>
         <div className="product-detail-sections">
           <section><h4>基础信息</h4><div className="product-detail-fields">
-            <DetailField label="品牌" value={brand} />
+            {!isCreatorSelection && <DetailField label="品牌" value={brand} />}
             <DetailField label="商品标题" value={product.name} />
             <DetailField label="类目" value={categoryLabel} />
             <DetailField label="价格" value={displayPrice(product.price, firstValue(metadata.priceRaw, rawCollection.priceRaw))} />
             <DetailField label="商品ID" value={firstValue(metadata.productId, rawCollection.productId, product.id)} />
+            <DetailField label="数据范围" value={metadata.sharedCatalogueWorkspaceId ? '平台共享商品库' : '当前工作空间数据'} />
             <DetailField label="数据来源" value={product.source ?? metadata.platform ?? rawCollection.platform} />
+            <DetailField label="采集时间" value={metadata.collectedAt ?? rawCollection.collectedAt} />
+            <DetailField label="统计窗口" value={period} />
+            <DetailField label="可信状态" title={getScoreTitle(product)} value={getDataConfidence(product)} />
+            <DetailField label="GMV口径" value={metadata.gmvCalculationMode === 'settlement_div_commission_estimate' ? '按结算金额与佣金率估算，非平台成交GMV' : '来源统计口径'} />
           </div></section>
           <section><h4>销售与转化</h4><div className="product-detail-fields">
-            <DetailField label={metadata.gmvCalculationMode === 'settlement_div_commission_estimate' ? 'GMV' : '总销售额 / GMV'} value={product.gmv === null || product.gmv === undefined ? firstValue(metadata.totalSalesAmountRaw, rawCollection.totalSalesAmountRaw) : `¥${(product.gmv / 10000).toFixed(1)}W`} />
-            <DetailField label="短视频销售额" value={shortVideoSalesAmount} />
+            <DetailField label={metadata.gmvCalculationMode === 'settlement_div_commission_estimate' ? 'GMV（估算）' : '总销售额 / GMV'} title={formatCny(product.gmv, false)} value={formatMoney(product.gmv, firstValue(metadata.totalSalesAmountRaw, rawCollection.totalSalesAmountRaw))} />
+            {!isCreatorSelection && <DetailField label="短视频销售额" value={shortVideoSalesAmount} />}
             <DetailField label="销量" value={displayMetric(product.sales, firstValue(metadata.salesCountRaw, rawCollection.salesCountRaw), '件')} />
             <DetailField label="转化率" value={displayMetric(product.conversionRate, firstValue(metadata.conversionRateRaw, rawCollection.conversionRateRaw), '%')} />
             <DetailField label={metadata.creatorCountDerivedFromVideoAppearances === true ? '已采集达人' : '带货达人数'} value={displayMetric(null, creatorCount, '人')} />
-            <DetailField label="短视频成交均价" value={shortVideoAveragePrice} />
-            <DetailField label="短视频近30天销售占比" value={shortVideo30dSalesShare} />
-            <DetailField label="结算金额" value={product.settlement === null || product.settlement === undefined ? firstValue(metadata.settlementAmountRaw, rawCollection.settlementAmountRaw) : `¥${product.settlement}`} />
+            {!isCreatorSelection && <DetailField label="短视频成交均价" value={shortVideoAveragePrice} />}
+            {!isCreatorSelection && <DetailField label="短视频近30天销售占比" value={shortVideo30dSalesShare} />}
+            <DetailField label="结算金额" title={formatCny(product.settlement, false)} value={formatMoney(product.settlement, firstValue(metadata.settlementAmountRaw, rawCollection.settlementAmountRaw))} />
             <DetailField label="佣金率" value={displayMetric(product.commissionRate, firstValue(metadata.commissionRateRaw, rawCollection.commissionRateRaw), '%')} />
             <DetailField label="行业内效率排名" value={getScoringMetrics(product).rank} />
             <DetailField label="评分更新时间（北京时间）" value={scoringUpdatedAt(product)?.text ?? '暂无'} />
@@ -276,12 +297,11 @@ function ProductDetailDialog({ product, onClose }: { product: Product; onClose()
           <details className="product-collection-original"><summary>查看完整原始采集数据</summary><pre>{JSON.stringify(isRecord(rawCollection.originalCollection) ? rawCollection.originalCollection : rawCollection, null, 2)}</pre></details>
           </section>}
           {SHOW_COLLECTION_DIAGNOSTICS && isCreatorCollection && <section><h4>评分依据与数据状态</h4><p className="product-collection-notice" style={{ whiteSpace: 'pre-line' }}>{getScoreTitle(product)}</p></section>}
-          <section><h4>短视频成交趋势</h4><div className="product-detail-trend"><p>{trendRecord ? displayRaw(trendRecord.summary) : displayRaw(trend)}</p>{trendPoints.length > 0 && <ul>{trendPoints.map((point, index) => <li key={`${product.id}-trend-${index}`}>{displayRaw(point)}</li>)}</ul>}</div></section>
-          <section><h4>采集信息</h4><div className="product-detail-fields">
+          {!isCreatorSelection && <section><h4>短视频成交趋势</h4><div className="product-detail-trend"><p>{trendRecord ? displayRaw(trendRecord.summary) : displayRaw(trend)}</p>{trendPoints.length > 0 && <ul>{trendPoints.map((point, index) => <li key={`${product.id}-trend-${index}`}>{displayRaw(point)}</li>)}</ul>}</div></section>}
+          {!isCreatorSelection && <section><h4>采集信息</h4><div className="product-detail-fields">
             <DetailField label="采集视频播放量" value={getCollectedPlayText(product)} />
             <DetailField label="来源平台" value={metadata.platform ?? rawCollection.platform ?? product.source} />
-            <DetailField label="采集时间" value={metadata.collectedAt ?? rawCollection.collectedAt} />
-          </div></section>
+          </div></section>}
         </div>
       </div>
       {productUrl !== '-' && <a className="btn outline product-detail-link" href={productUrl} target="_blank" rel="noreferrer">打开商品链接</a>}
@@ -291,6 +311,7 @@ function ProductDetailDialog({ product, onClose }: { product: Product; onClose()
 
 export function ProductGrid({
   products,
+  selectionMode = 'merchant',
   selectedProductIds,
   period,
   leaderboard,
@@ -298,6 +319,7 @@ export function ProductGrid({
   error,
   fallback = false,
   fallbackReason,
+  emptyMessage = '当前筛选暂无商品，请放宽关键词或清除类目条件。',
   total,
   page,
   totalPages,
@@ -323,7 +345,7 @@ export function ProductGrid({
     {loading && <OperationProgress title="正在加载商品数据..." />}
     {error && <div className="empty" role="alert">{error}</div>}
     {!loading && !error && fallback && <div className="selection-fallback" role="status"><strong>已为你展示推荐商品</strong><span>{fallbackReason ?? '当前精确条件暂无数据，已展示同类推荐'}</span></div>}
-    {!loading && !error && products.length === 0 && <div className="empty" role="status">当前筛选暂无商品，请放宽关键词或清除类目条件。</div>}
+    {!loading && !error && products.length === 0 && <div className="empty" role="status">{emptyMessage}</div>}
     {!loading && !error && products.length > 0 && <div className="product-grid">{products.map((product) => {
       const selected = selectedProductIds.includes(product.id);
       const { metadata, rawCollection } = getCollections(product);
@@ -352,9 +374,9 @@ export function ProductGrid({
           </div>
           <div className="product-metrics product-primary-metrics" aria-label={`${period}商品指标`}>
             <div><small>主图/价格</small><b>{collectedText(displayPrice(product.price, firstValue(metadata.priceRaw, rawCollection.priceRaw)))}</b></div>
-            <div title={metadata.gmvCalculationMode === 'settlement_div_commission_estimate' ? '按CSV口径：总结算金额 ÷ 佣金率；仅为估算GMV，不是平台成交GMV' : `${period}销售额；以来源统计口径为准`}><small>GMV</small><b className="product-metric-highlight product-metric-financial">{collectedText(formatMoney(product.gmv, firstValue(metadata.totalSalesAmountRaw, rawCollection.totalSalesAmountRaw)))}</b></div>
+            <div title={formatCny(product.gmv, false) + '；' + (metadata.gmvCalculationMode === 'settlement_div_commission_estimate' ? '按CSV口径：总结算金额 ÷ 佣金率；仅为估算GMV，不是平台成交GMV' : `${period}销售额；以来源统计口径为准`)}><small>{metadata.gmvCalculationMode === 'settlement_div_commission_estimate' ? 'GMV（估算）' : 'GMV'}</small><b className="product-metric-highlight product-metric-financial">{collectedText(formatMoney(product.gmv, firstValue(metadata.totalSalesAmountRaw, rawCollection.totalSalesAmountRaw)))}</b></div>
             <div><small>销量</small><b>{collectedText(product.sales === null || product.sales === undefined ? displayMetric(null, firstValue(metadata.salesCountRaw, rawCollection.salesCountRaw), '件') : `${formatNumber(product.sales, 0)}件`)}</b></div>
-            <div><small>结算金额</small><b className="product-metric-highlight product-metric-financial">{collectedText(formatMoney(product.settlement, firstValue(metadata.settlementAmountRaw, rawCollection.settlementAmountRaw)))}</b></div>
+            <div title={formatCny(product.settlement, false)}><small>结算金额</small><b className="product-metric-highlight product-metric-financial">{collectedText(formatMoney(product.settlement, firstValue(metadata.settlementAmountRaw, rawCollection.settlementAmountRaw)))}</b></div>
             <div><small>佣金率</small><b>{collectedText(displayMetric(product.commissionRate, firstValue(metadata.commissionRateRaw, rawCollection.commissionRateRaw), '%'))}</b></div>
             <div><small>转化率</small><b>{collectedText(displayMetric(product.conversionRate, firstValue(metadata.conversionRateRaw, rawCollection.conversionRateRaw), '%'))}</b></div>
           </div>
@@ -377,6 +399,6 @@ export function ProductGrid({
         <button type="button" className="btn outline" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}>下一页</button>
       </div>
     </div>}
-    {detailProduct && <ProductDetailDialog product={detailProduct} onClose={() => setDetailProduct(null)} />}
+      {detailProduct && <ProductDetailDialog product={detailProduct} selectionMode={selectionMode} period={period} onClose={() => setDetailProduct(null)} />}
   </section>;
 }

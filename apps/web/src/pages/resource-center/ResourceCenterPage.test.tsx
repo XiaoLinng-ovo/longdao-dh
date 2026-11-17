@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlatformDataProvider } from '../../services/data/platform-data-provider';
 import type { PlatformDataClient } from '../../services/data/platform-data-client';
 import { ResourceCenterPage } from './ResourceCenterPage';
@@ -32,13 +32,21 @@ function renderPage(client = createClient()) {
 }
 
 describe('ResourceCenterPage', () => {
-  it('renders category resources by default and switches tabs', async () => {
-    renderPage();
-    await screen.findByText('美妆');
-    expect(screen.getByText('类目资源')).toBeInTheDocument();
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
-    fireEvent.click(screen.getByRole('button', { name: '素材资产' }));
-    expect(await screen.findByText('asset-1')).toBeInTheDocument();
+  it('renders material assets by default and switches tabs', async () => {
+    renderPage();
+    const preview = await screen.findByTestId('asset-preview-asset-1');
+    expect(preview).toHaveAttribute('src', expect.stringContaining('/api/v1/assets/asset-1/content'));
+    expect(screen.queryByText('asset-1')).not.toBeInTheDocument();
+    expect(screen.queryByText('v1')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '类目' }));
+    expect(await screen.findByText('美妆')).toBeInTheDocument();
+    expect(screen.getByText('类目资源')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '达人' }));
     await screen.findByText('达人资源');
@@ -48,7 +56,7 @@ describe('ResourceCenterPage', () => {
 
   it('hides advertising resource tabs and does not fetch their data', async () => {
     const { client } = renderPage();
-    await screen.findByText('美妆');
+    await screen.findByTestId('asset-preview-asset-1');
     for (const name of ['渠道', '订单', '预算']) {
       expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
     }
@@ -61,12 +69,12 @@ describe('ResourceCenterPage', () => {
     const client = createClient();
     (client.categories.list as ReturnType<typeof vi.fn>).mockResolvedValue([]);
     renderPage(client);
-    await waitFor(() => expect(screen.getByText('暂无类目数据')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '类目' }));
+    await waitFor(() => expect(screen.getByText(/当前工作空间暂无类目数据。/ )).toBeInTheDocument());
   });
 
   it('requests an upload authorization URL', async () => {
     const { client } = renderPage();
-    fireEvent.click(screen.getByRole('button', { name: '素材资产' }));
     const input = await screen.findByLabelText('素材对象键');
     fireEvent.change(input, { target: { value: 'assets/input/x.mp4' } });
     fireEvent.click(screen.getByRole('button', { name: '申请上传授权' }));
@@ -76,9 +84,47 @@ describe('ResourceCenterPage', () => {
 
   it('updates an asset status to failed', async () => {
     const { client } = renderPage();
-    fireEvent.click(screen.getByRole('button', { name: '素材资产' }));
     const btn = await screen.findByRole('button', { name: '标记失败' });
     fireEvent.click(btn);
     await waitFor(() => expect(client.assets.updateStatus).toHaveBeenCalledWith('asset-1', { status: 'failed' }));
+  });
+
+  it('downloads unsaved material assets', async () => {
+    const blob = new Blob(['asset content'], { type: 'video/mp4' });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, blob: vi.fn().mockResolvedValue(blob) });
+    const createObjectURL = vi.fn().mockReturnValue('blob:asset-download');
+    const revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: '下载素材' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/v1/assets/asset-1/content'), { credentials: 'include' }));
+    expect(createObjectURL).toHaveBeenCalledWith(blob);
+    expect(click).toHaveBeenCalled();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:asset-download');
+  });
+
+  it('does not offer a download for saved material assets', async () => {
+    const client = createClient();
+    (client.assets.list as ReturnType<typeof vi.fn>).mockResolvedValue([{ ...asset, resourceCenterSaved: true }]);
+    renderPage(client);
+
+    await screen.findByTestId('asset-preview-asset-1');
+    expect(screen.queryByRole('button', { name: '下载素材' })).not.toBeInTheDocument();
+  });
+
+  it('uses the linked thumbnail image for video assets', async () => {
+    const client = createClient();
+    const thumbnail: PlatformAsset = { id: 'thumbnail-1', assetType: 'thumbnail', mimeType: 'image/jpeg', byteSize: 1234, durationSeconds: 0, status: 'ready', sourceAssetId: 'asset-1' };
+    (client.assets.list as ReturnType<typeof vi.fn>).mockResolvedValue([asset, thumbnail]);
+    renderPage(client);
+
+    const videoPreview = await screen.findByTestId('asset-preview-asset-1');
+    expect(videoPreview.tagName).toBe('IMG');
+    expect(videoPreview).toHaveAttribute('src', expect.stringContaining('/api/v1/assets/thumbnail-1/content'));
+    expect(screen.queryByText('thumbnail-1')).not.toBeInTheDocument();
   });
 });

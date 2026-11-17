@@ -59,4 +59,43 @@ describe('模块内任务进度', () => {
     expect(screen.getByRole('status')).toHaveTextContent('正在提交AI 分镜生成');
     expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow');
   });
+
+  it('失败保留真实节点百分比、失败原因和错误编号，停止动画', () => {
+    render(<FissionStageActivity stage="storyboard" displayName="新脚本创作" state={{tasks:[{
+      id:'failed',status:'failed',progress:0,progressInfo:{kind:'units',stage:'已校验 1/2 版新脚本',completed:1,total:3,unit:'步'},
+      error:'第二版模型调用失败',errorCode:'AI_PROVIDER_UNAVAILABLE',
+    }]}} />);
+    expect(screen.getByRole('status')).toHaveTextContent('新脚本创作失败33%');
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow','33');
+    expect(screen.getByRole('alert')).toHaveTextContent('第二版模型调用失败');
+    expect(screen.getByRole('alert')).toHaveTextContent('AI_PROVIDER_UNAVAILABLE');
+    expect(document.querySelector('.loading-progress')).toHaveAttribute('data-active','false');
+  });
+
+  it('多版本包含供应商真实进度，而不是只统计已成功版本', () => {
+    render(<FissionStageActivity stage="generate" state={{tasks:[
+      {id:'one',status:'succeeded',progress:100},
+      {id:'two',status:'running',progress:0,progressInfo:{kind:'units',stage:'镜头生成',completed:1,total:4,currentPercent:60}},
+    ]}} />);
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow','70');
+  });
+
+  it('状态同步中断只保留最后读数，不再显示活动动画', () => {
+    render(<FissionStageActivity stage="transcript" stale state={{tasks:[
+      {id:'one',status:'running',progress:60,progressInfo:{kind:'units',stage:'等待参考视频理解结果',completed:3,total:5,unit:'步'}},
+    ]}} />);
+    expect(screen.getByRole('status')).toHaveTextContent('状态待同步');
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow','60');
+    expect(document.querySelector('.stage-spinner')).toBeNull();
+    expect(document.querySelector('.loading-progress')).toHaveAttribute('data-active','false');
+  });
+
+  it('依赖失败导致取消也立即显示原因，不伪装为排队', () => {
+    render(<FissionStageActivity stage="storyboard" state={{tasks:[
+      {id:'board',status:'cancelled',progress:0,errorCode:'REFERENCE_DEPENDENCY_FAILED',error:'参考理解失败，脚本未执行'},
+    ]}} />);
+    expect(screen.getByTestId('content.stage.storyboard')).toHaveAttribute('data-state','blocked');
+    expect(screen.getByRole('status')).toHaveTextContent('未执行');
+    expect(screen.getByText('参考理解失败，脚本未执行')).toBeInTheDocument();
+  });
 });

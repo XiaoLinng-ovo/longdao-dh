@@ -55,8 +55,8 @@ export const fissionPipelineApi = {
   },
 };
 
-export type ProductBrief = { name: string; facts: string[]; appearance: string; prohibitedClaims: string; imageAssetIds: string[]; revision?: string };
-export type VideoConfiguration = { configId: string; model: string; size: '720x1280' | '1280x720'; durationSeconds: number; allowedDurations?: number[]; connections: { id: string; name: string; model: string }[]; canEdit: boolean };
+export type ProductBrief = { name: string; facts: string[]; appearance: string; prohibitedClaims: string; imageAssetIds: string[]; revision?: string; hasMainImage?: boolean };
+export type VideoConfiguration = { configId: string; model: string; size: '720x1280' | '1280x720'; durationSeconds: number; allowedDurations?: number[]; canEditParameters?: boolean; connections: { id: string; name: string; model: string }[]; canEdit: boolean };
 export const originalFissionApi = {
   async request<T>(path: string, method: 'GET' | 'PUT' | 'POST' = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`${apiBaseUrl.replace(/\/$/, '')}/api/v1/${path}`, {

@@ -83,6 +83,15 @@ function compact(value: unknown): string {
   }
 }
 
+function summarizeAnalysisEvidence(evidence: Record<string, unknown> | null) {
+  if (!evidence) return null;
+  const { asrTranscript: _asr, transcriptProofread, transcript, ...source } = evidence;
+  const checked = isRecord(transcript) ? { model: transcript.model, segments: transcript.segments } : transcript;
+  return { ...source, transcript: checked, ...(isRecord(transcriptProofread) ? {
+    transcriptProofread: { status: transcriptProofread.status, issues: transcriptProofread.issues, warning: transcriptProofread.warning },
+  } : {}) };
+}
+
 /** 只保留对生成真正有用的业务字段，避免把整行数据库记录塞给模型。 */
 export function summarizeProductContext(product?: Record<string, unknown> | null) {
   if (!product) return null;
@@ -158,9 +167,11 @@ export function buildGenerationPrompt(input: GenerationPromptInput): GenerationP
     '4. 不得使用医疗功效、绝对化用语、虚假承诺等违反《广告法》与平台审核规则的表达。',
     '5. 口播文案要口语化，按镜头节奏可直接录制；发布文案要包含可用的标签建议。',
     ...(input.taskType === 'frame-analysis' ? [
-      '先输出 logicSteps 按原片内容顺序拆解叙事逻辑，每项含 title、timeRange、description；再以 shots 对应各时段的 logicStage、analysis、visual 与口播。不得强行套用黄金钩子、痛点反转等固定结构；只能根据实际转写和采样画面提炼，无音轨时不能推断原口播逻辑。logicSteps 是内容结构分析，不是完整动态分镜已被观察的证明；明确未采样画面、节奏和效果主张的证据局限。纯元数据输入 logicSteps 必须为空数组。'
+      '先输出 logicSteps 按原片内容顺序拆解叙事逻辑，每项含 title、timeRange、description；再以 shots 对应各时段的 logicStage、analysis、visual 与口播。不得强行套用黄金钩子、痛点反转等固定结构；只能根据实际转写和采样画面提炼，无音轨时不能推断原口播逻辑。logicSteps 是内容结构分析，不是完整动态分镜已被观察的证明；明确未采样画面、节奏和效果主张的证据局限。纯元数据输入 logicSteps 必须为空数组。',
+      '按叙事阶段归纳，logicSteps 最多 8 项，shots 最多 16 项；不要为每条 ASR 短句单独扩写镜头。保留真实时间范围、关键钩子、卖点承接和证据局限，避免重复描述。'
     ] : []),
     ...(input.taskType === 'frame-analysis' && input.parameters.renderMode === 'ai-original' ? [
+      ...(evidence?.referenceCoverage ? ['仅提取创作方法。未提供的口播区间不得补写，不得把原片商品的价格、功效、促销、规格或认证带入 creativeMethod。没有可靠口播时，voiceover 必须为空，只描述证据支持的画面结构。'] : []),
       '额外输出 creativeMethod 对象：hookPattern（开头吸引方法）、pacing（节奏与证据局限）、demonstration（演示方式）、conversion（行动引导方法）、reusableTechniques（可借鉴抽象方法字符串数组）、avoidCopying（原人物、场景、标志性构图与台词等不应照搬的元素字符串数组）。仅提炼抽象表现方法，不在该对象逐字引用原口播。不根据4张采样帧臆测未观察到的动态或整片镜头切换。',
     ] : []),
     ...(input.taskType === 'frame-analysis' && visual ? [
@@ -189,7 +200,7 @@ export function buildGenerationPrompt(input: GenerationPromptInput): GenerationP
     product: summarizeProductContext(input.product),
     sourceVideo: summarizeVideoContext(input.video ?? (isRecord(input.parameters.sourceVideo) ? input.parameters.sourceVideo : null)),
     frameIndex,
-    ...(input.taskType === 'frame-analysis' ? { analysisBasis: visual ? 'video-frames' : 'metadata-only', visualInputAvailable: visual, analysisEvidence: evidence } : {}),
+    ...(input.taskType === 'frame-analysis' ? { analysisBasis: visual ? 'video-frames' : 'metadata-only', visualInputAvailable: visual, analysisEvidence: summarizeAnalysisEvidence(evidence) } : {}),
     analysis,
     upstreamAnalysis,
     ...(sourceEvidence ? { sourceEvidence } : {}),

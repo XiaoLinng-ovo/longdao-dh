@@ -80,7 +80,7 @@ export async function renderSourceRemix(input: { source: Buffer; shots: RemixSho
     if (!final.streams.some(s => s.codec_type === 'video') || !final.streams.some(s => s.codec_type === 'audio') || Math.abs(final.duration - cursor) > 1) throw new Error('成片校验失败：音画轨道缺失或时长异常');
     let outputFile = 'output.mp4';
     if (input.durationSeconds === 5) {
-      if (cursor > 7.5) throw new Error('普通账号成片为 5 秒，请缩短配音脚本后重试；失败不计次');
+      if (cursor > 7.5) throw new Error('所选成片时长为 5 秒，请缩短配音脚本后重试');
       const speed = final.duration / 5;
       const tempos: number[] = [];
       let remaining = speed;

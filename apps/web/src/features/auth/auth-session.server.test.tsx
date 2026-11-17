@@ -190,7 +190,7 @@ describe('server-mode auth UI switching', () => {
 
     renderWithServerProviders(<PlatformRouter />, auth);
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '欢迎回来' })).toBeInTheDocument());
     expect(screen.getByTestId('login.submit')).toBeInTheDocument();
   });
 
@@ -201,7 +201,7 @@ describe('server-mode auth UI switching', () => {
 
     renderWithServerProviders(<><PlatformRouter /><LocationProbe /></>, auth, { initialEntries: ['/product-selection'] });
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '欢迎回来' })).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/'));
   });
 
@@ -216,10 +216,10 @@ describe('server-mode auth UI switching', () => {
       initialEntries: ['/dashboard'],
     });
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '数据绑定驾驶舱' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '欢迎回来' })).toBeInTheDocument());
     expect(fetchMock).toHaveBeenLastCalledWith('https://api.longdao.test/api/auth/logout', expect.objectContaining({
       method: 'POST',
       body: '{}',
@@ -260,9 +260,9 @@ describe('server-mode auth UI switching', () => {
 
     window.localStorage.setItem('longdao.workflow.v1', JSON.stringify({ selectedProductIds: ['account-a-product'], selectedVideoIds: ['account-a-video'] }));
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '数据绑定驾驶舱' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
-    await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '欢迎回来' })).toBeInTheDocument());
 
     const persistedAfterLogout = window.localStorage.getItem('longdao.workflow.v1');
     expect(persistedAfterLogout).not.toContain('account-a-product');
@@ -272,27 +272,27 @@ describe('server-mode auth UI switching', () => {
     fireEvent.change(screen.getByTestId('login.password'), { target: { value: 'creator-password' } });
     fireEvent.click(screen.getByTestId('login.submit'));
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '数据绑定驾驶舱' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
     expect(screen.getByRole('button', { name: '退出登录' })).toHaveTextContent('Creator');
     expect(fetchMock).toHaveBeenCalledWith('https://api.longdao.test/api/auth/login', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ email: 'creator@longdao.local', password: 'creator-password' }),
     }));
   });
-  it('uses DataBoundDashboard as the default dashboard in authenticated server mode', async () => {
+  it('redirects the disabled dashboard to product selection in authenticated server mode', async () => {
     const fetchMock = vi.fn().mockResolvedValue(meSuccessResponse());
     const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
 
-    renderWithServerProviders(<PlatformRouter />, auth, {
+    renderWithServerProviders(<><PlatformRouter /><LocationProbe /></>, auth, {
       client: dataBoundPlatformDataClient(),
       initialEntries: ['/dashboard'],
     });
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '数据绑定驾驶舱' })).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByText('128')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
+    expect(screen.getByTestId('location')).toHaveTextContent('/product-selection');
   });
 
-  it('uses DataBoundDashboard for the root path in authenticated server mode', async () => {
+  it('opens product selection for the authenticated root path', async () => {
     const fetchMock = vi.fn().mockResolvedValue(meSuccessResponse());
     const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
 
@@ -301,16 +301,16 @@ describe('server-mode auth UI switching', () => {
       initialEntries: ['/'],
     });
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '数据绑定驾驶舱' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
   });
 
-  it('keeps legacy DashboardPage available at /dashboard/legacy in server mode', async () => {
+  it('redirects the legacy dashboard to product selection in server mode', async () => {
     const fetchMock = vi.fn().mockResolvedValue(meSuccessResponse());
     const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
 
     renderWithServerProviders(<PlatformRouter />, auth, { initialEntries: ['/dashboard/legacy'] });
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '品牌增长驾驶舱' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
   });
 });
 
@@ -327,7 +327,7 @@ describe('ServerLogin', () => {
 
     render(<AuthSessionProvider auth={auth}><ServerLogin /></AuthSessionProvider>);
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '欢迎回来' })).toBeInTheDocument());
 
     fireEvent.change(screen.getByTestId('login.email'), { target: { value: 'creator@longdao.local' } });
     fireEvent.change(screen.getByTestId('login.password'), { target: { value: 'creator-password' } });
@@ -354,13 +354,15 @@ describe('ServerLogin', () => {
 
     render(<AuthSessionProvider auth={auth}><ServerLogin /></AuthSessionProvider>);
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '登录龙道智能带货平台' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: '欢迎回来' })).toBeInTheDocument());
 
     fireEvent.change(screen.getByTestId('login.email'), { target: { value: 'person@example.test' } });
     fireEvent.change(screen.getByTestId('login.password'), { target: { value: 'incorrect-password' } });
     fireEvent.click(screen.getByTestId('login.submit'));
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('邮箱或密码错误。'));
+    fireEvent.change(screen.getByTestId('login.password'), { target: { value: 'corrected-password' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
 

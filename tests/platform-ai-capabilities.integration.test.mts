@@ -6,7 +6,7 @@ import { buildApp } from '../apps/server/src/app.js';
 import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.js';
 import { createSession } from '../apps/server/src/infrastructure/session.js';
 import { getConfiguredAiProvider } from '../apps/server/src/infrastructure/ai-providers/configured-provider.js';
-import { aiCapabilities, taskCapability } from '../apps/server/src/infrastructure/ai-providers/platform-config.js';
+import { aiCapabilities, taskCapability, getPlatformCapabilityConfig } from '../apps/server/src/infrastructure/ai-providers/platform-config.js';
 import { speechConfig, synthesizeSpeech, transcribeSpeech } from '../apps/server/src/infrastructure/ai-providers/speech.js';
 import { configuredSpeechStatus } from '../apps/server/src/infrastructure/speech-diagnostics.js';
 import { generateOriginalClip } from '../apps/server/src/infrastructure/ai-providers/video.js';
@@ -29,7 +29,7 @@ test('independent platform capability configuration and effective routing', { sk
     return { id, workspaceId, token: (await createSession(id, workspaceId)).token };
   }
   type User = Awaited<ReturnType<typeof fixture>>;
-  async function call(user: User | null, method: 'GET' | 'PUT', url: string, payload?: unknown, expected = 200) {
+  async function call(user: User | null, method: 'GET' | 'PUT' | 'PATCH' | 'DELETE' | 'POST', url: string, payload?: unknown, expected = 200) {
     const r = await app.inject({ method, url, headers: user ? { authorization: 'Bearer ' + user.token } : {}, ...(payload === undefined ? {} : { payload }) });
     assert.equal(r.statusCode, expected, r.body);
     assert.ok(!r.body.includes('private-secret-'), 'responses never expose platform keys');
@@ -56,7 +56,8 @@ test('independent platform capability configuration and effective routing', { sk
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve)); servers.push(server);
       endpoints.set(capability, 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1');
     }
-    const payload = (capability: string) => ({ baseUrl: endpoints.get(capability)!, model: capability + '-model', apiKey: 'private-secret-' + capability, enabled: true, ...(capability === 'speech' ? { voice: 'custom-voice' } : {}) });
+    const bindings = new Map<string,string>();
+    const payload = (capability: string) => ({ sourceConfigId: bindings.get(capability), enabled: true, ...(capability === 'speech' ? { voice: 'custom-voice' } : {}) });
     const path = (capability: string) => '/api/v1/admin/ai-capabilities/' + capability;
     await t.test('workspace connections sync safely and sharing remains an explicit choice', async () => {
       const ids = { chat: randomUUID(), audio: randomUUID(), video: randomUUID(), foreign: randomUUID(), disabled: randomUUID(), deleted: randomUUID(), empty: randomUUID() };
@@ -71,16 +72,15 @@ test('independent platform capability configuration and effective routing', { sk
         assert.equal(entry.enabled, false); assert.equal(entry.configured, false);
         assert.deepEqual(new Set(entry.sources.map((source: { id: string }) => source.id)), new Set([ids.chat, ids.audio, ids.video, ids.empty]));
         assert.equal(entry.sources.find((source: { id: string }) => source.id === ids.empty).hasApiKey, false);
-        const expected = ['transcription', 'speech'].includes(entry.capability) ? ids.audio : entry.capability === 'video_generation' ? ids.video : ids.chat;
-        assert.equal(entry.suggestedSourceConfigId, expected);
+        assert.equal(entry.suggestedSourceConfigId, undefined, 'mismatched workspace model is never suggested');
       }
       assert.equal((await query('SELECT count(*) FROM platform_ai_capabilities'))!.rows[0].count, '0', 'reading suggestions never enables sharing');
       const asr = list.items.find((entry: { capability: string }) => entry.capability === 'transcription');
-      assert.equal(asr.sources.find((source: { id: string }) => source.id === ids.audio).model, 'existing-asr');
+      assert.equal(asr.sources.find((source: { id: string }) => source.id === ids.audio).model, 'connection-audio');
       const tts = list.items.find((entry: { capability: string }) => entry.capability === 'speech');
-      assert.equal(tts.sources.find((source: { id: string }) => source.id === ids.audio).model, 'existing-tts');
+      assert.equal(tts.sources.find((source: { id: string }) => source.id === ids.audio).model, 'connection-audio');
       assert.equal(tts.sources.find((source: { id: string }) => source.id === ids.audio).voice, 'existing-voice');
-      const body = { baseUrl: endpoints.get('storyboard'), model: 'connection-chat', sourceConfigId: ids.chat, enabled: false };
+      const body = { sourceConfigId: ids.chat, enabled: false };
       await call(user, 'PUT', path('storyboard'), body, 403);
       for (const sourceConfigId of [ids.foreign, ids.disabled, ids.deleted, ids.empty, randomUUID()]) await call(admin, 'PUT', path('storyboard'), { ...body, sourceConfigId }, 400);
       await call(admin, 'PUT', path('storyboard'), { ...body, baseUrl: 'https://other.invalid/v1' }, 400);
@@ -90,17 +90,8 @@ test('independent platform capability configuration and effective routing', { sk
       await call(admin, 'PUT', path('storyboard'), { ...body, enabled: true });
       assert.equal((await getConfiguredAiProvider(user.workspaceId, 'storyboard'))?.model, 'connection-chat');
       await query('UPDATE ai_model_configs SET api_key=$2 WHERE id=$1', [ids.chat, 'private-secret-rotated']);
-      await call(admin, 'PUT', path('storyboard'), { ...body, enabled: true });
-      assert.equal((await query("SELECT api_key FROM platform_ai_capabilities WHERE capability='storyboard'"))!.rows[0].api_key, 'private-secret-rotated');
-      for (const capability of ['transcription', 'speech', 'video_generation']) {
-        const entry = list.items.find((item: { capability: string }) => item.capability === capability);
-        const source = entry.sources.find((item: { id: string }) => item.id === entry.suggestedSourceConfigId);
-        await call(admin, 'PUT', path(capability), { baseUrl: source.baseUrl, model: source.model, voice: source.voice, sourceConfigId: source.id, enabled: true });
-      }
-      assert.equal((await speechConfig(user.workspaceId, 'transcription')).transcriptionModel, 'existing-asr');
-      assert.equal((await speechConfig(user.workspaceId, 'speech')).speechModel, 'existing-tts');
-      assert.equal((await speechConfig(user.workspaceId, 'speech')).voice, 'existing-voice');
-      assert.equal((await videoConfig(user.workspaceId)).model, 'existing-video');
+      assert.equal((await getPlatformCapabilityConfig('storyboard'))?.apiKey, 'private-secret-rotated', 'key changes are live without saving sharing again');
+      assert.equal((await query("SELECT api_key FROM platform_ai_capabilities WHERE capability='storyboard'"))!.rows[0].api_key, null);
       await call(admin, 'PUT', path('storyboard'), { ...body, enabled: false });
       assert.equal((await getConfiguredAiProvider(user.workspaceId, 'storyboard'))?.model, 'connection-foreign');
       assert.equal((await query('SELECT model FROM ai_model_configs WHERE id=$1', [ids.chat]))!.rows[0].model, 'connection-chat');
@@ -111,6 +102,11 @@ test('independent platform capability configuration and effective routing', { sk
       await query('DELETE FROM ai_model_configs WHERE id=$1', [ids.foreign]);
       await query("DELETE FROM workspace_settings WHERE workspace_id=$1 AND section='api-credentials'", [admin.workspaceId]);
     });
+    for (const capability of aiCapabilities) {
+      const id = randomUUID(); bindings.set(capability,id);
+      await query('INSERT INTO ai_model_configs(id,workspace_id,name,base_url,api_key,model,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)',
+        [id,admin.workspaceId,capability,endpoints.get(capability),'private-secret-'+capability,capability+'-model',admin.id]);
+    }
     await t.test('administrator-only access, URL validation, and independent masked keys', async () => {
       await call(null, 'GET', '/api/v1/admin/ai-capabilities', undefined, 401);
       await call(user, 'GET', '/api/v1/admin/ai-capabilities', undefined, 403);
@@ -123,18 +119,20 @@ test('independent platform capability configuration and effective routing', { sk
       for (const capability of aiCapabilities) {
         const saved = await call(admin, 'PUT', path(capability), payload(capability));
         assert.equal(saved.saved, true);
-        assert.deepEqual(saved.config, { capability, configured: true, baseUrl: endpoints.get(capability), model: capability + '-model', enabled: true, voice: capability === 'speech' ? 'custom-voice' : 'zf_001', hasApiKey: true, apiKeyMasked: 'priv****' + capability.slice(-4) });
+        assert.equal(saved.config.sourceConfigId,bindings.get(capability));
+        assert.equal(saved.config.sourceStatus,'bound'); assert.equal(saved.config.model,capability+'-model');
+        assert.equal(saved.config.sourceRevision,1); assert.equal(saved.config.apiKeyMasked,'********');
         assert.equal(Object.hasOwn(saved.config, 'apiKey'), false);
       }
-      await call(admin, 'PUT', path('storyboard'), { ...payload('storyboard'), apiKey: '' });
+      await call(admin, 'PUT', path('storyboard'), payload('storyboard'));
       const list = await call(admin, 'GET', '/api/v1/admin/ai-capabilities');
       assert.equal(list.items.length, 6);
       for (const entry of list.items) { assert.equal(entry.model, entry.capability + '-model'); assert.equal(entry.hasApiKey, true); assert.ok(entry.apiKeyMasked.includes('****')); }
-      assert.equal((await query("SELECT api_key FROM platform_ai_capabilities WHERE capability='storyboard'"))!.rows[0].api_key, 'private-secret-storyboard');
+      assert.equal((await query("SELECT api_key FROM platform_ai_capabilities WHERE capability='storyboard'"))!.rows[0].api_key, null);
     });
     await t.test('save responses match persisted enabled state and retain keys when toggled', async () => {
       for (const enabled of [false, true]) {
-        const saved = await call(admin, 'PUT', path('storyboard'), { ...payload('storyboard'), baseUrl: endpoints.get('storyboard') + '/', apiKey: '', enabled });
+        const saved = await call(admin, 'PUT', path('storyboard'), { enabled });
         const list = await call(admin, 'GET', '/api/v1/admin/ai-capabilities');
         const row = list.items.find((item: { capability: string }) => item.capability === 'storyboard');
         assert.equal(saved.config.enabled, enabled);

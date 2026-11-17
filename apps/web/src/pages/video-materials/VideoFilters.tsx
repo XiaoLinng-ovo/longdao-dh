@@ -5,6 +5,7 @@ interface Props {
   platform: string; sort: VideoFiltersType['sort']; period: string; creatorLevel: string; duration: string; keyword: string; favoriteOnly: boolean; safeOnly: boolean; highScoreOnly: boolean;
   onPlatformChange(value: string): void; onSortChange(value: VideoFiltersType['sort']): void; onPeriodChange(value: string): void;
   onCreatorLevelChange(value: string): void; onDurationChange(value: string): void; onKeywordChange(value: string): void; onFavoriteOnlyChange(value: boolean): void; onSafeOnlyChange(value: boolean): void; onHighScoreOnlyChange(value: boolean): void;
+  onClear(): void;
 }
 
 type FilterSelectProps = {
@@ -41,7 +42,18 @@ function FilterSelect({ label, values, value, testId, onChange, optionLabel = (i
 const SORT_VALUES = VIDEO_SORT_OPTIONS.map(([value]) => value) as readonly VideoFiltersType['sort'][];
 const SORT_LABELS = new Map(VIDEO_SORT_OPTIONS);
 
-export function VideoFilters({ platform, sort, period, creatorLevel, duration, keyword, favoriteOnly, safeOnly, highScoreOnly, onPlatformChange, onSortChange, onPeriodChange, onCreatorLevelChange, onDurationChange, onKeywordChange, onFavoriteOnlyChange, onSafeOnlyChange, onHighScoreOnlyChange }: Props) {
+export function VideoFilters({ platform, sort, period, creatorLevel, duration, keyword, favoriteOnly, safeOnly, highScoreOnly, onPlatformChange, onSortChange, onPeriodChange, onCreatorLevelChange, onDurationChange, onKeywordChange, onFavoriteOnlyChange, onSafeOnlyChange, onHighScoreOnlyChange, onClear }: Props) {
+  const activeFilters = [
+    platform !== '全部平台' && `平台：${platform}`,
+    sort !== 'rank' && `排序：${SORT_LABELS.get(sort) ?? sort}`,
+    period !== '近30天' && `时间：${period}`,
+    creatorLevel !== '全部达人' && `达人：${creatorLevel}`,
+    duration !== '全部时长' && `时长：${duration}`,
+    keyword.trim() && `关键词：${keyword.trim()}`,
+    favoriteOnly && '仅看收藏',
+    safeOnly && '仅看安全素材',
+    highScoreOnly && '仅看高分素材',
+  ].filter(Boolean) as string[];
   return (
     <section className="card filter-card video-filter-card">
       <div className="card-body">
@@ -73,6 +85,11 @@ export function VideoFilters({ platform, sort, period, creatorLevel, duration, k
               <FilterSelect label="内容评分"  values={['false', 'true']} value={highScoreOnly ? 'true' : 'false'} testId="video.score.select" onChange={(value) => onHighScoreOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看高分素材' : '不筛选'} />
             </div>
           </div>
+          {activeFilters.length > 0 && <div className="active-filter-summary" aria-label="已生效筛选条件">
+            <span>已筛选</span>
+            <div>{activeFilters.map((filter) => <span className="filter-chip" key={filter}>{filter}</span>)}</div>
+            <button type="button" className="btn ghost small" onClick={onClear}>清除筛选</button>
+          </div>}
         </div>
       </div>
     </section>

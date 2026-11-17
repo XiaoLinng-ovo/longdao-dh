@@ -129,7 +129,10 @@ describe('ProductSelectionPage complete leaderboard selection', () => {
     await ready();
     fireEvent.click(screen.getByTestId('product.select.all'));
     await waitFor(() => expect(listProducts).toHaveBeenCalledWith(expect.objectContaining({ page: 2 })));
-    fireEvent.click(screen.getByRole('button', { name: '清空选择' }));
+    const clearButton = screen.getByRole('button', { name: '清空选择' });
+    expect(clearButton.closest('.sticky-confirm')).not.toBeNull();
+    expect(screen.getAllByRole('button', { name: '清空选择' })).toHaveLength(1);
+    fireEvent.click(clearButton);
     expect(selectedIds()).toEqual([]);
     expect(screen.getByTestId('product.select.all')).toBeEnabled();
     await act(async () => { resolvePage(pageResult(2)); await pending; });

@@ -40,16 +40,26 @@ export async function validatePublicVideoUrl(value: string) {
 export async function downloadPublicVideo(value: string, redirects = 0): Promise<Buffer> {
  return downloadPublicMedia(value, redirects, MAX_VIDEO_BYTES);
 }
-async function downloadPublicMedia(value: string, redirects: number, maxBytes: number): Promise<Buffer> {
+export async function downloadPublicImage(value: string): Promise<Buffer> {
+ return downloadPublicMedia(value, 0, MAX_POSTER_BYTES, AbortSignal.timeout(10000));
+}
+async function downloadPublicMedia(value: string, redirects: number, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
  if (redirects > 5) throw new Error('视频下载重定向次数过多');
+ signal?.throwIfAborted();
  const {url,pinned}=await validatePublicVideoUrl(value);
  return new Promise<Buffer>((resolve,reject) => {
   const req = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
+   signal,
    headers: {'User-Agent':'Longdao-Material-Downloader/1.0','Accept':'video/*,image/*,application/octet-stream'},
    lookup: (_host, options, cb) => { if (options.all) cb(null,[{address:pinned.address,family:pinned.family}]); else cb(null,pinned.address,pinned.family); },
   }, res => {
    const status = res.statusCode ?? 0;
-   if ([301,302,303,307,308].includes(status) && res.headers.location) { res.resume(); downloadPublicMedia(new URL(res.headers.location,url).href,redirects+1,maxBytes).then(resolve,reject); return; }
+   const location = res.headers.location;
+   if ([301,302,303,307,308].includes(status) && location) {
+    res.resume();
+    Promise.resolve().then(() => downloadPublicMedia(new URL(location,url).href,redirects+1,maxBytes,signal)).then(resolve,reject);
+    return;
+   }
    if (status < 200 || status >= 300) { res.resume(); reject(new Error('视频下载失败，HTTP '+status)); return; }
    if (Number(res.headers['content-length'] ?? 0) > maxBytes || /text\/|application\/(json|x-mpegurl|vnd.apple.mpegurl)/i.test(res.headers['content-type'] ?? '')) { res.destroy(); reject(new Error('返回的不是视频文件或文件超过 250MB')); return; }
    const chunks: Buffer[]=[]; let size=0;

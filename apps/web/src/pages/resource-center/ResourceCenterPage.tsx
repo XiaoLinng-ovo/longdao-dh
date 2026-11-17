@@ -14,7 +14,8 @@ import {
   useOrdersQuery,
 } from '../../services/data/query-hooks';
 import { usePlatformDataContext } from '../../services/data/platform-data-provider';
-import type { Product } from '../../features/workspace/types';
+import { apiBaseUrl } from '../../services/api-config';
+import type { PlatformAsset, Product } from '../../features/workspace/types';
 
 const tabLabels = {
   assets: '素材资产',
@@ -39,14 +40,59 @@ function money(value: number): string {
 }
 
 function Empty({ label }: { label: string }) {
-  return <div className="empty" role="status">暂无{label}数据</div>;
+  const hint = label.includes('素材') ? '上传文件并完成入库后会显示在这里。' : label.includes('达人') ? '当前空间尚未关联达人。' : label.includes('类目') ? '当前空间尚未配置类目，共享商品分类仍可在选品页查看。' : '当前工作空间尚未产生相关记录。';
+  return <div className="empty" role="status">当前工作空间暂无{label}数据。{hint}</div>;
+}
+
+function assetContentUrl(assetId: string): string {
+  return `${apiBaseUrl.replace(/\/$/, '')}/api/v1/assets/${encodeURIComponent(assetId)}/content`;
+}
+
+function assetDownloadName(asset: PlatformAsset): string {
+  const title = asset.resourceCenterTitle?.trim().replace(/[\\/:*?"<>|]/g, '-') || '素材';
+  const extension = asset.mimeType.split('/')[1]?.split('+')[0] || 'bin';
+  return title.toLowerCase().endsWith(`.${extension.toLowerCase()}`) ? title : `${title}.${extension}`;
+}
+
+function AssetPreview({
+  asset,
+  previewAsset,
+  compact = false,
+  testId,
+}: {
+  asset?: PlatformAsset;
+  previewAsset?: PlatformAsset;
+  compact?: boolean;
+  testId?: string;
+}) {
+  const [unavailable, setUnavailable] = useState(false);
+  const source = previewAsset ?? asset;
+
+  useEffect(() => {
+    setUnavailable(false);
+  }, [source?.id]);
+
+  if (!source) {
+    return <span className={`resource-asset-preview${compact ? ' compact' : ''} unavailable`} aria-label="无可用预览">—</span>;
+  }
+
+  const isVideoPreview = source.assetType === 'video';
+  const previewLabel = compact ? '来源素材缩略图' : '素材缩略图';
+
+  if (unavailable) {
+    return <span className={`resource-asset-preview${compact ? ' compact' : ''} unavailable`} aria-label={`${previewLabel}不可用`}>无预览</span>;
+  }
+
+  return isVideoPreview
+    ? <video className={`resource-asset-preview${compact ? ' compact' : ''}`} data-testid={testId ?? `asset-preview-${asset?.id ?? source.id}`} src={assetContentUrl(source.id)} muted playsInline preload="metadata" aria-label={previewLabel} onError={() => setUnavailable(true)} />
+    : <img className={`resource-asset-preview${compact ? ' compact' : ''}`} data-testid={testId ?? `asset-preview-${asset?.id ?? source.id}`} src={assetContentUrl(source.id)} alt={previewLabel} loading="lazy" onError={() => setUnavailable(true)} />;
 }
 
 export function ResourceCenterPage() {
   const { operation, run } = useOperationFeedback();
   const { client } = usePlatformDataContext();
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<ResourceTab>('categories');
+  const [tab, setTab] = useState<ResourceTab>('assets');
   const [refundingId, setRefundingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [objectKey, setObjectKey] = useState('');
@@ -57,12 +103,18 @@ export function ResourceCenterPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState('');
+  const [downloadingAssetId, setDownloadingAssetId] = useState<string | null>(null);
   const assetsQuery = useAssetsQuery();
   const categoriesQuery = useCategoriesQuery();
   const channelsQuery = useChannelsQuery({ enabled: advertisingEnabled });
   const creatorsQuery = useCreatorsQuery();
   const ordersQuery = useOrdersQuery({ enabled: advertisingEnabled });
   const budgetsQuery = useBudgetsQuery({ enabled: advertisingEnabled });
+  const assets = assetsQuery.data ?? [];
+  const assetsById = new Map(assets.map((asset) => [asset.id, asset]));
+  const thumbnailsBySourceId = new Map(
+    assets.filter((asset) => asset.assetType === 'thumbnail' && asset.sourceAssetId).map((asset) => [asset.sourceAssetId, asset]),
+  );
 
   useEffect(() => {
     if (tab !== 'assets') return;
@@ -83,6 +135,28 @@ export function ResourceCenterPage() {
       setUploadStatus('视频已上传并完成入库，可直接使用');
     } catch (error) { setActionError(error instanceof Error ? error.message : '视频上传失败'); }
     finally { setUploading(false); }
+  };
+
+  const downloadAsset = async (asset: PlatformAsset) => {
+    if (downloadingAssetId) return;
+    setActionError('');
+    setDownloadingAssetId(asset.id);
+    try {
+      const response = await fetch(assetContentUrl(asset.id), { credentials: 'include' });
+      if (!response.ok) throw new Error(`素材下载失败 (${response.status})`);
+      const objectUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = assetDownloadName(asset);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : '素材下载失败，请稍后重试');
+    } finally {
+      setDownloadingAssetId(null);
+    }
   };
 
   const refundOrder = async (id: string) => {
@@ -140,37 +214,56 @@ export function ResourceCenterPage() {
       {actionError && <div className="state-page error" role="alert">{actionError}</div>}
 
       {tab === 'assets' && (
-        <section className="table-panel">
+        <section className="table-panel resource-assets-panel">
           <div className="card-header"><div><h3>素材资产</h3></div></div>
-          <div className="form-inline">
-            <input type="file" accept="video/mp4" aria-label="上传视频文件" disabled={uploading} onChange={(event) => { const next = event.target.files?.[0] ?? null; setFile(next); setTitle(next?.name.replace(/\.mp4$/i, '') ?? ''); setUploadStatus(''); }} />
-            <input aria-label="上传素材标题" value={title} disabled={uploading} onChange={(event) => setTitle(event.target.value)} />
-            <select aria-label="上传素材关联商品" value={productId} disabled={uploading} onChange={(event) => setProductId(event.target.value)}><option value="">选择关联商品</option>{products.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
-            <button className="btn primary" disabled={uploading || !file || !productId || !title.trim()} onClick={() => void uploadVideo()}>{uploading ? '上传中...' : '上传视频'}</button>
-            {uploadStatus ? <span role="status">{uploadStatus}</span> : null}
+          <div className="resource-upload-grid">
+            <label className="resource-field resource-file-field">
+              <span>视频文件</span>
+              <input type="file" accept="video/mp4" aria-label="上传视频文件" disabled={uploading} onChange={(event) => { const next = event.target.files?.[0] ?? null; setFile(next); setTitle(next?.name.replace(/\.mp4$/i, '') ?? ''); setUploadStatus(''); }} />
+            </label>
+            <label className="resource-field">
+              <span>素材标题</span>
+              <input aria-label="上传素材标题" value={title} disabled={uploading} placeholder="输入素材名称" onChange={(event) => setTitle(event.target.value)} />
+            </label>
+            <label className="resource-field">
+              <span>关联商品</span>
+              <select aria-label="上传素材关联商品" value={productId} disabled={uploading} onChange={(event) => setProductId(event.target.value)}><option value="">选择关联商品</option>{products.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
+            </label>
+            <div className="resource-upload-action">
+              <button className="btn primary" disabled={uploading || !file || !productId || !title.trim()} onClick={() => void uploadVideo()}>{uploading ? '上传中...' : '上传视频'}</button>
+              {uploadStatus ? <span className="resource-upload-status" role="status">{uploadStatus}</span> : null}
+            </div>
           </div>
-          <div className="form-inline">
-            <input
-              aria-label="素材对象键"
-              value={objectKey}
-              onChange={(event) => setObjectKey(event.target.value)}
-            />
+          <details className="resource-upload-advanced">
+          <summary>高级上传授权</summary>
+          <div className="resource-authorize-row">
+            <label className="resource-field">
+              <span>对象键</span>
+              <input
+                aria-label="素材对象键"
+                value={objectKey}
+                placeholder="例如：assets/input/video.mp4"
+                onChange={(event) => setObjectKey(event.target.value)}
+              />
+            </label>
             <button className="btn outline" onClick={() => void run('正在申请上传授权', requestUploadUrl)} disabled={!objectKey.trim()}>申请上传授权</button>
-            {uploadUrl && <span className="muted" role="status">上传地址已生成</span>}
+            {uploadUrl && <span className="resource-upload-status" role="status">上传地址已生成</span>}
           </div>
+          </details>
           {assetsQuery.isLoading && <OperationProgress title="正在加载素材资产..." />}
           {assetsQuery.isError && !assetsQuery.isLoading && <div className="empty" role="alert">素材资产暂时无法加载，请稍后重试。</div>}
           {!assetsQuery.isLoading && !assetsQuery.isError && assetsQuery.data?.length === 0 && <Empty label="素材资产" />}
           {!assetsQuery.isLoading && !assetsQuery.isError && assetsQuery.data && assetsQuery.data.length > 0 && (
             <table>
-              <thead><tr><th>ID</th><th>类型</th><th>MIME</th><th>大小</th><th>时长(秒)</th><th>状态</th><th>资源中心</th><th>来源</th><th>操作</th></tr></thead>
-              <tbody>{assetsQuery.data.map((asset) => (
+              <thead><tr><th>素材</th><th>类型</th><th>MIME</th><th>大小</th><th>时长(秒)</th><th>状态</th><th>资源中心</th><th>来源素材</th><th>操作</th></tr></thead>
+              <tbody>{assets.map((asset) => (
                 <tr key={asset.id}>
-                  <td>{asset.id}</td><td>{asset.assetType}</td><td>{asset.mimeType}</td><td>{asset.byteSize.toLocaleString('zh-CN')}</td><td>{asset.durationSeconds}</td><td>{asset.status}</td><td>{asset.resourceCenterSaved ? '已保存' : '未保存'}</td><td>{asset.sourceAssetId}</td>
-                  <td>
+                  <td><AssetPreview asset={asset} previewAsset={thumbnailsBySourceId.get(asset.id)} /></td><td>{asset.assetType}</td><td>{asset.mimeType}</td><td>{asset.byteSize.toLocaleString('zh-CN')}</td><td>{asset.durationSeconds}</td><td>{asset.status}</td><td>{asset.resourceCenterSaved ? '已保存' : '未保存'}</td><td><AssetPreview asset={assetsById.get(asset.sourceAssetId)} previewAsset={thumbnailsBySourceId.get(asset.sourceAssetId)} compact testId={`asset-source-preview-${asset.id}`} /></td>
+                  <td><div className="resource-asset-actions">
+                    {!asset.resourceCenterSaved && <button className="btn outline" type="button" disabled={downloadingAssetId === asset.id} onClick={() => void downloadAsset(asset)}>{downloadingAssetId === asset.id ? '下载中...' : '下载素材'}</button>}
                     {asset.status !== 'ready' && <button className="btn outline" onClick={() => void run('正在更新素材状态', () => updateAssetStatus(asset.id, 'ready'))}>标记可用</button>}
                     {asset.status !== 'failed' && asset.status !== 'invalid' && <button className="btn outline" onClick={() => void run('正在更新素材状态', () => updateAssetStatus(asset.id, 'failed'))}>标记失败</button>}
-                  </td>
+                  </div></td>
                 </tr>
               ))}</tbody>
             </table>

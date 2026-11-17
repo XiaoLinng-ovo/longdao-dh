@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { HttpError } from '../../infrastructure/http.js';
 import { query } from '../../infrastructure/postgres.js';
-import { requireTrialAllowance, videoTrialUsage } from '../video-trial.js';
+import { readPlatformCapabilities } from '../../infrastructure/ai-providers/platform-config.js';
 
 export type BillingUser = { id: string; workspaceId: string };
 export type TaskSpecification = {
@@ -28,6 +28,15 @@ function canonical(value: unknown): string {
 export function specificationFingerprint(input: TaskSpecification) {
   return createHash('sha256').update(canonical(specification(input))).digest('hex');
 }
+
+async function quoteFingerprint(client: PoolClient, input: TaskSpecification) {
+  const fingerprint = specificationFingerprint(input);
+  if (!['product-video', 'batch-fission'].includes(input.type) || input.parameters?.renderMode !== 'ai-original') return fingerprint;
+  const [row] = await readPlatformCapabilities('video_generation', client);
+  // Dedicated model/endpoint changes must be re-confirmed between quote and reservation.
+  return row?.enabled ? createHash('sha256').update(canonical({ fingerprint, source: row.sourceConfigId,
+    url: row.baseUrl, model: row.model, available: row.sourceEnabled })).digest('hex') : fingerprint;
+}
 export function pricingUnits(input: TaskSpecification) {
   const parameters = input.parameters ?? {};
   const count = input.type === 'batch-fission' ? Number(parameters.count ?? 1) : 1;
@@ -45,14 +54,13 @@ export async function accountForWorkspace(client: PoolClient, workspaceId: strin
     a.plan_code AS "planCode",p.name AS "planName",a.subscription_until AS "subscriptionUntil",a.status,
     p.concurrency_limit AS "concurrencyLimit",p.task_types AS "taskTypes"
     FROM workspaces w JOIN billing_accounts a ON a.organization_id=w.organization_id
-    JOIN billing_plans p ON p.code=a.plan_code WHERE w.id=$1 ${lock ? 'FOR UPDATE OF a' : ''}`, [workspaceId]);
+    JOIN billing_plans p ON p.code=CASE WHEN a.subscription_until<=now() THEN 'trial' ELSE a.plan_code END
+    WHERE w.id=$1 ${lock ? 'FOR UPDATE OF a' : ''}`, [workspaceId]);
   return result.rows[0] ?? null;
 }
 export function requireActive(account: BillingAccount) {
   if (account.status !== 'active') throw new HttpError(403, 'BILLING_SUSPENDED', '计费账户已停用，请联系平台');
-  if (new Date(account.subscriptionUntil).getTime() <= Date.now()) throw new HttpError(402, 'SUBSCRIPTION_EXPIRED', '套餐已到期，请先续费；已有额度仍保留');
 }
-export function billingRequired() { return process.env.BILLING_REQUIRE_ACCOUNT === 'true' || process.env.NODE_ENV === 'production'; }
 export async function isPlatformBillingOperator(userId: string) {
   return Boolean((await query('SELECT 1 FROM platform_billing_operators WHERE user_id=$1', [userId]))?.rowCount);
 }
@@ -65,16 +73,12 @@ export function requireOwner(account: BillingAccount, userId: string) {
 
 export async function createQuote(client: PoolClient, user: BillingUser, input: TaskSpecification) {
   const account = await accountForWorkspace(client, user.workspaceId);
-  const allowance = await videoTrialUsage(client, user.id, user.workspaceId);
   const price = pricingUnits(input);
-  if (['product-video', 'batch-fission'].includes(input.type)) requireTrialAllowance(allowance, price.units);
   if (await freeGenerationAccess(client, user, account)) {
-    requireTrialAllowance(allowance);
     return { required: false as const };
   }
   if (!account) {
-    if (billingRequired()) throw new HttpError(403, 'BILLING_ACCOUNT_REQUIRED', '请联系平台开通客户账户');
-    return { required: false as const };
+    throw new HttpError(403, 'BILLING_ACCOUNT_REQUIRED', '请联系平台开通算力账户');
   }
   requireActive(account);
   if (!account.taskTypes.includes(input.type)) throw new HttpError(403, 'PLAN_SERVICE_DENIED', '当前套餐不包含该服务');
@@ -89,7 +93,7 @@ export async function createQuote(client: PoolClient, user: BillingUser, input: 
   const result = await client.query(`INSERT INTO billing_quotes(organization_id,workspace_id,user_id,specification,fingerprint,
     service,rate_version,unit_credits,units,max_credits) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10)
     RETURNING id,"max_credits" AS "maxCredits",unit_credits AS "unitCredits",units,expires_at AS "expiresAt",rate_version AS "rateVersion"`,
-  [account.organizationId, user.workspaceId, user.id, JSON.stringify(specification(input)), specificationFingerprint(input), price.service, rate.version, unitCredits, price.units, maxCredits]);
+  [account.organizationId, user.workspaceId, user.id, JSON.stringify(specification(input)), await quoteFingerprint(client, input), price.service, rate.version, unitCredits, price.units, maxCredits]);
   const balance = await client.query('SELECT COALESCE(sum(available),0)::int AS available FROM billing_grants WHERE organization_id=$1', [account.organizationId]);
   return { ...result.rows[0], required: true as const, serviceName: rate.name, available: balance.rows[0].available };
 }
@@ -97,13 +101,10 @@ export async function createQuote(client: PoolClient, user: BillingUser, input: 
 export async function reserveTask(client: PoolClient, user: BillingUser, taskId: string, input: TaskSpecification, quoteId?: string) {
   const account = await accountForWorkspace(client, user.workspaceId, true);
   if (await freeGenerationAccess(client, user, account)) {
-    // Video slots were atomically reserved by the task insertion trigger.
-    if (!['product-video', 'batch-fission'].includes(input.type)) requireTrialAllowance(await videoTrialUsage(client, user.id, user.workspaceId));
     return false;
   }
   if (!account) {
-    if (billingRequired()) throw new HttpError(403, 'BILLING_ACCOUNT_REQUIRED', '请联系平台开通客户账户');
-    return false;
+    throw new HttpError(403, 'BILLING_ACCOUNT_REQUIRED', '请联系平台开通算力账户');
   }
   requireActive(account);
   if (!account.taskTypes.includes(input.type)) throw new HttpError(403, 'PLAN_SERVICE_DENIED');
@@ -112,7 +113,7 @@ export async function reserveTask(client: PoolClient, user: BillingUser, taskId:
     FROM billing_quotes WHERE id=$1 AND organization_id=$2 AND workspace_id=$3 AND user_id=$4 FOR UPDATE`,
   [quoteId, account.organizationId, user.workspaceId, user.id])).rows[0];
   if (!quote || new Date(quote.expiresAt).getTime() <= Date.now()) throw new HttpError(409, 'BILLING_QUOTE_EXPIRED', '报价已失效，请重新确认');
-  if (quote.fingerprint !== specificationFingerprint(input)) throw new HttpError(409, 'BILLING_QUOTE_MISMATCH', '任务规格已变化，请重新报价');
+  if (quote.fingerprint !== await quoteFingerprint(client, input)) throw new HttpError(409, 'BILLING_QUOTE_MISMATCH', '任务规格或平台视频连接已变化，请重新报价');
   if ((await client.query('SELECT 1 FROM billing_reservations WHERE quote_id=$1', [quoteId])).rowCount) throw new HttpError(409, 'BILLING_QUOTE_USED', '报价已使用，请重新报价');
   const batch = (await client.query('SELECT batch_id FROM fission_batch_tasks WHERE task_id=$1', [taskId])).rows[0];
   const active = await client.query(`SELECT count(DISTINCT COALESCE(bt.batch_id,r.task_id))::int AS count
@@ -142,11 +143,22 @@ export async function reserveTask(client: PoolClient, user: BillingUser, taskId:
 export async function freeGenerationAccess(client: PoolClient, user: BillingUser, account: BillingAccount | null) {
   const membership = (await client.query('SELECT role FROM memberships WHERE user_id=$1 AND workspace_id=$2', [user.id, user.workspaceId])).rows[0];
   if (account && account.status !== 'active') return false;
-  if (!membership) return false;
-  if (!account) return membership.role === 'platform_admin';
+  if (membership?.role !== 'platform_admin') return false;
+  if (!account) return true;
   if (account?.planCode !== 'trial') return false;
-  // Paid or gifted trial accounts retain their existing credit accounting.
+  // Ordinary users never inherit the platform administrator exemption.
   return !(await client.query('SELECT 1 FROM billing_grants WHERE organization_id=$1 AND total>0 LIMIT 1', [account.organizationId])).rowCount;
+}
+
+export async function requireTaskFunding(client: PoolClient, taskId: string, workspaceId: string) {
+  const task=(await client.query('SELECT created_by FROM generation_tasks WHERE id=$1 AND workspace_id=$2',[taskId,workspaceId])).rows[0];
+  if(!task?.created_by)throw new HttpError(402,'BILLING_QUOTE_REQUIRED','历史任务缺少付费信息，请重新确认算力报价');
+  const user={id:task.created_by,workspaceId},account=await accountForWorkspace(client,workspaceId,true);
+  if(await freeGenerationAccess(client,user,account))return;
+  if(!account)throw new HttpError(403,'BILLING_ACCOUNT_REQUIRED','请先开通算力账户');
+  requireActive(account);
+  const funded=(await client.query("SELECT 1 FROM billing_reservations WHERE task_id=$1 AND workspace_id=$2 AND organization_id=$3 AND status='reserved' FOR UPDATE",[taskId,workspaceId,account.organizationId])).rowCount;
+  if(!funded)throw new HttpError(402,'BILLING_QUOTE_REQUIRED','任务未预占算力，请重新确认报价后提交');
 }
 
 export async function grantCredits(client: PoolClient, input: { organizationId: string; workspaceId: string; actorId: string;

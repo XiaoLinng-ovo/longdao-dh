@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildApp } from '../apps/server/src/app.ts';
 
-const allowedOrigin = process.env.WEB_ORIGIN ?? 'http://127.0.0.1:4174';
+const allowedOrigin = (process.env.WEB_ORIGIN ?? 'http://127.0.0.1:4174').split(',')[0].trim();
 
 test('rejects cross-origin writes without matching Origin', async () => {
   const app = buildApp();

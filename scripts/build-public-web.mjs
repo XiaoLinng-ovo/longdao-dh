@@ -10,7 +10,7 @@ const output = mkdtempSync(resolve(builds, 'build-'));
 const vite = resolve(root, 'node_modules/vite/bin/vite.js');
 const result = spawnSync(process.execPath, [vite, 'build', '--outDir', output, '--emptyOutDir'], {
   cwd: resolve(root, 'apps/web'),
-  env: { ...process.env, VITE_API_MODE: 'server', VITE_API_BASE_URL: 'same-origin' },
+  env: { ...process.env, VITE_API_MODE: 'server', VITE_API_BASE_URL: 'same-origin', VITE_PUBLIC_WEB_BUILD_ID: output.split(/[\\/]/).at(-1) },
   stdio: 'inherit',
 });
 if (result.error) throw result.error;

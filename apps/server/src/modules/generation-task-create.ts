@@ -5,12 +5,12 @@ import { normalizeTimeout, normalizeMaxRetries } from './generation-controls.js'
 import { getGenerationDefaults } from './settings/service.js';
 import { videoSettings } from './fission-original.js';
 import { accountForWorkspace, reserveTask, specificationFingerprint } from './billing/service.js';
-import { ordinaryVideoDuration, requireTrialAllowance, videoTrialUsage } from './video-trial.js';
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxTopics, outboxEventTypes } from '../infrastructure/outbox/events.js';
 
 export const generationTaskFields = `id, workspace_id AS "workspaceId", task_type AS type, status, progress,
   provider_result->'metadata'->'progressInfo' AS "progressInfo",
+  provider_result->'metadata'->'videoAttempt' AS "videoAttempt",
   idempotency_key AS "idempotencyKey", product_id AS "productId", video_id AS "videoId",
   input_asset_id AS "inputAssetId", output_asset_id AS "outputAssetId", parameters,
   provider, model, prompt_version AS "promptVersion",
@@ -26,11 +26,15 @@ export type GenerationUser = SessionUser & { workspaceId: string; role: string }
 
 export async function createGenerationTaskInTransaction(client: PoolClient, user: GenerationUser, body: CreateTask, requestId: string,
   batch?: { batchId: string; itemId: string; stage: string; variant: number; revision: number }) {
-    if (body.type !== 'frame-analysis' && !user.canGenerateVideo) {
+    if (!batch && body.parameters?.workflowVersion === 2) {
+      throw new HttpError(409, 'BATCH_CONTROL_REQUIRED', '请在裂变批次中提交新版仿写任务');
+    }
+    if (['product-video','batch-fission'].includes(body.type) && !user.canGenerateVideo) {
       throw new HttpError(403, 'VIDEO_GENERATION_DISABLED', '管理员已关闭当前账号的视频生成权限');
     }
     const requestedCount = body.parameters?.count ?? 1;
     const original = body.parameters?.renderMode === 'ai-original';
+    const originalVideoGeneration = original && ['product-video', 'batch-fission'].includes(body.type);
     if (body.type === 'batch-fission' && (typeof requestedCount !== 'number' || !Number.isSafeInteger(requestedCount) || requestedCount < 1 || (!original && requestedCount > 20))) {
       throw new HttpError(400, 'INVALID_VIDEO_COUNT', original ? '视频数量必须是正整数' : '视频数量必须是 1 至 20 的整数');
     }
@@ -51,16 +55,16 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
       if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) throw new HttpError(400, 'ORIGINAL_COUNT_INVALID', '原创生成数量须为正整数');
     }
     const taskParameters = { ...body.parameters };
-    if (original && ['storyboard', 'product-video', 'batch-fission'].includes(body.type)) {
+    if (original && ['storyboard', 'product-video', 'batch-fission'].includes(body.type) && !(batch && taskParameters.workflowVersion === 2)) {
       // Snapshot the saved duration so queued tasks and retries survive settings changes.
-      taskParameters.durationSeconds = (await videoSettings(user.workspaceId)).durationSeconds;
-    }
-    if (user.role !== 'platform_admin' && ['storyboard', 'product-video', 'batch-fission'].includes(body.type)) {
-      taskParameters.durationSeconds = ordinaryVideoDuration;
+      const settings = await videoSettings(user.workspaceId);
+      taskParameters.durationSeconds = settings.durationSeconds;
+      taskParameters.size = settings.size;
     }
     const parameters = JSON.stringify(taskParameters);
-    const timeoutSeconds = normalizeTimeout(body.timeoutSeconds ?? (original ? 43200 : undefined));
-    const maxRetries = normalizeMaxRetries(body.maxRetries ?? (original ? 0 : undefined));
+    const timeoutSeconds = normalizeTimeout(body.timeoutSeconds ?? (originalVideoGeneration ? 43200 : undefined));
+    const maxRetries = normalizeMaxRetries(body.maxRetries ?? (originalVideoGeneration ? 0 : undefined));
+    const recreationSessionId = typeof body.parameters?.recreationSessionId === 'string' ? body.parameters.recreationSessionId : null;
 
     let effectiveProductId = body.productId ?? null;
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [user.workspaceId + ':' + body.idempotencyKey]);
@@ -82,9 +86,6 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
       }
       // Match the settlement order: account first, then the per-user reservation.
       await accountForWorkspace(client, user.workspaceId, true);
-      if (['product-video', 'batch-fission'].includes(body.type)) {
-        requireTrialAllowance(await videoTrialUsage(client, user.id, user.workspaceId), body.type === 'batch-fission' ? Number(requestedCount) : 1);
-      }
       await client.query('INSERT INTO user_access_policies(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING', [user.id]);
       const quota = await client.query<{ canGenerateVideo: boolean; videoGenerationLimit: number | null; videoGenerationUsed: number }>(
         `SELECT COALESCE(can_generate_video, true) AS "canGenerateVideo",
@@ -92,7 +93,9 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
                 COALESCE(video_generation_used, 0) AS "videoGenerationUsed"
            FROM user_access_policies WHERE user_id=$1 FOR UPDATE`, [user.id]);
       const policy = quota.rows[0];
-      if (body.type !== 'frame-analysis' && !policy.canGenerateVideo) throw new HttpError(403, 'VIDEO_GENERATION_DISABLED', '管理员已关闭当前账号的视频生成权限');
+      if (['product-video','batch-fission'].includes(body.type) && !policy.canGenerateVideo) throw new HttpError(403, 'VIDEO_GENERATION_DISABLED', '管理员已关闭当前账号的视频生成权限');
+      if (recreationSessionId && !(await client.query('SELECT 1 FROM recreation_sessions WHERE workspace_id=$1 AND id=$2 FOR SHARE', [user.workspaceId, recreationSessionId])).rowCount) throw new HttpError(404, 'RECREATION_SESSION_NOT_FOUND');
+      if (recreationSessionId && body.productId) throw new HttpError(400, 'RECREATION_PRODUCT_CONFLICT', '复刻任务不能关联商品');
       if (body.productId && !(await client.query("SELECT 1 FROM products WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, body.productId])).rowCount) throw new HttpError(404, 'PRODUCT_NOT_FOUND');
       if (body.inputAssetId && !(await client.query("SELECT 1 FROM assets WHERE workspace_id=$1 AND id=$2 AND status='ready' AND deleted_at IS NULL FOR SHARE", [user.workspaceId, body.inputAssetId])).rowCount) throw new HttpError(404, 'ASSET_NOT_FOUND');
       if (body.videoId) {
@@ -100,7 +103,7 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
           WHERE v.workspace_id=$1 AND v.id=$2 AND v.metadata->>'archivedAt' IS NULL
             AND a.status='ready' AND a.deleted_at IS NULL FOR SHARE OF v,a`, [user.workspaceId, body.videoId]);
         if (!video.rowCount) throw new HttpError(404, 'VIDEO_NOT_AVAILABLE');
-        if (body.productId && video.rows[0].product_id !== body.productId) {
+        if (!recreationSessionId && body.productId && video.rows[0].product_id !== body.productId) {
           if (body.parameters?.renderMode === 'ai-original') throw new HttpError(400,'REFERENCE_PRODUCT_MISMATCH','参考视频必须关联当前商品，请重新选择对应素材');
           // Recommended fallback materials may come from another catalog item.
           // Resolve to the source material's product so the generation chain stays consistent.

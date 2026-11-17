@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { parse } from 'csv-parse/sync';
+import type { PoolClient } from 'pg';
 import { withTransaction } from '../../infrastructure/postgres.js';
+import { getObjectStorage } from '../../infrastructure/storage.js';
 import { parseCollectedNumber } from './creator-importer.js';
 import { upsertProduct } from './persistence.js';
 import type { ProductSelectionProduct } from './types.js';
 import { scoreProductSelectionPool } from './scoring.js';
 import { csvPeriod, productPeriodSnapshot, videoPeriodSnapshot, type CsvDataPeriod } from './csv-periods.js';
+import { cacheRemoteVideoCover } from '../video-cover-cache.js';
 
 export const CSV_COLLECTION_FORMAT = 'buyin-csv-v1';
 export const CSV_DATA_PERIOD = '近30天';
@@ -26,9 +28,9 @@ export function readCollectedCsv(source: string): Row[] {
   return parse(source, { columns: true, bom: true, skip_empty_lines: true, trim: true }) as Row[];
 }
 
-export function buildCsvCollection(productRows: Row[], videoRows: Row[], workspaceId: string, importedAt = new Date().toISOString(), dataPeriod: CsvDataPeriod = CSV_DATA_PERIOD) {
+export function buildCsvCollection(productRows: Row[], videoRows: Row[], workspaceId: string, importedAt = new Date().toISOString(), dataPeriod: CsvDataPeriod = CSV_DATA_PERIOD, allowEmptyVideos = false) {
   csvPeriod(dataPeriod);
-  if (!productRows.length || !videoRows.length) throw new Error('Both product and video CSV files must be non-empty');
+  if (!productRows.length || (!videoRows.length && !allowEmptyVideos)) throw new Error('Both product and video CSV files must be non-empty');
   const ids = new Set<string>();
   productRows.forEach((row, index) => {
     required(row, ['商品ID', '商品标题', '行业类目'], index);
@@ -134,36 +136,207 @@ export function buildCsvCollection(productRows: Row[], videoRows: Row[], workspa
   return { items: scoreProductSelectionPool(items), videos, categories: Object.fromEntries(ranks), productsWithoutVideos: items.filter((item) => !videos.some((video) => video.productSourceId === item.metadata.productId)).map((item) => ({ productId: item.metadata.productId, title: item.title })) };
 }
 
-export async function importBuyinCsv(options: { productsFile: string; videosFile: string; workspaceId: string; backupDirectory: string; dataPeriod: CsvDataPeriod; dryRun?: boolean; replace?: boolean }) {
+type DeletedObject = { bucket: string; objectKey: string };
+type CleanupSummary = { products: number; videos: number; productMetrics: number; assets: number; objects: DeletedObject[] };
+type ImportedVideoCover = { materialId: string; sourceVideoId: string; sourceCoverUrl: string };
+
+const staleProductMetadataFields = [
+  'csvPeriods', 'rawCollection', 'dataPeriod', 'collectionPeriodDays', 'collectionBatchId',
+  'collectionRunId', 'collectionSourceFiles', 'importedAt', 'sourceScoring',
+];
+const staleVideoMetadataFields = [
+  'csvPeriods', 'dataPeriod', 'collectionPeriodDays', 'collectionBatchId', 'collectionRunId',
+  'collectionSourceFiles', 'importedAt', 'rawCsv', 'productName', 'productUrl', 'categoryPath',
+  'creatorLevelRaw', 'creatorFollowers', 'creatorRegion', 'publishedAt', 'likes', 'comments',
+  'shares', 'salesCountRaw', 'settlementAmountRaw', 'conversionRateRaw', 'conversionRateExact',
+  'clickThroughRate', 'durationSecondsExact', 'creatorLevel', 'titleMissing',
+];
+const isUuid = (value: string | null): value is string => Boolean(value && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value));
+
+async function removeStalePeriod(
+  client: PoolClient,
+  workspaceId: string,
+  dataPeriod: CsvDataPeriod,
+  productSourceIds: string[],
+  videoKeys: string[],
+  primaryCategoryIds: string[],
+): Promise<CleanupSummary> {
+  const products = await client.query<{ id: string; orphaned: boolean }>(`WITH stale AS (
+      SELECT id, metadata,
+        CASE WHEN metadata ? 'csvPeriods' THEN COALESCE(metadata->'csvPeriods', '{}'::jsonb) - $2 ELSE '{}'::jsonb END AS remaining_periods
+      FROM products
+      WHERE workspace_id=$1 AND external_platform='doubao_search'
+        AND metadata->>'collectionFormat'=$3 AND COALESCE(metadata->>'selectionMode','creator')='creator'
+        AND ((metadata ? 'csvPeriods' AND (metadata->'csvPeriods') ? $2) OR (NOT metadata ? 'csvPeriods' AND metadata->>'dataPeriod'=$2))
+        AND external_id <> ALL($4::text[])
+        AND (cardinality($6::text[])=0 OR metadata->>'primaryCategoryId'=ANY($6::text[]))
+    )
+    UPDATE products AS product SET
+      metadata=CASE WHEN stale.remaining_periods='{}'::jsonb
+        THEN (product.metadata - $5::text[]) || jsonb_build_object('collectionRetainedForReference',true)
+        ELSE jsonb_set(product.metadata, '{csvPeriods}', stale.remaining_periods, true) END,
+      status=CASE WHEN stale.remaining_periods='{}'::jsonb THEN 'archived' ELSE product.status END,
+      updated_at=now()
+    FROM stale WHERE product.id=stale.id
+    RETURNING product.id, (stale.remaining_periods='{}'::jsonb) AS orphaned`,
+  [workspaceId, dataPeriod, CSV_COLLECTION_FORMAT, productSourceIds, staleProductMetadataFields, primaryCategoryIds]);
+
+  const videos = await client.query<{ id: string; assetId: string | null; coverAssetId: string | null; orphaned: boolean }>(`WITH stale AS (
+      SELECT v.id, v.asset_id, v.metadata->>'coverAssetId' AS cover_asset_id, v.metadata,
+        CASE WHEN v.metadata ? 'csvPeriods' THEN COALESCE(v.metadata->'csvPeriods', '{}'::jsonb) - $2 ELSE '{}'::jsonb END AS remaining_periods
+      FROM video_materials v
+      JOIN products p ON p.id=v.product_id AND p.workspace_id=v.workspace_id
+      WHERE v.workspace_id=$1 AND v.metadata->>'collectionFormat'=$3
+        AND ((v.metadata ? 'csvPeriods' AND (v.metadata->'csvPeriods') ? $2) OR (NOT v.metadata ? 'csvPeriods' AND v.metadata->>'dataPeriod'=$2))
+        AND ((v.metadata->>'sourceProductId') || ':' || (v.metadata->>'sourceVideoId')) <> ALL($4::text[])
+        AND (cardinality($6::text[])=0 OR p.metadata->>'primaryCategoryId'=ANY($6::text[]))
+    )
+    UPDATE video_materials AS video SET
+      metadata=CASE WHEN stale.remaining_periods='{}'::jsonb
+        THEN ((video.metadata - $5::text[]) || jsonb_build_object('archivedAt',now()::text,'collectionRetainedForReference',true))
+        ELSE jsonb_set(video.metadata, '{csvPeriods}', stale.remaining_periods, true) END,
+      updated_at=now()
+    FROM stale WHERE video.id=stale.id
+    RETURNING video.id, stale.asset_id AS "assetId", stale.cover_asset_id AS "coverAssetId", (stale.remaining_periods='{}'::jsonb) AS orphaned`,
+  [workspaceId, dataPeriod, CSV_COLLECTION_FORMAT, videoKeys, staleVideoMetadataFields, primaryCategoryIds]);
+
+  const orphanedVideoIds = videos.rows.filter((row) => row.orphaned).map((row) => row.id);
+  const deletableVideos = orphanedVideoIds.length
+    ? await client.query<{ id: string; assetId: string | null; coverAssetId: string | null }>(`SELECT v.id,v.asset_id AS "assetId",v.metadata->>'coverAssetId' AS "coverAssetId"
+        FROM video_materials v WHERE v.workspace_id=$1 AND v.id=ANY($2::uuid[])
+          AND NOT EXISTS (SELECT 1 FROM generation_tasks t WHERE t.workspace_id=$1 AND t.video_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM campaigns c WHERE c.workspace_id=$1 AND c.video_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM workflows w WHERE w.workspace_id=$1 AND w.video_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM material_metrics m WHERE m.workspace_id=$1 AND m.video_material_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM attribution_records a WHERE a.workspace_id=$1 AND a.video_material_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM video_download_jobs j WHERE j.workspace_id=$1 AND j.result_material_id=v.id)
+          AND NOT EXISTS (SELECT 1 FROM fission_batch_items i WHERE i.workspace_id=$1 AND i.source_video_id=v.id)
+        FOR UPDATE`, [workspaceId, orphanedVideoIds])
+    : { rows: [] };
+  const deletedVideos = deletableVideos.rows.length
+    ? await client.query<{ id: string }>('DELETE FROM video_materials WHERE workspace_id=$1 AND id=ANY($2::uuid[]) RETURNING id', [workspaceId, deletableVideos.rows.map((row) => row.id)])
+    : { rows: [] };
+
+  const orphanedProductIds = products.rows.filter((row) => row.orphaned).map((row) => row.id);
+  const deletableProducts = orphanedProductIds.length
+    ? await client.query<{ id: string }>(`SELECT p.id FROM products p WHERE p.workspace_id=$1 AND p.id=ANY($2::uuid[])
+        AND NOT EXISTS (SELECT 1 FROM video_materials v WHERE v.workspace_id=$1 AND v.product_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM generation_tasks t WHERE t.workspace_id=$1 AND t.product_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM campaigns c WHERE c.workspace_id=$1 AND c.product_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM workflows w WHERE w.workspace_id=$1 AND w.product_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.workspace_id=$1 AND o.product_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM video_download_jobs j WHERE j.workspace_id=$1 AND j.product_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM fission_batch_items i WHERE i.workspace_id=$1 AND i.product_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM fission_transcript_correction_memory m WHERE m.workspace_id=$1 AND m.product_id=p.id)
+        FOR UPDATE`, [workspaceId, orphanedProductIds])
+    : { rows: [] };
+  const deletedMetrics = deletableProducts.rows.length
+    ? await client.query<{ id: string }>('DELETE FROM product_metrics WHERE workspace_id=$1 AND product_id=ANY($2::uuid[]) RETURNING id', [workspaceId, deletableProducts.rows.map((row) => row.id)])
+    : { rows: [] };
+  const deletedProducts = deletableProducts.rows.length
+    ? await client.query<{ id: string }>('DELETE FROM products WHERE workspace_id=$1 AND id=ANY($2::uuid[]) RETURNING id', [workspaceId, deletableProducts.rows.map((row) => row.id)])
+    : { rows: [] };
+
+  const rootAssetIds = [...new Set(videos.rows.filter((row) => row.orphaned)
+    .flatMap((row) => [row.assetId, row.coverAssetId]).filter(isUuid))];
+  if (!rootAssetIds.length) {
+    return { products: deletedProducts.rows.length, videos: deletedVideos.rows.length, productMetrics: deletedMetrics.rows.length, assets: 0, objects: [] };
+  }
+  const assetTree = await client.query<{ id: string; bucket: string; objectKey: string; depth: number }>(`WITH RECURSIVE tree AS (
+      SELECT id,bucket,object_key AS "objectKey",0 AS depth FROM assets WHERE workspace_id=$1 AND id=ANY($2::uuid[])
+      UNION ALL
+      SELECT child.id,child.bucket,child.object_key AS "objectKey",tree.depth+1
+      FROM assets child JOIN tree ON child.source_asset_id=tree.id WHERE child.workspace_id=$1
+    ) SELECT DISTINCT ON (id) id,bucket,"objectKey",depth FROM tree ORDER BY id,depth DESC`, [workspaceId, rootAssetIds]);
+  const objects: DeletedObject[] = [];
+  for (const asset of [...assetTree.rows].sort((left, right) => right.depth - left.depth)) {
+    const deleted = await client.query<{ bucket: string; objectKey: string }>(`DELETE FROM assets a WHERE a.workspace_id=$1 AND a.id=$2
+        AND NOT EXISTS (SELECT 1 FROM video_materials v WHERE v.workspace_id=$1 AND (v.asset_id=a.id OR v.metadata->>'coverAssetId'=a.id::text))
+        AND NOT EXISTS (SELECT 1 FROM generation_tasks t WHERE t.workspace_id=$1 AND (t.input_asset_id=a.id OR t.output_asset_id=a.id))
+        AND NOT EXISTS (SELECT 1 FROM generation_versions v WHERE v.workspace_id=$1 AND (a.id=ANY(v.input_asset_ids) OR a.id=ANY(v.output_asset_ids)))
+        AND NOT EXISTS (SELECT 1 FROM fission_original_shots s WHERE s.workspace_id=$1 AND s.asset_id=a.id)
+        AND NOT EXISTS (SELECT 1 FROM assets child WHERE child.workspace_id=$1 AND child.source_asset_id=a.id)
+      RETURNING bucket,object_key AS "objectKey"`, [workspaceId, asset.id]);
+    objects.push(...deleted.rows);
+    if (!deleted.rowCount) {
+      const retired = await client.query<{ bucket: string; objectKey: string }>(`UPDATE assets a SET status='deleted',deleted_at=COALESCE(deleted_at,now()),updated_at=now()
+        WHERE a.workspace_id=$1 AND a.id=$2
+          AND NOT EXISTS (SELECT 1 FROM video_materials v WHERE v.workspace_id=$1 AND v.metadata->>'archivedAt' IS NULL
+            AND (v.asset_id=a.id OR v.metadata->>'coverAssetId'=a.id::text))
+        RETURNING bucket,object_key AS "objectKey"`, [workspaceId, asset.id]);
+      objects.push(...retired.rows);
+    }
+  }
+  return { products: deletedProducts.rows.length, videos: deletedVideos.rows.length, productMetrics: deletedMetrics.rows.length, assets: objects.length, objects };
+}
+
+async function cacheImportedVideoCovers(workspaceId: string, targets: ImportedVideoCover[]) {
+  const uniqueTargets = [...new Map(targets.map((target) => [target.materialId, target])).values()];
+  if (!uniqueTargets.length || !getObjectStorage().isConfigured()) {
+    return { cached: 0, failed: 0, skipped: uniqueTargets.length };
+  }
+
+  let cursor = 0;
+  let cached = 0;
+  let failed = 0;
+  const worker = async () => {
+    while (cursor < uniqueTargets.length) {
+      const target = uniqueTargets[cursor++];
+      try {
+        await cacheRemoteVideoCover(workspaceId, target.materialId, target.sourceCoverUrl);
+        cached += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, uniqueTargets.length) }, worker));
+  return { cached, failed, skipped: 0 };
+}
+
+export async function importBuyinCsv(options: { productsFile: string; videosFile: string; workspaceId: string; dataPeriod: CsvDataPeriod; dryRun?: boolean; replace?: boolean; collectionRunId?: string; primaryCategoryIds?: string[]; client?: PoolClient; rows?: { products: Row[]; videos: Row[]; confirmedEmpty: boolean } }) {
   const dataPeriod = csvPeriod(options.dataPeriod);
-  const [productsCsv, videosCsv] = await Promise.all([readFile(options.productsFile, 'utf8'), readFile(options.videosFile, 'utf8')]);
-  const plan = buildCsvCollection(readCollectedCsv(productsCsv), readCollectedCsv(videosCsv), options.workspaceId, undefined, dataPeriod);
+  const [productsCsv, videosCsv] = options.rows
+    ? [JSON.stringify(options.rows.products), JSON.stringify(options.rows.videos)]
+    : await Promise.all([readFile(options.productsFile, 'utf8'), readFile(options.videosFile, 'utf8')]);
+  const plan = buildCsvCollection(options.rows?.products ?? readCollectedCsv(productsCsv), options.rows?.videos ?? readCollectedCsv(videosCsv), options.workspaceId, undefined, dataPeriod, options.rows?.confirmedEmpty);
   const collectionBatchId = createHash('sha256').update(dataPeriod).update('\0').update(productsCsv).update('\0').update(videosCsv).digest('hex');
-  for (const entry of [...plan.items, ...plan.videos]) Object.assign(entry.metadata, { collectionBatchId, collectionSourceFiles: { products: options.productsFile, videos: options.videosFile } });
+  for (const entry of [...plan.items, ...plan.videos]) Object.assign(entry.metadata, {
+    collectionBatchId,
+    collectionRunId: options.collectionRunId,
+    collectionSourceFiles: { products: options.productsFile, videos: options.videosFile },
+  });
   for (const item of plan.items) item.metadata.csvPeriods = { [dataPeriod]: productPeriodSnapshot(item) };
   for (const video of plan.videos) Object.assign(video.metadata, { csvPeriods: { [dataPeriod]: videoPeriodSnapshot(video) } });
   const summary = { dataPeriod, collectionBatchId, products: plan.items.length, videos: plan.videos.length, categories: plan.categories, productsWithoutVideos: plan.productsWithoutVideos };
-  return withTransaction(async (client) => {
+  const transaction = options.client
+    ? async <T>(callback: (client: PoolClient) => Promise<T>): Promise<T> => callback(options.client!)
+    : withTransaction;
+  const result = await transaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`creator-import:${options.workspaceId}`]);
     const workspace = await client.query('SELECT name FROM workspaces WHERE id=$1', [options.workspaceId]);
     if (!workspace.rowCount) throw new Error('Workspace not found');
     if (options.dryRun) return { dryRun: true, workspace: workspace.rows[0].name, ...summary };
-    const products = await client.query('SELECT * FROM products WHERE workspace_id=$1 ORDER BY id FOR UPDATE', [options.workspaceId]);
-    const videos = await client.query('SELECT * FROM video_materials WHERE workspace_id=$1 ORDER BY id FOR UPDATE', [options.workspaceId]);
-    const metrics = await client.query('SELECT * FROM product_metrics WHERE workspace_id=$1 ORDER BY id', [options.workspaceId]);
-    const settings = await client.query("SELECT * FROM workspace_settings WHERE workspace_id=$1 AND section='data-sources' FOR UPDATE", [options.workspaceId]);
-    const backupPath = join(options.backupDirectory, `buyin-csv-${Date.now()}.json`);
-    await mkdir(options.backupDirectory, { recursive: true });
-    await writeFile(backupPath, JSON.stringify({ workspaceId: options.workspaceId, products: products.rows, videos: videos.rows, productMetrics: metrics.rows, settings: settings.rows,
-      sources: [{ name: basename(options.productsFile), sha256: createHash('sha256').update(productsCsv).digest('hex'), content: productsCsv }, { name: basename(options.videosFile), sha256: createHash('sha256').update(videosCsv).digest('hex'), content: videosCsv }] }, null, 2), { flag: 'wx' });
+    if (!options.client) {
+      await client.query('SELECT id FROM products WHERE workspace_id=$1 ORDER BY id FOR UPDATE', [options.workspaceId]);
+      await client.query('SELECT id FROM video_materials WHERE workspace_id=$1 ORDER BY id FOR UPDATE', [options.workspaceId]);
+    }
+    let cleanup: CleanupSummary = { products: 0, videos: 0, productMetrics: 0, assets: 0, objects: [] };
     if (options.replace) {
-      await client.query("UPDATE products SET status='archived',updated_at=now() WHERE workspace_id=$1 AND external_platform='doubao_search' AND status='active' AND (metadata->>'importedFrom'='final_products.json' OR metadata->>'collectionFormat' IN ('buyin-creator-v1','buyin-csv-v1')) AND COALESCE(metadata->>'selectionMode','creator')='creator'", [options.workspaceId]);
-      await client.query("UPDATE video_materials SET metadata=metadata || jsonb_build_object('archivedAt',now()),updated_at=now() WHERE workspace_id=$1 AND metadata->>'collectionFormat'=$2 AND asset_id IS NULL", [options.workspaceId, CSV_COLLECTION_FORMAT]);
+      cleanup = await removeStalePeriod(
+        client,
+        options.workspaceId,
+        dataPeriod,
+        plan.items.map((item) => String(item.metadata.productId)),
+        plan.videos.map((video) => `${video.productSourceId}:${video.sourceVideoId}`),
+        options.primaryCategoryIds ?? [],
+      );
     }
     const productIds = new Map<string, string>();
     for (const item of plan.items) productIds.set(String(item.metadata.productId), await upsertProduct(client, options.workspaceId, item));
+    const coverTargets = new Map<string, ImportedVideoCover>();
     for (const video of plan.videos) {
-      await client.query(`INSERT INTO video_materials(workspace_id,product_id,title,source_platform,creator_name,views,conversion_rate,duration_seconds,metadata,review_status)
+      const saved = await client.query<{ id: string }>(`INSERT INTO video_materials(workspace_id,product_id,title,source_platform,creator_name,views,conversion_rate,duration_seconds,metadata,review_status)
         VALUES($1,$2,$3,'抖音',$4,$5,$6,$7,$8::jsonb,'pending')
         ON CONFLICT (workspace_id,product_id,(metadata->>'sourceVideoId')) WHERE metadata->>'collectionFormat'='buyin-csv-v1'
         DO UPDATE SET title=EXCLUDED.title,creator_name=EXCLUDED.creator_name,views=EXCLUDED.views,conversion_rate=EXCLUDED.conversion_rate,
@@ -173,12 +346,31 @@ export async function importBuyinCsv(options: { productsFile: string; videosFile
               THEN ARRAY['coverUrl'] ELSE ARRAY[]::text[] END))-'archivedAt') ||
           jsonb_build_object('csvPeriods',COALESCE(video_materials.metadata->'csvPeriods','{}'::jsonb) || (EXCLUDED.metadata->'csvPeriods')) ||
           CASE WHEN video_materials.asset_id IS NOT NULL AND video_materials.metadata->>'mediaValidated'='true'
-          THEN jsonb_build_object('mediaValidated',true,'downloadStatus','downloaded') ELSE '{}'::jsonb END,updated_at=now()`,
+          THEN jsonb_build_object('mediaValidated',true,'downloadStatus','downloaded') ELSE '{}'::jsonb END,updated_at=now()
+        RETURNING id`,
       [options.workspaceId, productIds.get(video.productSourceId), video.title, video.creatorName, video.views, video.conversionRate ?? 0, Math.round(video.durationSeconds), JSON.stringify(video.metadata)]);
+      const materialId = saved.rows[0]?.id;
+      if (materialId && typeof video.metadata.coverUrl === 'string' && video.metadata.coverUrl.trim()) {
+        coverTargets.set(materialId, { materialId, sourceVideoId: video.sourceVideoId, sourceCoverUrl: video.metadata.coverUrl });
+      }
     }
     await client.query(`INSERT INTO workspace_settings(workspace_id,section,values) VALUES($1,'data-sources',$2::jsonb)
       ON CONFLICT(workspace_id,section) DO UPDATE SET values=workspace_settings.values || EXCLUDED.values,updated_at=now()`,
     [options.workspaceId, JSON.stringify({ legacyVideoCatalogueEnabled: false, buyinCsvImportedAt: new Date().toISOString(), buyinCsvProducts: plan.items.length, buyinCsvVideos: plan.videos.length })]);
-    return { dryRun: false, workspace: workspace.rows[0].name, ...summary, backupPath };
+    return { workspace: workspace.rows[0].name, cleanup, coverTargets: [...coverTargets.values()], ...summary };
   });
+  if ('dryRun' in result) return result;
+  // Streaming callers own the commit; cover network work must not precede it.
+  if (options.client) return { dryRun: false, ...result };
+  const storage = getObjectStorage();
+  const deletionResults = await Promise.all(result.cleanup.objects.map((object) => storage.deleteObject(object.bucket, object.objectKey)));
+  const deletedObjectCount = deletionResults.filter(Boolean).length;
+  if (deletedObjectCount !== result.cleanup.objects.length) throw new Error('CSV_STALE_OBJECT_DELETE_FAILED');
+  const covers = await cacheImportedVideoCovers(options.workspaceId, result.coverTargets);
+  return {
+    dryRun: false,
+    ...result,
+    covers,
+    cleanup: { ...result.cleanup, objectFilesDeleted: deletedObjectCount, objectFilesPending: result.cleanup.objects.length - deletedObjectCount },
+  };
 }

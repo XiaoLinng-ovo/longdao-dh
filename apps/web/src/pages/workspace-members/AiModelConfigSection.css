@@ -1,0 +1,261 @@
+.app .ai-model-config-section .card-header {
+  align-items: flex-start;
+}
+
+.app .ai-model-config-section .card-header p {
+  margin: 5px 0 0;
+  color: #6b7280;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.app .ai-model-config-form {
+  display: grid;
+  gap: 16px;
+  padding: 2px 0 18px;
+}
+
+.app .ai-model-config-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.app .ai-model-config-field {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  color: #4b5563;
+  font-size: 12px;
+}
+
+.app .ai-model-config-field > span {
+  font-weight: 600;
+}
+
+.app .ai-model-config-field input,
+.app .ai-model-config-field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid #d8dde3;
+  border-radius: 6px;
+  background: #fff;
+  color: #1f2937;
+  outline: none;
+}
+
+.app .ai-model-config-field input:focus,
+.app .ai-model-config-field select:focus {
+  border-color: #0f9f8a;
+  box-shadow: 0 0 0 3px rgb(15 159 138 / 10%);
+}
+
+.app .ai-model-config-model-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.app .ai-model-config-model-control > :first-child {
+  flex: 1 1 auto;
+}
+
+.app .ai-model-config-inline-action {
+  flex: 0 0 auto;
+  min-height: 38px;
+}
+
+.app .ai-model-config-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #e5e7eb;
+}
+
+.app .ai-model-config-checks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  min-width: 0;
+  color: #4b5563;
+  font-size: 12px;
+}
+
+.app .ai-model-config-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.app .ai-model-config-checks > span {
+  color: #8a8a8f;
+}
+
+.app .ai-model-config-form-actions,
+.app .ai-model-config-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.app .ai-model-config-form-actions {
+  justify-content: flex-end;
+  flex: 0 0 auto;
+}
+
+.app .ai-model-config-model-hint,
+.app .ai-model-config-message {
+  margin-top: 12px;
+  padding: 9px 11px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.app .ai-model-config-model-hint {
+  border: 1px solid #dce9e6;
+  background: #f5faf8;
+  color: #4b635c;
+}
+
+.app .ai-model-config-message {
+  border: 1px solid #cfe8df;
+  background: #f0faf6;
+  color: #0b7c6c;
+}
+
+.app .ai-model-config-message.is-error {
+  border-color: #f1c7ca;
+  background: #fff7f7;
+  color: #b4232c;
+}
+
+.app .ai-model-config-table-panel > table {
+  min-width: 860px;
+  table-layout: fixed;
+}
+
+.app .ai-model-config-table-panel th:first-child { width: 24%; }
+.app .ai-model-config-table-panel th:nth-child(2) { width: 18%; }
+.app .ai-model-config-table-panel th:nth-child(3) { width: 26%; }
+.app .ai-model-config-table-panel th:last-child { width: 32%; }
+
+.app .ai-model-config-table-panel td {
+  vertical-align: middle;
+}
+
+.app .ai-model-config-identity,
+.app .ai-model-config-model {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.app .ai-model-config-identity strong {
+  color: #1f2937;
+  font-size: 13px;
+}
+
+.app .ai-model-config-identity code,
+.app .ai-model-config-model > code {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: #5f6b76;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app .ai-model-config-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.app .ai-model-config-tags span {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #64748b;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.app .ai-model-config-tags .is-enabled { background: #eaf8f1; color: #087f5b; }
+.app .ai-model-config-tags .is-disabled { background: #f3f4f6; color: #6b7280; }
+.app .ai-model-config-tags .is-default { background: #fff4e8; color: #b45309; }
+
+.app .ai-model-config-connection {
+  min-height: 22px;
+  color: #6b7280;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.app .ai-model-config-connection .is-idle { color: #9ca3af; }
+.app .ai-model-config-connection .is-testing { display: inline-flex; align-items: center; gap: 6px; color: #2563eb; }
+.app .ai-model-config-connection .is-success { color: #087f5b; }
+.app .ai-model-config-connection .is-warning { color: #a15c00; }
+.app .ai-model-config-connection .is-error { color: #b4232c; }
+
+.app .ai-model-config-remove {
+  color: #b4232c;
+}
+
+.app .ai-model-config-spinner {
+  animation: ai-model-config-spin 0.9s linear infinite;
+}
+
+@keyframes ai-model-config-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 900px) {
+  .app .ai-model-config-form-footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .app .ai-model-config-form-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 680px) {
+  .app .ai-model-config-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app .ai-model-config-model-control {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .app .ai-model-config-inline-action,
+  .app .ai-model-config-form-actions .btn {
+    width: 100%;
+  }
+
+  .app .ai-model-config-form-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .app .ai-model-config-checks > span {
+    flex-basis: 100%;
+  }
+}

@@ -6,7 +6,6 @@ import { ok } from '../../types.js';
 import { videoSettings } from '../fission-original.js';
 import { accountForWorkspace, createQuote, freeGenerationAccess, grantCredits, isPlatformBillingOperator, requireOwner,
   requirePlatformBillingOperator, type TaskSpecification } from './service.js';
-import { ordinaryVideoDuration, videoTrialUsage } from '../video-trial.js';
 
 const text = { type: 'string', minLength: 1, maxLength: 500, pattern: '.*\\S.*' };
 const key = { type: 'string', minLength: 1, maxLength: 128, pattern: '.*\\S.*' };
@@ -36,7 +35,7 @@ export async function registerBillingRoutes(app: FastifyInstance) {
     return ok(request, await withTransaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const account = await accountForWorkspace(client, user.workspaceId);
-      const videoAllowance = await videoTrialUsage(client, user.id, user.workspaceId);
+      const videoAllowance = null;
       const freeGeneration = await freeGenerationAccess(client, user, account);
       const products = (await client.query(`SELECT id,name,price_fen AS "priceFen",credits,plan_code AS "planCode",duration_days AS "durationDays"
         FROM billing_products WHERE enabled=true ORDER BY price_fen,id`)).rows;
@@ -67,9 +66,10 @@ export async function registerBillingRoutes(app: FastifyInstance) {
     const user = await workspaceUser(request, writerRoles);
     const input = { ...request.body, parameters: { ...request.body.parameters } };
     if (input.parameters.renderMode === 'ai-original' && input.type !== 'frame-analysis') {
-      input.parameters.durationSeconds = (await videoSettings(user.workspaceId)).durationSeconds;
+      const settings = await videoSettings(user.workspaceId);
+      input.parameters.durationSeconds = settings.durationSeconds;
+      input.parameters.size = settings.size;
     }
-    if (user.role !== 'platform_admin' && input.type !== 'frame-analysis') input.parameters.durationSeconds = ordinaryVideoDuration;
     return ok(request, await withTransaction(client => createQuote(client, user, input)));
   });
 

@@ -29,6 +29,24 @@ describe('workspace catalogue reset', () => {
     expect(await api.videos.list(filters)).toHaveLength(buyinHotVideos.length);
   });
 
+  it('does not revive undated legacy videos for an explicit period', async () => {
+    const fetchImpl = vi.fn().mockImplementation(async () => response({ items: [] }));
+    const api = createServerApi({ baseUrl: 'https://api.test', fetchImpl });
+
+    expect(await api.videos.list({ ...filters, period: '近7天' })).toEqual([]);
+    expect(await api.videos.list({ ...filters, period: '近30天' })).toEqual([]);
+  });
+
+  it('does not treat legacy videos with unknown duration as short videos', async () => {
+    const fetchImpl = vi.fn().mockImplementation(async () => response({ items: [] }));
+    const api = createServerApi({ baseUrl: 'https://api.test', fetchImpl });
+
+    for (const duration of ['15秒以内', '15-30秒', '30-60秒', '60秒以上']) {
+      expect(await api.videos.list({ ...filters, period: '全部周期', duration })).toEqual([]);
+    }
+    expect(await api.videos.list({ ...filters, period: '全部周期', duration: '全部时长' })).toHaveLength(buyinHotVideos.length);
+  });
+
   it('does not revive the legacy catalogue when the workspace API is unavailable', async () => {
     const fetchImpl = vi.fn().mockRejectedValue(new Error('Service unavailable'));
     const api = createServerApi({ baseUrl: 'https://api.test', fetchImpl });

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError, workspaceUser, writerRoles, uuidSchema, idParams, pageProperties, pageResult, audit } from '../infrastructure/http.js';
 import { S3CompatibleStorage } from '../infrastructure/storage.js';
+import { storageOperationError } from '../infrastructure/storage-errors.js';
 import { fail, ok } from '../types.js';
 import { sendMediaPreview, type PreviewObject } from '../infrastructure/media-response.js';
 
@@ -156,7 +157,7 @@ export async function registerAssetRoutes(app: FastifyInstance) {
       await storage.putObject({ objectKey, body: bytes, mimeType });
     } catch (error) {
       request.log.error({ ...context, err: error }, 'Product image storage upload failed');
-      throw new HttpError(503, 'STORAGE_UNAVAILABLE', '图片存储服务暂时不可用，请稍后重试');
+      throw storageOperationError(error);
     }
     let asset;
     try {
@@ -178,7 +179,7 @@ export async function registerAssetRoutes(app: FastifyInstance) {
     const body = request.body ?? {};
     if (!body.assetType || !body.mimeType || !body.objectKey) {
       reply.code(400);
-      return { data: null, error: { code: 'INVALID_ASSET_REQUEST', message: 'assetType, mimeType and objectKey are required' }, requestId: request.requestId };
+      return { data: null, error: { code: 'INVALID_ASSET_REQUEST', message: '请填写素材类型、文件格式和上传路径' }, requestId: request.requestId };
     }
     try {
       const signed = await storage.createUploadUrl({ workspaceId: user.workspaceId, assetType: body.assetType, mimeType: body.mimeType, objectKey: `${user.workspaceId}/${body.objectKey.replace(/^\/+/, '')}` });
@@ -186,7 +187,7 @@ export async function registerAssetRoutes(app: FastifyInstance) {
     } catch (error) {
       request.log.error(error);
       reply.code(503);
-      return { data: null, error: { code: 'STORAGE_UNAVAILABLE', message: 'Object storage is not configured' }, requestId: request.requestId };
+      throw storageOperationError(error);
     }
   });
 
@@ -194,7 +195,7 @@ export async function registerAssetRoutes(app: FastifyInstance) {
     const user = await workspaceUser(request, writerRoles);
     const body = request.body;
     if (body.bucket !== storage.defaultBucket || !body.objectKey.startsWith(`${user.workspaceId}/`)) throw new HttpError(400, 'INVALID_ASSET_LOCATION', '素材必须使用当前工作空间的上传地址');
-    if (!await storage.headObject(body.bucket, body.objectKey)) throw new HttpError(409, 'ASSET_OBJECT_NOT_READY', '文件未上传成功，不能登记为可用素材');
+    if (!await storage.checkObject(body.bucket, body.objectKey).catch((error: unknown) => { throw storageOperationError(error); })) throw new HttpError(409, 'ASSET_OBJECT_NOT_READY', '文件未上传成功，不能登记为可用素材');
     const outcome = await registerUploadedAsset(user.workspaceId, user.id, body, request.requestId);
     reply.code(201);
     return ok(request, outcome);
@@ -229,13 +230,13 @@ export async function registerAssetRoutes(app: FastifyInstance) {
       [request.params.id, user.workspaceId]);
     if (!result?.rows[0]) throw new HttpError(404, 'ASSET_NOT_FOUND');
     try {
-      if (!await storage.headObject(result.rows[0].bucket, result.rows[0].object_key)) throw new HttpError(404, 'ASSET_OBJECT_NOT_FOUND', '素材文件已不存在，请重新上传');
+      if (!await storage.checkObject(result.rows[0].bucket, result.rows[0].object_key)) throw new HttpError(404, 'ASSET_OBJECT_NOT_FOUND', '素材文件已不存在，请重新上传');
       const signed = await storage.createDownloadUrl(result.rows[0].bucket, result.rows[0].object_key);
       return ok(request, signed);
     } catch (error) {
       if (error instanceof HttpError) throw error;
       reply.code(503);
-      return { data: null, error: { code: 'STORAGE_UNAVAILABLE', message: 'Object storage is not configured' }, requestId: request.requestId };
+      throw storageOperationError(error);
     }
   });
 
@@ -246,7 +247,7 @@ export async function registerAssetRoutes(app: FastifyInstance) {
     const requestedStatus = request.body.status;
     const asset = await withTransaction(async (client) => {
       const current = await lockActiveAsset(client, user.workspaceId, request.params.id);
-      if (requestedStatus === 'ready' && !await storage.headObject(current.bucket, current.object_key)) throw new HttpError(409, 'ASSET_OBJECT_NOT_READY', '文件不存在，不能标记为可用素材');
+      if (requestedStatus === 'ready' && !await storage.checkObject(current.bucket, current.object_key).catch((error: unknown) => { throw storageOperationError(error); })) throw new HttpError(409, 'ASSET_OBJECT_NOT_READY', '文件不存在，不能标记为可用素材');
       const updated = await client.query(
         `UPDATE assets
             SET status=$3, updated_at=now()

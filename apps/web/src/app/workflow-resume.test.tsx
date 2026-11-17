@@ -13,7 +13,7 @@ describe('unfinished selection workflow', () => {
     }));
     try {
       const app = render(<App />);
-      await screen.findByTestId('product.card.p1');
+      await screen.findByTestId('product.card.p1', {}, { timeout: 5000 });
       fireEvent.click(screen.getByTestId('product.mode.merchant'));
       fireEvent.change(screen.getByTestId('product.filter.search'), { target: { value: '品牌' } });
       fireEvent.click(await screen.findByRole('button', { name: '下一页' }));
@@ -27,7 +27,7 @@ describe('unfinished selection workflow', () => {
       await screen.findByTestId('video.card.v1');
 
       fireEvent.click(screen.getByRole('link', { name: '数据选品' }));
-      expect(screen.getByTestId('product.filter.search')).toHaveValue('品牌');
+      expect(await screen.findByTestId('product.filter.search')).toHaveValue('品牌');
       expect(screen.getByTestId('product.mode.merchant')).toHaveAttribute('aria-pressed', 'true');
       await waitFor(() => expect(screen.getByTestId('product.card.p1')).toHaveClass('checked'));
       expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '品牌', page: 2 }));

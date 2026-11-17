@@ -6,33 +6,53 @@ import type { Product } from '../../features/workspace/types';
 
 describe('ProductGrid', () => {
 
-  it.each(['buyin-creator-v1', 'feigua-merchant-v1'])('详情暂时隐藏采集诊断区块，保留其他详情及得分（%s）', (collectionFormat) => {
+  it.each(['creator', 'merchant'] as const)('按选品模式展示商品详情字段（%s）', (selectionMode) => {
     const product: Product = {
       id: 'hidden-diagnostics', name: '详情展示商品', category: '家居日用', subcategory: '', leafCategory: '',
       price: 99, gmv: 120000, sales: 300, growth: null, conversionRate: 8.5, score: 86.5,
       metadata: {
-        collectionFormat, brand: '保留品牌', productUrl: 'https://example.com/product',
+        collectionFormat: 'doubao_search', brand: '保留品牌', productUrl: 'https://example.com/product',
         shortVideoSalesTrend: { summary: '成交趋势上升', points: [] },
         scoring: { recentWeekShare: 0.5, recentWeekShareScore: 100 },
         rawCollection: { shopName: '不展示的采集店铺', videoDetailNote: '不展示的诊断说明', videoDetailStatus: 'pending',
           periodMetrics: { '7d': { settlement: '¥60万+' }, '30d': { settlement: '¥120万+' } } },
       },
     };
-    render(<ProductGrid products={[product]} selectedProductIds={[]} period="近7天" leaderboard="rank"
+    render(<ProductGrid products={[product]} selectionMode={selectionMode} selectedProductIds={[]} period="近7天" leaderboard="rank"
       loading={false} error="" total={1} page={1} totalPages={1} onPageChange={vi.fn()} onToggleProduct={vi.fn()} />);
     expect(screen.getByTestId('product.score.hidden-diagnostics')).toHaveTextContent('86.5');
     expect(screen.getByText('近周占比').parentElement).toHaveTextContent('50%');
     fireEvent.click(screen.getByRole('button', { name: '详情' }));
     const dialog = within(screen.getByRole('dialog'));
-    for (const heading of ['基础信息', '销售与转化', '短视频成交趋势', '采集信息']) {
+    expect(dialog.getByText('统计窗口').parentElement).toHaveTextContent('近7天');
+    for (const heading of ['基础信息', '销售与转化']) {
       expect(dialog.getByRole('heading', { name: heading })).toBeInTheDocument();
     }
     for (const text of ['本次达人采集', '评分依据与数据状态', '查看完整原始采集数据', '不展示的采集店铺', '不展示的诊断说明']) {
       expect(dialog.queryByText(text)).not.toBeInTheDocument();
     }
-    expect(dialog.getByText('保留品牌')).toBeInTheDocument();
-    expect(dialog.getByText('成交趋势上升')).toBeInTheDocument();
+    if (selectionMode === 'creator') {
+      for (const label of ['品牌', '短视频销售额', '短视频成交均价', '短视频近30天销售占比']) {
+        expect(dialog.queryByText(label, { exact: true })).not.toBeInTheDocument();
+      }
+      for (const heading of ['短视频成交趋势', '采集信息']) {
+        expect(dialog.queryByRole('heading', { name: heading })).not.toBeInTheDocument();
+      }
+      expect(dialog.queryByText('保留品牌')).not.toBeInTheDocument();
+      expect(dialog.queryByText('成交趋势上升')).not.toBeInTheDocument();
+    } else {
+      for (const label of ['品牌', '短视频销售额', '短视频成交均价', '短视频近30天销售占比']) {
+        expect(dialog.getByText(label, { exact: true })).toBeInTheDocument();
+      }
+      for (const heading of ['短视频成交趋势', '采集信息']) {
+        expect(dialog.getByRole('heading', { name: heading })).toBeInTheDocument();
+      }
+      expect(dialog.getByText('保留品牌')).toBeInTheDocument();
+      expect(dialog.getByText('成交趋势上升')).toBeInTheDocument();
+    }
     expect(dialog.getByText('86.5')).toBeInTheDocument();
+    expect(dialog.getByText('可信状态').parentElement).toHaveTextContent('来源数据，未独立核验');
+    expect(dialog.getByText('可信状态').parentElement).toHaveTextContent('未提供统计置信度');
     expect(dialog.getByRole('link', { name: '打开商品链接' })).toHaveAttribute('href', 'https://example.com/product');
     expect(product.metadata?.rawCollection).toHaveProperty('shopName', '不展示的采集店铺');
   });
@@ -197,7 +217,7 @@ describe('ProductGrid', () => {
   });});
 
 describe('ProductGrid creator collection', () => {
-  it('保留结算下限且不把曝光冒充播放，暂时隐藏采集区块及视频明细', () => {
+  it('保留结算下限，且隐藏达人详情中不适用的短视频与采集指标', () => {
     render(<ProductGrid products={[{
       id:'creator-product', name:'达人新采集商品', category:'服装', subcategory:'', leafCategory:'',
       price:109, gmv:null, sales:256, growth:null, conversionRate:null, settlement:null,
@@ -205,7 +225,7 @@ describe('ProductGrid creator collection', () => {
         productExposureRaw:'9,624', creatorCount:50, declaredVideoCount:11, contentCountRaw:'62',
         rawCollection:{shopName:'采集店铺', shopScore:'87分', periodMetrics:{'7d':{settlement:'¥10万+',salesVolume:'256'},'30d':{settlement:'¥80万+',salesVolume:'9,156'}},
           videos7d:[{title:'真实原视频',videoUrl:'https://www.douyin.com/video/7683428705448968625',productSales:'5千+',productSettlement:'25万+',conversion:'7.5%~10%'},{title:'尚未采集链接的视频',creator:'真实达人',productSettlement:'10万+'}]}}
-    }]} selectedProductIds={[]} period="近7天" leaderboard="rank" loading={false} error="" total={1} page={1} totalPages={1} onPageChange={vi.fn()} onToggleProduct={vi.fn()} />);
+    }]} selectionMode="creator" selectedProductIds={[]} period="近7天" leaderboard="rank" loading={false} error="" total={1} page={1} totalPages={1} onPageChange={vi.fn()} onToggleProduct={vi.fn()} />);
     expect(screen.getByText('¥10万+')).toBeInTheDocument();
     expect(screen.queryByText('采集视频播放量')).not.toBeInTheDocument();
     for (const label of ['商品曝光数','带货内容数','视频列表总数']) expect(screen.queryByText(label)).not.toBeInTheDocument();
@@ -220,7 +240,13 @@ describe('ProductGrid creator collection', () => {
       expect(detail.queryByText(label)).not.toBeInTheDocument();
     }
     expect(detail.queryByRole('link', { name: '查看原视频：真实原视频' })).not.toBeInTheDocument();
-    expect(detail.getByText('采集视频播放量').parentElement).toHaveTextContent('-');
+    for (const label of ['品牌', '短视频销售额', '短视频成交均价', '短视频近30天销售占比', '采集视频播放量']) {
+      expect(detail.queryByText(label, { exact: true })).not.toBeInTheDocument();
+    }
+    for (const heading of ['短视频成交趋势', '采集信息']) {
+      expect(detail.queryByRole('heading', { name: heading })).not.toBeInTheDocument();
+    }
+    expect(detail.getByText('数据来源')).toBeInTheDocument();
     expect(detail.getByText('结算金额').parentElement).toHaveTextContent('¥10万+');
   });
 });
@@ -298,7 +324,7 @@ const referenceProduct = {
   id: 'reference-row', name: '截图布局商品', category: '食品饮料', subcategory: '方便食品', leafCategory: '方便面',
   price: 79, gmv: 416000, sales: 5266, settlement: 341000, commissionRate: 5.1, growth: 8.9, conversionRate: 4.9, score: 66.5,
   metadata: { brand: '示例品牌', rank: 2, recentMonthSettlementWan: 300, scoringUpdatedAt: '2026-10-16T01:02:03.000Z', scoringIndustry: '食品饮料',
-    rawCollection: { periodMetrics: { '7d': { settlement: '¥195万' }, '30d': { settlement: '¥300万' } } },
+    rawCollection: { periodMetrics: { '7d': { settlement: '¥195万' }, '30d': { settlement: '300万元' } } },
     scoring: { recentWeekShare: 0.65, recentWeekShareScore: 100, categorySettlementPerThousandPlays: 200, categoryEfficiencyRank: 11, categoryEfficiencyScore: 50 } },
 };
 
@@ -321,10 +347,10 @@ describe('ProductGrid reference-style rows', () => {
     expect(card).toHaveClass('product-list-card');
     expect(card.querySelectorAll('.product-primary-metrics > div')).toHaveLength(6);
     expect(card.querySelectorAll('.product-scoring-metrics > div')).toHaveLength(6);
-    for (const [label, value] of [['主图/价格','¥79'], ['GMV','¥416K'], ['销量','5,266件'], ['结算金额','¥341K'], ['佣金率','5.1%'], ['转化率','4.9%']]) {
+    for (const [label, value] of [['主图/价格','79元'], ['GMV','41.6万元'], ['销量','5,266件'], ['结算金额','34.1万元'], ['佣金率','5.1%'], ['转化率','4.9%']]) {
       expect(primary.getByText(label).parentElement).toHaveTextContent(value);
     }
-    for (const [label, value] of [['近月结算金额','¥300万'], ['近周占比','65%'], ['近周占比得分','100'], ['千次播放结算金额','¥200'], ['行业内效率排名','第11名'], ['千次播放结算得分','50']]) {
+    for (const [label, value] of [['近月结算金额','300万元'], ['近周占比','65%'], ['近周占比得分','100'], ['千次播放结算金额','200元'], ['行业内效率排名','第11名'], ['千次播放结算得分','50']]) {
       expect(scoring.getByText(label).parentElement).toHaveTextContent(value);
     }
     expect(screen.getByLabelText('当前榜单第2名')).toHaveTextContent('2');
@@ -341,11 +367,11 @@ describe('ProductGrid reference-style rows', () => {
   it('保留真实零值，隐藏负增长，缺失评分输入不使用其他字段替代', () => {
     renderReference({ ...referenceProduct, gmv: 0, sales: 0, settlement: 0, commissionRate: 0, growth: -8.9, conversionRate: 0, score: 0,
       metadata: { ...referenceProduct.metadata, scoring: { ...referenceProduct.metadata.scoring, recentWeekShare: 0, recentWeekShareScore: 0, categorySettlementPerThousandPlays: 0, categoryEfficiencyScore: 0 } } });
-    expect(screen.getByText('GMV').parentElement).toHaveTextContent('¥0');
+    expect(screen.getByText('GMV').parentElement).toHaveTextContent('0元');
     expect(screen.getByText('销量').parentElement).toHaveTextContent('0件');
-    expect(screen.getByText('结算金额').parentElement).toHaveTextContent('¥0');
+    expect(screen.getByText('结算金额').parentElement).toHaveTextContent('0元');
     expect(screen.getByText('近周占比').parentElement).toHaveTextContent('0%');
-    expect(screen.getByText('千次播放结算金额').parentElement).toHaveTextContent('¥0');
+    expect(screen.getByText('千次播放结算金额').parentElement).toHaveTextContent('0元');
     expect(screen.queryByText('-8.9%')).not.toBeInTheDocument();
     expect(screen.getByTestId('product.score.reference-row')).toHaveTextContent('0');
   });
@@ -361,21 +387,21 @@ describe('ProductGrid reference-style rows', () => {
     expect(screen.getByTestId('product.card.reference-row').textContent).not.toContain('（估算）');
   });
 
-  it('去掉卡片与详情中的估算标注，保持所有指标数值与来源说明', () => {
+  it('估算GMV在卡片与详情中明确标注，同时保留来源与金额口径', () => {
     renderReference({ ...referenceProduct, metadata: { ...referenceProduct.metadata,
       gmvCalculationMode: 'settlement_div_commission_estimate', rawCollection: {},
       scoring: { ...referenceProduct.metadata.scoring, estimatedFields: ['recentMonthSettlementWan', 'recentWeekSettlementWan', 'categorySettlementWan'] } } });
     const card = screen.getByTestId('product.card.reference-row');
-    expect(card.textContent).not.toContain('（估算）');
-    for (const [label, value] of [['GMV', '¥416K'], ['近月结算金额', '¥300万'], ['近周占比', '65%'], ['近周占比得分', '100'], ['千次播放结算金额', '¥200'], ['行业内效率排名', '第11名'], ['千次播放结算得分', '50']]) {
+    expect(card.textContent).toContain('GMV（估算）');
+    for (const [label, value] of [['GMV（估算）', '41.6万元'], ['近月结算金额', '300万元'], ['近周占比', '65%'], ['近周占比得分', '100'], ['千次播放结算金额', '200元'], ['行业内效率排名', '第11名'], ['千次播放结算得分', '50']]) {
       expect(within(card).getByText(label).parentElement).toHaveTextContent(label + value);
     }
-    expect(within(card).getByText('GMV').parentElement).toHaveAttribute('title', expect.stringContaining('仅为估算GMV'));
+    expect(within(card).getByText('GMV（估算）').parentElement).toHaveAttribute('title', expect.stringContaining('仅为估算GMV'));
     expect(screen.getByTestId('product.score.reference-row')).toHaveTextContent('加权综合得分66.5');
     fireEvent.click(screen.getByRole('button', { name: '详情' }));
     const dialog = screen.getByRole('dialog');
-    expect(dialog.textContent).not.toContain('估算');
-    expect(within(dialog).getByText('GMV').parentElement).toHaveTextContent('GMV¥41.6W');
+    expect(dialog.textContent).toContain('按结算金额与佣金率估算，非平台成交GMV');
+    expect(within(dialog).getByText('GMV（估算）').parentElement).toHaveTextContent('GMV（估算）41.6万元');
     expect(within(dialog).getByText('加权综合得分').parentElement).toHaveTextContent('加权综合得分66.5');
     expect(within(dialog).getByText('行业内效率排名').parentElement).toHaveTextContent('第11名');
     expect(within(dialog).getByText('评分更新时间（北京时间）').parentElement).toHaveTextContent('2026-10-16 09:02:03');

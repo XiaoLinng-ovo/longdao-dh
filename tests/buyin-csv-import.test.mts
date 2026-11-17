@@ -1,10 +1,11 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildCsvCollection, readCollectedCsv, importBuyinCsv } from '../apps/server/src/modules/product-selection/csv-importer.ts';
+import { projectCsvProduct, projectCsvVideo } from '../apps/server/src/modules/product-selection/csv-periods.ts';
 import { searchImportedProducts, importedFilterOptions } from '../apps/server/src/modules/product-selection/providers/imported-product-store.ts';
 import { scoreProductSelectionPool } from '../apps/server/src/modules/product-selection/scoring.ts';
 import { withTransaction, query, closeDatabase } from '../apps/server/src/infrastructure/postgres.ts';
@@ -12,6 +13,7 @@ import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { buildApp } from '../apps/server/src/app.ts';
 import { closeQueues } from '../apps/server/src/infrastructure/jobs/queues.ts';
 import { closeRedis } from '../apps/server/src/infrastructure/redis.ts';
+import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { getWorkspaceSettings, settingsSections } from '../apps/server/src/modules/settings/service.ts';
 
 const originalSharedWorkspaceId = process.env.PRODUCT_SELECTION_SHARED_WORKSPACE_ID;
@@ -30,6 +32,36 @@ const csv = (row: Record<string, string>) => Object.keys(row).join(',') + '\n' +
 
 test('CSV parser preserves BOM, quoted commas/newlines and large string IDs', () => {
   assert.deepEqual(readCollectedCsv('\uFEFF' + csv(video)), [video]);
+});
+
+test('CSV all-period view keeps aggregate rows and explicit periods project snapshots', () => {
+  const snapshots = {
+    '\u8fd130\u5929': {
+      title: 'Thirty days',
+      metrics: { sales: 30 },
+      metadata: { dataPeriod: '\u8fd130\u5929' },
+    },
+  };
+  const productRow = {
+    title: 'Aggregate product',
+    metrics: { sales: 1 },
+    metadata: { collectionFormat: 'buyin-csv-v1', dataPeriod: '\u8fd130\u5929', csvPeriods: snapshots },
+  };
+  const videoRow = {
+    title: 'Aggregate video',
+    creatorName: null,
+    views: 1,
+    conversionRate: 0,
+    durationSeconds: 1,
+    metadata: { collectionFormat: 'buyin-csv-v1', dataPeriod: '\u8fd130\u5929', csvPeriods: snapshots },
+  };
+
+  assert.strictEqual(projectCsvProduct(productRow, '\u5168\u90e8\u5468\u671f'), productRow);
+  assert.equal(projectCsvProduct(productRow, '\u8fd130\u5929')?.title, 'Thirty days');
+  assert.equal(projectCsvProduct(productRow, '\u8fd17\u5929'), null);
+  assert.strictEqual(projectCsvVideo(videoRow, '\u5168\u90e8\u5468\u671f'), videoRow);
+  assert.equal(projectCsvVideo(videoRow, '\u8fd130\u5929')?.title, 'Thirty days');
+  assert.equal(projectCsvVideo(videoRow, '\u8fd17\u5929'), null);
 });
 
 test('maps original ranges, source scores, units and publication timezone without inventing exact values', () => {
@@ -91,11 +123,11 @@ test('imports untitled videos using an ID label while preserving the missing sou
   assert.equal(buildCsvCollection([product], [video], randomUUID()).videos[0].metadata.titleMissing, false);
 });
 
-test('database import is repeatable, backed up, workspace-scoped and prevents approving link-only records', { skip: !process.env.DATABASE_URL }, async () => {
+test('database import is repeatable, workspace-scoped and prevents approving link-only records', { skip: !process.env.DATABASE_URL }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'buyin-csv-test-'));
   const organizationId = randomUUID(), workspaceId = randomUUID(), userId = randomUUID();
   const app = buildApp();
-  const options = { productsFile: join(directory, 'products.csv'), videosFile: join(directory, 'videos.csv'), workspaceId, backupDirectory: directory, replace: true, dataPeriod: '近30天' as const };
+  const options = { productsFile: join(directory, 'products.csv'), videosFile: join(directory, 'videos.csv'), workspaceId, replace: true, dataPeriod: '近30天' as const };
   try {
     await writeFile(options.productsFile, csv(product));
     await writeFile(options.videosFile, csv(video));
@@ -124,9 +156,8 @@ test('database import is repeatable, backed up, workspace-scoped and prevents ap
     assert.equal(rows[0].review_status, 'pending');
     assert.equal(rows[0].metadata.coverAssetId, coverAssetId);
     assert.equal(rows[0].metadata.coverUrl, storedCoverUrl);
-    assert.ok('backupPath' in first);
-    const backup = JSON.parse(await readFile(first.backupPath!, 'utf8'));
-    assert.equal(backup.sources.length, 2);
+    assert.equal(first.cleanup.products, 0);
+    assert.equal(first.cleanup.videos, 0);
     const products = await searchImportedProducts({ workspaceId, page: 1, pageSize: 100, leaderboard: 'rank' });
     assert.equal(products?.total, 1);
     assert.equal(products?.items[0].score, 70);
@@ -237,7 +268,9 @@ test('database import is repeatable, backed up, workspace-scoped and prevents ap
     const weekOnlyVideo = { ...video, 商品ID: '444', 视频ID: '7000000000000000001', 视频链接: 'https://www.douyin.com/video/7000000000000000001' };
     await writeFile(options.productsFile, csv(weekProduct) + '\n' + csv(weekOnly).split('\n').slice(1).join('\n'));
     await writeFile(options.videosFile, csv(weekVideo) + '\n' + csv(weekOnlyVideo).split('\n').slice(1).join('\n'));
-    await importBuyinCsv({ ...options, replace: false, dataPeriod: '近7天' });
+    // A daily refresh of one leaderboard window must not archive the other
+    // window's independent snapshots.
+    await importBuyinCsv({ ...options, replace: true, dataPeriod: '近7天' });
     const weeks = (await search({ period: '近7天' }))!.items;
     const months = (await search({ period: '近30天' }))!.items;
     assert.equal(weeks.length, 2);
@@ -272,6 +305,91 @@ test('database import is repeatable, backed up, workspace-scoped and prevents ap
     await app.close();
     await withTransaction(async (client) => {
       for (const table of ['outbox_events', 'video_materials', 'product_metrics', 'products', 'workspace_settings', 'sessions', 'memberships']) await client.query(`DELETE FROM ${table} WHERE workspace_id=$1`, [workspaceId]);
+      await client.query('DELETE FROM workspaces WHERE id=$1', [workspaceId]);
+      await client.query('DELETE FROM organizations WHERE id=$1', [organizationId]);
+      await client.query('DELETE FROM users WHERE id=$1', [userId]);
+    });
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('replacement deletes orphaned snapshots and media, while preserving shared and referenced records', { skip: !process.env.DATABASE_URL }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'buyin-csv-prune-'));
+  const organizationId = randomUUID(), workspaceId = randomUUID(), userId = randomUUID();
+  const productsFile = join(directory, 'products.csv'), videosFile = join(directory, 'videos.csv');
+  const csvRows = (rows: Record<string, string>[]) => rows.map((row, index) => index === 0 ? csv(row) : csv(row).slice(csv(row).indexOf('\n') + 1)).join('\n');
+  const second = { ...product, 商品ID: '555', 商品标题: 'Referenced' };
+  const deleted = { ...product, 商品ID: '666', 商品标题: 'Remove me' };
+  const shared = { ...product, 商品ID: '777', 商品标题: 'Seven day only' };
+  const videoFor = (item: Record<string, string>, id: string) => ({ ...video, 商品ID: item.商品ID, 商品标题: item.商品标题, 视频ID: id, 视频链接: `https://www.douyin.com/video/${id}` });
+  const firstVideos = [video, videoFor(second, '7000000000000000002'), videoFor(deleted, '7000000000000000003')];
+  const deletedObjects: string[] = [];
+  const objectDeletion = t.mock.method(getObjectStorage(), 'deleteObject', async (bucket, objectKey) => {
+    deletedObjects.push(`${bucket}/${objectKey}`);
+    return true;
+  });
+  try {
+    await withTransaction(async (client) => {
+      await client.query('INSERT INTO organizations(id,name) VALUES($1,$2)', [organizationId, 'CSV prune']);
+      await client.query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspaceId, organizationId, 'CSV prune']);
+      await client.query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [userId, userId + '@prune.invalid', 'CSV prune']);
+    });
+    await writeFile(productsFile, csvRows([product, second, deleted]));
+    await writeFile(videosFile, csvRows(firstVideos));
+    await importBuyinCsv({ productsFile, videosFile, workspaceId, dataPeriod: '近30天', replace: true });
+
+    const staleVideo = (await query<{ id: string }>(`SELECT id FROM video_materials WHERE workspace_id=$1 AND metadata->>'sourceProductId'=$2`, [workspaceId, deleted.商品ID]))!.rows[0].id;
+    const staleAssetId = randomUUID(), staleCoverId = randomUUID();
+    await withTransaction(async (client) => {
+      await client.query(`INSERT INTO assets(id,workspace_id,bucket,object_key,asset_type,mime_type,byte_size,status)
+        VALUES($1,$2,'prune-test','stale-video.mp4','video','video/mp4',1,'ready'),($3,$2,'prune-test','stale-cover.jpg','thumbnail','image/jpeg',1,'ready')`, [staleAssetId, workspaceId, staleCoverId]);
+      await client.query('UPDATE assets SET source_asset_id=$1 WHERE id=$2', [staleAssetId, staleCoverId]);
+      await client.query(`UPDATE video_materials SET asset_id=$1,metadata=metadata || $2::jsonb WHERE id=$3 AND workspace_id=$4`,
+        [staleAssetId, JSON.stringify({ coverAssetId: staleCoverId }), staleVideo, workspaceId]);
+      const referenced = await client.query<{ productId: string; videoId: string }>(`SELECT p.id AS "productId",v.id AS "videoId" FROM products p
+        JOIN video_materials v ON v.product_id=p.id AND v.workspace_id=p.workspace_id
+        WHERE p.workspace_id=$1 AND p.external_id=$2`, [workspaceId, `doubao-baiying:csv:${second.商品ID}`]);
+      await client.query(`INSERT INTO generation_tasks(workspace_id,product_id,video_id,task_type,idempotency_key)
+        VALUES($1,$2,$3,'video_generation',$4)`, [workspaceId, referenced.rows[0].productId, referenced.rows[0].videoId, randomUUID()]);
+    });
+
+    await writeFile(productsFile, csv(product));
+    await writeFile(videosFile, csv(video));
+    const replaced = await importBuyinCsv({ productsFile, videosFile, workspaceId, dataPeriod: '近30天', replace: true });
+    assert.equal(replaced.cleanup.products, 1);
+    assert.equal(replaced.cleanup.videos, 1);
+    assert.equal(replaced.cleanup.assets, 2);
+    assert.equal(deletedObjects.length, 2);
+    assert.equal((await query('SELECT count(*)::int AS count FROM products WHERE workspace_id=$1 AND external_id=$2', [workspaceId, `doubao-baiying:csv:${deleted.商品ID}`]))!.rows[0].count, 0);
+    assert.equal((await query('SELECT count(*)::int AS count FROM video_materials WHERE workspace_id=$1 AND metadata->>\'sourceProductId\'=$2', [workspaceId, deleted.商品ID]))!.rows[0].count, 0);
+    assert.equal((await query('SELECT count(*)::int AS count FROM assets WHERE workspace_id=$1 AND id=ANY($2::uuid[])', [workspaceId, [staleAssetId, staleCoverId]]))!.rows[0].count, 0);
+    const retained = (await query<{ status: string; metadata: Record<string, unknown>; archivedAt: string | null }>(`SELECT p.status,p.metadata,v.metadata->>'archivedAt' AS "archivedAt" FROM products p
+      JOIN video_materials v ON v.product_id=p.id AND v.workspace_id=p.workspace_id
+      WHERE p.workspace_id=$1 AND p.external_id=$2`, [workspaceId, `doubao-baiying:csv:${second.商品ID}`]))!.rows[0];
+    assert.equal(retained.status, 'archived');
+    assert.equal(retained.archivedAt === null, false);
+    assert.equal('csvPeriods' in retained.metadata, false);
+
+    const sharedVideo = videoFor(shared, '7000000000000000004');
+    await writeFile(productsFile, csvRows([product, shared]));
+    await writeFile(videosFile, csvRows([video, sharedVideo]));
+    await importBuyinCsv({ productsFile, videosFile, workspaceId, dataPeriod: '近7天', replace: true });
+    await writeFile(productsFile, csv(shared));
+    await writeFile(videosFile, csv(sharedVideo));
+    await importBuyinCsv({ productsFile, videosFile, workspaceId, dataPeriod: '近7天', replace: true });
+    const periodState = (await query<{ productPeriods: Record<string, unknown>; videoPeriods: Record<string, unknown> }>(`SELECT p.metadata->'csvPeriods' AS "productPeriods",v.metadata->'csvPeriods' AS "videoPeriods" FROM products p
+      JOIN video_materials v ON v.product_id=p.id AND v.workspace_id=p.workspace_id
+      WHERE p.workspace_id=$1 AND p.external_id=$2`, [workspaceId, `doubao-baiying:csv:${product.商品ID}`]))!.rows[0];
+    assert.deepEqual(Object.keys(periodState.productPeriods), ['近30天']);
+    assert.deepEqual(Object.keys(periodState.videoPeriods), ['近30天']);
+  } finally {
+    objectDeletion.mock.restore();
+    await withTransaction(async (client) => {
+      await client.query(`DELETE FROM generation_task_events
+        WHERE task_id IN (SELECT id FROM generation_tasks WHERE workspace_id=$1)`, [workspaceId]);
+      for (const table of ['generation_tasks', 'video_materials', 'product_metrics', 'assets']) await client.query(`DELETE FROM ${table} WHERE workspace_id=$1`, [workspaceId]);
+      await client.query('DELETE FROM products WHERE workspace_id=$1', [workspaceId]);
+      await client.query('DELETE FROM workspace_settings WHERE workspace_id=$1', [workspaceId]);
       await client.query('DELETE FROM workspaces WHERE id=$1', [workspaceId]);
       await client.query('DELETE FROM organizations WHERE id=$1', [organizationId]);
       await client.query('DELETE FROM users WHERE id=$1', [userId]);

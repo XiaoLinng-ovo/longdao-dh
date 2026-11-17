@@ -68,6 +68,7 @@ import type {
   AiModelConfig,
   AiModelConfigCreateInput,
   AiModelConfigUpdateInput,
+  AiModelConnectionTestResult,
   AiModelTestModelsInput,
   AiModelTestModelsResult,
   PlatformAdminUser,
@@ -153,6 +154,7 @@ export interface PlatformDataResourceMap {
     create(input: AiModelConfigCreateInput & MockRequestOptions): Promise<AiModelConfig>;
     update(id: string, input: AiModelConfigUpdateInput & MockRequestOptions): Promise<AiModelConfig>;
     remove(id: string, options?: MockRequestOptions): Promise<{ deleted: boolean; id: string }>;
+    testConnection(id: string, options?: MockRequestOptions): Promise<AiModelConnectionTestResult>;
     testModels(input: AiModelTestModelsInput & MockRequestOptions): Promise<AiModelTestModelsResult>;
   };
   campaigns: {
@@ -216,7 +218,7 @@ export interface PlatformDataResourceMap {
   assets: {
     list(options?: MockRequestOptions): Promise<PlatformAsset[]>;
     uploadUrl(input: PlatformAssetUploadInput): Promise<PlatformAssetUploadUrl>;
-    uploadVideo(file: File, productId: string, title: string): Promise<VideoMaterial>;
+    uploadVideo(file: File, productId: string | null, title: string, metadata?: Record<string, unknown>): Promise<VideoMaterial>;
     updateStatus(id: string, input: PlatformAssetStatusInput): Promise<PlatformAsset>;
   };
   workflows: {
@@ -360,6 +362,7 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
       create: (input) => api.aiModels.create(input),
       update: (id, input) => api.aiModels.update(id, input),
       remove: (id, options) => api.aiModels.remove(id, options),
+      testConnection: (id, options) => api.aiModels.testConnection(id, options),
       testModels: (input) => api.aiModels.testModels(input),
     },
     campaigns: {
@@ -423,7 +426,7 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
     assets: {
       list: (requestOptions) => api.assets.list(requestOptions),
       uploadUrl: (input) => api.assets.uploadUrl(input),
-      uploadVideo: (file, productId, title) => api.assets.uploadVideo(file, productId, title),
+      uploadVideo: (file, productId, title, metadata) => api.assets.uploadVideo(file, productId, title, metadata),
       updateStatus: (id, input) => api.assets.updateStatus(id, input),
     },
     workflows: {

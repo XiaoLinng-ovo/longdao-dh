@@ -2,6 +2,7 @@ import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCom
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { isManagedLocalStorage, withLocalStorageRecovery } from './local-storage.js';
 import { Readable } from 'node:stream';
+import { storageOperationError } from './storage-errors.js';
 
 export type AssetType = 'image' | 'video' | 'audio' | 'document' | 'thumbnail';
 
@@ -116,13 +117,13 @@ export class S3CompatibleStorage implements ObjectStorage {
     const bucket = request.bucket ?? this.bucket;
     const client = this.getClient();
     const body = request.body;
-    await withLocalStorageRecovery(() => client.send(new PutObjectCommand({
+    try { await withLocalStorageRecovery(() => client.send(new PutObjectCommand({
       Bucket: bucket,
       Key: request.objectKey,
       Body: body,
       ContentType: request.mimeType,
       CacheControl: request.cacheControl,
-    })));
+    }))); } catch (error) { throw storageOperationError(error); }
     const byteSize = typeof body === 'string' ? Buffer.byteLength(body) : body.byteLength;
     return { bucket, objectKey: request.objectKey, byteSize };
   }

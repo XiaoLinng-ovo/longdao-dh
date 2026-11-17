@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { buildApp } from '../apps/server/src/app.ts';
-import { withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
+import { withTransaction, query } from '../apps/server/src/infrastructure/postgres.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { closeRedis } from '../apps/server/src/infrastructure/redis.ts';
 import { billingTestDatabase } from './billing-test-database.mts';
@@ -50,18 +50,37 @@ test('video connection models are available for autofill without exposing creden
     assert.equal(initial.configId, '');
     assert.equal(initial.model, '');
     assert.equal(initial.canEdit, true);
-    for (const durationSeconds of [5, 15, 30, 45, 60, 120, 180]) {
+    const durations = [4, 5, 6, 7, 8, 9, 10, 11, 12];
+    assert.equal(initial.durationSeconds, 5);
+    assert.deepEqual(initial.allowedDurations, durations);
+    for (const durationSeconds of durations) {
       await call('PUT', admin.token, { configId, model: 'custom-video', size: '720x1280', durationSeconds });
       const saved = await call('GET', reader.token);
       assert.equal(saved.model, 'custom-video');
-      assert.equal(saved.durationSeconds, 5);
-      assert.deepEqual(saved.allowedDurations, [5]);
+      assert.equal(saved.durationSeconds, durationSeconds);
+      assert.deepEqual(saved.allowedDurations, durations);
+      assert.equal(saved.canEditParameters, true);
       assert.equal((await call('GET', admin.token)).durationSeconds, durationSeconds);
       assert.equal(saved.canEdit, false);
       assert.deepEqual(saved.connections, connections);
     }
-    await call('PUT', admin.token, { configId, model: 'minimax-h3', size: '720x1280', durationSeconds: 6 }, 400);
-    await call('PUT', reader.token, { configId, model: 'minimax-h3', size: '720x1280', durationSeconds: 30 }, 403);
+    for (const durationSeconds of [3, 13, 15, 30, 45, 60, 120, 180, 4.5]) {
+      await call('PUT', admin.token, { configId, model: 'minimax-h3', size: '720x1280', durationSeconds }, 400);
+      await call('PUT', reader.token, { size: '720x1280', durationSeconds }, 400);
+    }
+    for (const durationSeconds of durations) {
+      await call('PUT', reader.token, { size: '1280x720', durationSeconds });
+      const saved = await call('GET', reader.token);
+      assert.equal(saved.durationSeconds, durationSeconds);
+      assert.equal(saved.size, '1280x720');
+      assert.equal(saved.model, 'custom-video');
+    }
+    await call('PUT', reader.token, { configId, model: 'minimax-h3', size: '720x1280', durationSeconds: 5 }, 403);
+    await query(`UPDATE workspace_settings SET values=jsonb_set(values,'{providers,fission_video,publicConfig,durationSeconds}','30'::jsonb) WHERE workspace_id=$1 AND section='api-credentials'`, [workspaceId]);
+    assert.equal((await call('GET', admin.token)).durationSeconds, 5);
+    assert.equal((await call('GET', reader.token)).durationSeconds, 5);
+    const stored = await query<{ duration: number }>(`SELECT (values #>> '{providers,fission_video,publicConfig,durationSeconds}')::int AS duration FROM workspace_settings WHERE workspace_id=$1 AND section='api-credentials'`, [workspaceId]);
+    assert.equal(stored?.rows[0]?.duration, 30);
   } finally {
     await app?.close();
     await closeRedis();

@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { BUYIN_CATEGORIES, requireBuyinCategory } from '../apps/server/src/modules/buyin-categories.ts';
+import { validateProductBundle, type ProductBundle } from '../apps/server/src/modules/buyin-product-delivery.ts';
+import { normalizeBuyinCollectionConfig } from '../apps/server/src/modules/buyin-collection.ts';
+
+export const config = { ...normalizeBuyinCollectionConfig({ industries: '4', subcategories: '1000003282', productsPerTarget: 2, videosPerProduct: 1 }), deliveryMode: 'per-product-v1' as const };
+export function bundle(id = '123456'): ProductBundle {
+  const common = { '商品ID': id, '行业类目': '服装', '一级类目ID': '4', '二级类目': '服装', '二级类目ID': '1000003282' };
+  return { type: 'product', productId: id, periods: config.timeRanges.map((timeRange) => ({ timeRange, sourceExhausted: true, totalVideos: 1,
+    product: { ...common, '商品标题': '测试商品', '详情状态': 'OK', '价格': '19', '销量': '100' },
+    videos: [{ ...common, '视频ID': '987654', '视频链接': 'https://www.douyin.com/video/987654', '发布时间': '2026-11-01 10:00:00', '播放量': '100', '视频时长(秒)': '10' }],
+  })) };
+}
+
+test('only one approved second-level category is accepted, without fallback', () => {
+  assert.ok(BUYIN_CATEGORIES.length > 30);
+  assert.equal(new Set(BUYIN_CATEGORIES.map((c) => c.id)).size, BUYIN_CATEGORIES.length);
+  for (const input of [{}, { industries: 'all', subcategories: 'all' }, { industries: '4,7', subcategories: '1000003282' }, { industries: '7', subcategories: '1000003282' }, { industries: '4', subcategories: '自定义' }]) {
+    assert.throws(() => requireBuyinCategory(input), /BUYIN_CATEGORY_REQUIRED/);
+  }
+  assert.equal(requireBuyinCategory(config).id, config.subcategories);
+});
+
+test('bundle must include each selected period exactly once and never another category', () => {
+  assert.equal(validateProductBundle(bundle(), config).productId, '123456');
+  const missing = bundle(); missing.periods.pop();
+  assert.throws(() => validateProductBundle(missing, config));
+  const duplicate = bundle(); duplicate.periods[1].timeRange = '3';
+  assert.throws(() => validateProductBundle(duplicate, config));
+  const outside = bundle(); outside.periods[1].videos[0]['二级类目ID'] = '1000005069';
+  assert.throws(() => validateProductBundle(outside, config), /SCOPE_MISMATCH/);
+});
+
+test('incomplete or unconfirmed empty videos cannot be committed', () => {
+  const input = bundle(); input.periods[0].videos = []; input.periods[0].totalVideos = null;
+  assert.throws(() => validateProductBundle(input, config), /EMPTY_UNCONFIRMED/);
+  input.periods[0].sourceExhausted = false;
+  assert.throws(() => validateProductBundle(input, config), /VIDEO_INCOMPLETE/);
+  input.periods[0].sourceExhausted = true; input.periods[0].totalVideos = 0;
+  assert.equal(validateProductBundle(input, config).periods[0].videos.length, 0);
+});

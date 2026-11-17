@@ -11,7 +11,7 @@ import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { renderProductVideo } from '../apps/server/src/infrastructure/media-renderer.ts';
 import { importArchivedSourceVideo } from '../apps/server/src/modules/video-download-service.ts';
-import { loadArchiveCatalogue, syncProductVideoArchive } from '../apps/server/src/modules/product-video-archive.ts';
+import { loadArchiveCatalogue, pruneProductVideoArchiveCopies, syncProductVideoArchive } from '../apps/server/src/modules/product-video-archive.ts';
 import { scoreVideoMaterial } from '../apps/server/src/modules/video-scoring.ts';
 import { importBuyinCsv } from '../apps/server/src/modules/product-selection/csv-importer.ts';
 
@@ -48,7 +48,7 @@ test('product folders → real validated upload → original card playback, incr
     });
     await writeFile(productsFile, `商品ID,商品标题,行业类目,销量\n${productId},Archive product,家居日用,120\n${secondProduct},Empty product,食品饮料,10\n`);
     await writeFile(videosFile, `商品ID,商品标题,行业类目,视频ID,视频标题,视频链接,发布时间,播放量,视频时长(秒),下单转化率\n${productId},Archive product,家居日用,${firstVideo},Archive first,https://www.douyin.com/video/${firstVideo},2026-10-15 12:00:00,975,3,2.19%\n${productId},Archive product,家居日用,${secondVideo},Archive second,https://www.douyin.com/video/${secondVideo},2026-10-15 12:00:00,1299,3,1.20%\n`);
-    await importBuyinCsv({ productsFile, videosFile, workspaceId, backupDirectory: join(root, 'backups'), dataPeriod: '近30天' });
+    await importBuyinCsv({ productsFile, videosFile, workspaceId, dataPeriod: '近30天' });
     const catalogue = await loadArchiveCatalogue(workspaceId);
     assert.equal(catalogue.length, 2);
     assert.equal(catalogue.find(product => product.sourceProductId === secondProduct)!.videos.length, 0);
@@ -72,8 +72,14 @@ test('product folders → real validated upload → original card playback, incr
     await mkdir(downloads, { recursive: true });
     for (const videoId of [firstVideo, secondVideo]) await writeFile(join(downloads, videoId + '.mp4'), media.buffer);
     const options = { workspaceId, userId, root: join(root, 'archive'), localRoot: join(root, 'dysync'), upload: true, limit: 1 };
-    const first = await syncProductVideoArchive({ ...options, localRoot: undefined, dysyncUrl: `http://127.0.0.1:${address.port}` });
-    assert.equal(first.summary.uploaded, 1); assert.equal(first.summary.deferred, 1);
+    const firstProgress: string[] = [];
+    const first = await syncProductVideoArchive({
+      ...options,
+      localRoot: undefined,
+      dysyncUrl: `http://127.0.0.1:${address.port}`,
+      onProgress: (message) => firstProgress.push(message),
+    });
+    assert.equal(first.summary.uploaded, 1, firstProgress.join('\n')); assert.equal(first.summary.deferred, 1);
     assert.equal(downloadedFromDysync, 1, 'Download uses internal ID even when the original file uses a title');
     // Re-running with limit 1 skips the already uploaded file and advances to the second.
     const second = await syncProductVideoArchive(options);
@@ -93,7 +99,7 @@ test('product folders → real validated upload → original card playback, incr
     const assetCount = (await query<{count:string}>('SELECT count(*) FROM assets WHERE workspace_id=$1', [workspaceId]))!.rows[0].count;
     assert.equal(assetCount, '4');
     // A subsequent CSV refresh must not revert uploaded videos to link-only status.
-    await importBuyinCsv({ productsFile, videosFile, workspaceId, backupDirectory: join(root, 'backups'), dataPeriod: '近30天' });
+    await importBuyinCsv({ productsFile, videosFile, workspaceId, dataPeriod: '近30天' });
     const refreshed = (await query<any>('SELECT * FROM video_materials WHERE workspace_id=$1', [workspaceId]))!.rows;
     for (const video of refreshed) { assert.equal(video.metadata.mediaValidated, true); assert.equal(video.metadata.downloadStatus, 'downloaded'); assert.ok(video.asset_id); }
     const session = await createSession(userId, workspaceId);
@@ -113,19 +119,21 @@ test('product folders → real validated upload → original card playback, incr
     assert.equal(absentResponse.statusCode, 409);
     assert.equal(absentResponse.json().error.code, 'MATERIAL_OBJECT_MISSING');
     absent.mock.restore();
-    const list=await app.inject({method:'GET',url:'/api/v1/video-materials?page=1&pageSize=20',headers:{authorization:'Bearer '+session.token}});
+    const list=await app.inject({method:'GET',url:'/api/v1/video-materials?page=1&pageSize=20&productId='+encodeURIComponent(archiveProduct.productId),headers:{authorization:'Bearer '+session.token}});
     assert.equal(list.statusCode,200);
     for(const item of list.json().data.items){
-      assert.ok(item.previewUrl);assert.ok(item.coverUrl);
-      const image=await fetch(item.coverUrl);assert.equal(image.status,200);assert.match(image.headers.get('content-type')??'',/image\/jpeg/);
+      assert.ok(item.previewUrl, `missing preview URL: ${JSON.stringify({ id:item.id, assetId:item.assetId, metadata:item.metadata })}`);
+      assert.ok(item.coverUrl, `missing cover URL: ${JSON.stringify({ id:item.id, assetId:item.assetId, metadata:item.metadata })}`);
+      const image=await app.inject({method:'GET',url:item.coverUrl,headers:{authorization:'Bearer '+session.token}});
+      assert.equal(image.statusCode,200);assert.match(image.headers['content-type']??'',/image\/jpeg/);
     }
     const playback = await app.inject({ method: 'GET', url: preview.previewUrl,
       headers: { authorization: 'Bearer ' + session.token, range: 'bytes=0-63' } });
     assert.equal(playback.statusCode, 206); assert.equal(playback.rawPayload.byteLength, 64);
     await writeFile(videosFile, (await readFile(videosFile, 'utf8')).replace(',975,3,', ',875,3,'));
-    await importBuyinCsv({ productsFile, videosFile, workspaceId, backupDirectory: join(root, 'backups'), dataPeriod: '近7天' });
+    await importBuyinCsv({ productsFile, videosFile, workspaceId, dataPeriod: '近7天' });
     for (const [period, expected] of [['近7天', 875], ['近30天', 975]] as const) {
-      const result = await app.inject({ method: 'GET', url: '/api/v1/video-materials?period=' + encodeURIComponent(period), headers: { authorization: 'Bearer ' + session.token } });
+      const result = await app.inject({ method: 'GET', url: '/api/v1/video-materials?period=' + encodeURIComponent(period) + '&productId=' + encodeURIComponent(archiveProduct.productId), headers: { authorization: 'Bearer ' + session.token } });
       assert.equal(result.statusCode, 200, result.body);
       const item = result.json().data.items.find(row => row.id === sources[0].sourceId);
       assert.equal(item.views, expected);
@@ -136,6 +144,24 @@ test('product folders → real validated upload → original card playback, incr
     }
     const keys = (await query<any>('SELECT object_key FROM assets WHERE workspace_id=$1', [workspaceId]))!.rows;
     for (const row of keys) assert.ok(row.object_key.startsWith(`${workspaceId}/products/${archiveProduct.productId}/videos/`));
+    const archiveRoot = join(root, 'archive');
+    const activeProductFolder = join(archiveRoot, productId);
+    const staleProductFolder = join(archiveRoot, '3815009478923911299');
+    const unrelatedFolder = join(archiveRoot, 'operator-notes');
+    await mkdir(staleProductFolder, { recursive: true });
+    await mkdir(unrelatedFolder, { recursive: true });
+    await writeFile(join(activeProductFolder, '7600000000000000099.mp4'), media.buffer);
+    await writeFile(join(activeProductFolder, '7600000000000000099.jpg'), Buffer.from('stale cover'));
+    await writeFile(join(staleProductFolder, '7600000000000000100.mp4'), media.buffer);
+    await writeFile(join(unrelatedFolder, 'keep.txt'), 'not platform media');
+    const pruned = await pruneProductVideoArchiveCopies(workspaceId, archiveRoot);
+    assert.equal(pruned.products, 1);
+    assert.equal(pruned.videos, 1);
+    assert.equal(pruned.covers, 1);
+    await assert.rejects(() => readFile(join(activeProductFolder, '7600000000000000099.mp4')));
+    await assert.rejects(() => readFile(join(activeProductFolder, '7600000000000000099.jpg')));
+    await assert.rejects(() => readFile(join(staleProductFolder, '7600000000000000100.mp4')));
+    assert.equal(await readFile(join(unrelatedFolder, 'keep.txt'), 'utf8'), 'not platform media');
     await assert.rejects(() => importArchivedSourceVideo(otherWorkspaceId, userId, sources[0].sourceId, media.buffer), /写入权限/);
     // Bad files must never create a ready asset or change the original record.
     await query(`UPDATE video_materials SET asset_id=NULL,metadata=metadata || '{"mediaValidated":false,"downloadStatus":"link_only"}'::jsonb

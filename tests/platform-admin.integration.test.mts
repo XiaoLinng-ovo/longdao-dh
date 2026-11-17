@@ -7,9 +7,11 @@ import { query, withTransaction } from '../apps/server/src/infrastructure/postgr
 import { createSession } from '../apps/server/src/infrastructure/session.js';
 import { getConfiguredAiProvider } from '../apps/server/src/infrastructure/ai-providers/configured-provider.js';
 import { billingTestDatabase } from './billing-test-database.mts';
+import { createRegistrationVerificationCode, useTestEmailVerificationSecret } from './registration-email-verification-test-helper.mts';
 
 test('registration and platform administration', { skip: !process.env.DATABASE_URL, timeout: 120000 }, async t => {
   const dispose = await billingTestDatabase();
+  const restoreVerificationSecret = useTestEmailVerificationSecret();
   const previousRedis = process.env.REDIS_URL;
   const previousBilling = process.env.BILLING_REQUIRE_ACCOUNT;
   delete process.env.REDIS_URL;
@@ -44,13 +46,15 @@ test('registration and platform administration', { skip: !process.env.DATABASE_U
       await call(user, 'GET', '/api/v1/admin/ai-config', undefined, 403);
       await call(user, 'PUT', '/api/v1/admin/ai-config', { baseUrl: 'https://example.invalid', model: 'test' }, 403);
     });
-    await t.test('registration requires no verification or invitation and grants no admin role', async () => {
-      const payload = { email: 'direct@admin.invalid', password: 'test-password' };
+    await t.test('email-verified registration grants no admin role', async () => {
+      const email = 'direct@admin.invalid';
+      const verificationCode = await createRegistrationVerificationCode(email);
+      const payload = { email, password: 'test-password', verificationCode };
       const created = await call(null, 'POST', '/api/auth/register', payload);
       const membership = (await query('SELECT role FROM memberships WHERE user_id=$1', [created.user.id]))!.rows[0];
       assert.equal(membership.role, 'brand_operator');
       await call(null, 'POST', '/api/auth/register', payload, 409);
-      await call(null, 'POST', '/api/auth/register', { email: 'short@admin.invalid', password: 'short' }, 400);
+      await call(null, 'POST', '/api/auth/register', { email: 'short@admin.invalid', password: 'short', verificationCode: '123456' }, 400);
       const list = await call(admin, 'GET', '/api/v1/admin/users');
       assert.ok(list.items.some((entry: { id: string }) => entry.id === created.user.id));
     });
@@ -161,6 +165,7 @@ test('registration and platform administration', { skip: !process.env.DATABASE_U
   } finally {
     await app.close();
     await dispose();
+    restoreVerificationSecret();
     if (previousRedis === undefined) delete process.env.REDIS_URL; else process.env.REDIS_URL = previousRedis;
     if (previousBilling === undefined) delete process.env.BILLING_REQUIRE_ACCOUNT; else process.env.BILLING_REQUIRE_ACCOUNT = previousBilling;
   }

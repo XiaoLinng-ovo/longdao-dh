@@ -6,6 +6,7 @@ import { RoleProvider } from './features/auth/useRole';
 import { ServerHealthGate } from './features/system/ServerHealthGate';
 import { QueryClientProvider } from './app/providers/query-provider';
 import { ServerLogin } from './pages/auth/ServerLogin';
+import { BuildUpdateGuard } from './features/system/BuildUpdateGuard';
 
 const AuthenticatedApp = lazy(() => import('./app/AuthenticatedApp'));
 
@@ -18,5 +19,5 @@ function AppContent() {
 }
 
 export default function App() {
-  return <BrowserRouter><QueryClientProvider><ServerHealthGate><RoleProvider><AuthSessionProvider><AppContent /></AuthSessionProvider></RoleProvider></ServerHealthGate></QueryClientProvider></BrowserRouter>;
+  return <BrowserRouter><BuildUpdateGuard /><QueryClientProvider><ServerHealthGate><RoleProvider><AuthSessionProvider><AppContent /></AuthSessionProvider></RoleProvider></ServerHealthGate></QueryClientProvider></BrowserRouter>;
 }

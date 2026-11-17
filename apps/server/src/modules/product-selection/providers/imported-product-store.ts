@@ -1,6 +1,6 @@
 import { CREATOR_COLLECTION_FORMAT, creatorPeriodFields, parseCollectedNumber } from '../creator-importer.js';
 import { csvProductValues } from '../collected-values.js';
-import { projectCsvProduct } from '../csv-periods.js';
+import { catalogueProductMetadata, projectCsvProduct } from '../csv-periods.js';
 import { sharedCatalogueEnabled, sharedCatalogueWorkspaceId } from '../shared-catalogue.js';
 import { isDatabaseConfigured, query, withTransaction } from '../../../infrastructure/postgres.js';
 import type { PoolClient } from 'pg';
@@ -262,7 +262,7 @@ export function importedRowToProduct(row: ImportedRow, workspaceId: string, peri
   const creator = asObject(raw.creator);
   const appearances = asObject(raw.videoAppearances);
   const appearanceVideos = Array.isArray(appearances.videos) ? appearances.videos.map(asObject) : [];
-  const metadata = row.metadata;
+  const metadata = catalogueProductMetadata(row.metadata);
   const category = row.categoryPath[0] ?? asString(raw.category, '未分类');
   const rank = asNumber(first(raw.categoryRank, metadata.sourceRank, metadata.rank, raw.rank));
   const rawPrice = first(metadata.price, raw.price);
@@ -442,13 +442,14 @@ export async function searchImportedProducts(input: ProductSelectionFilters): Pr
   if (!isDatabaseConfigured()) return null;
   // The web client uses API period codes; snapshots and score caches use display labels.
   input = { ...input, period: input.period === '7d' ? '近7天' : input.period === '30d' ? '近30天' : input.period };
-  const { rows, scored, hasImportedRows } = await withTransaction(async (client) => {
+  const { rows, scored, hasImportedRows, hasModeRows } = await withTransaction(async (client) => {
     // Share the importer lock so a score snapshot never observes half an import.
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`creator-import:${input.workspaceId}`]);
     const importedRows = await loadVisibleImportedProductRows(input.workspaceId, client);
     const hasImportedRows = importedRows.length > 0;
+    const hasModeRows = importedRows.some(row => !input.selectionMode || (row.metadata.selectionMode ?? 'creator') === input.selectionMode);
     const rows = importedRows.flatMap(row => { const projected = projectCsvProduct(row, input.period); return projected ? [projected] : []; });
-    if (!rows.length) return { rows, scored: [], hasImportedRows };
+    if (!rows.length) return { rows, scored: [], hasImportedRows, hasModeRows };
     const scoreSection = input.period ? PRODUCT_SCORE_SETTINGS_SECTION + ':' + input.period : PRODUCT_SCORE_SETTINGS_SECTION;
     const saved = await client.query<{ values: ProductScoreSnapshot }>(
       'SELECT values FROM commerce.workspace_settings WHERE workspace_id=$1 AND section=$2',
@@ -458,7 +459,7 @@ export async function searchImportedProducts(input: ProductSelectionFilters): Pr
     if (result.changed) await client.query(`INSERT INTO commerce.workspace_settings(workspace_id,section,values) VALUES($1,$2,$3::jsonb)
       ON CONFLICT(workspace_id,section) DO UPDATE SET values=EXCLUDED.values,updated_at=now()`,
     [input.workspaceId, scoreSection, JSON.stringify(result.snapshot)]);
-    return { rows, scored: result.products, hasImportedRows };
+    return { rows, scored: result.products, hasImportedRows, hasModeRows };
   });
   if (!hasImportedRows && !await isImportedCollectionCleared(input.workspaceId)) return null;
   const keyword = input.keyword?.trim().toLowerCase();
@@ -521,6 +522,10 @@ export async function searchImportedProducts(input: ProductSelectionFilters): Pr
   return {
     items,
     total: sorted.length,
+    ...(sorted.length === 0 ? { emptyReason: !hasImportedRows ? 'no_data' as const
+      : !hasModeRows ? 'mode_unavailable' as const
+      : !rows.some(row => !input.selectionMode || (row.metadata.selectionMode ?? 'creator') === input.selectionMode) ? 'period_unavailable' as const
+      : 'no_match' as const } : {}),
     page: input.page,
     pageSize: input.pageSize,
     source: 'doubao_search',

@@ -1,0 +1,159 @@
+"""Collect one complete product bundle, then block until the database ACK."""
+import argparse
+import contextlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+
+def deliver(bundle, outbox, save, incoming=None, outgoing=None):
+    incoming = incoming or sys.stdin
+    outgoing = outgoing or sys.stdout
+    save(outbox, bundle)
+    outgoing.write(json.dumps(bundle, ensure_ascii=False) + "\n")
+    outgoing.flush()
+    line = incoming.readline()
+    if not line:
+        raise RuntimeError("Database acknowledgement channel closed")
+    ack = json.loads(line)
+    if ack.get("type") != "ack" or ack.get("productId") != bundle["productId"]:
+        raise RuntimeError("Database did not acknowledge this product")
+
+
+def collect_sequence(products, completed, collect, commit, checkpoint):
+    for product in products:
+        pid = str(product["product_id"])
+        if pid in completed:
+            continue
+        bundle = collect(product)
+        commit(bundle)
+        completed.add(pid)
+        checkpoint(completed)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--collector-root", required=True)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--batch-date", required=True)
+    parser.add_argument("--cdp-url")
+    parser.add_argument("--headless", action="store_true")
+    cli = parser.parse_args()
+    config = json.loads(cli.config)
+    industry, subcategory = config["industries"], config["subcategories"]
+    if not industry.isdigit() or not subcategory.isdigit():
+        raise ValueError("Exactly one industry and second-level category required")
+    spec = importlib.util.spec_from_file_location("buyin_source", Path(cli.collector_root) / "buyin_hot_video.py")
+    source = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = source
+    with contextlib.redirect_stdout(sys.stderr):
+        spec.loader.exec_module(source)
+    out = Path(cli.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    pending = out / "pending.json"
+    completed = set(source.load_json(out / "committed.json") or [])
+    previous = source.load_json(pending)
+    if previous and previous["productId"] not in completed:
+        deliver(previous, pending, source.save_json)
+        completed.add(previous["productId"])
+        source.save_json(out / "committed.json", sorted(completed))
+    pending.unlink(missing_ok=True)
+    args_by_period = {}
+    for period in config["timeRanges"]:
+        argv = ["--industries", industry, "--subcategories", subcategory,
+                "--products", str(config["productsPerTarget"]), "--videos", str(config["videosPerProduct"]),
+                "--level", config["creatorLevel"], "--sort", config["sort"],
+                "--time-range", period, "--out-dir", str(out / period), "--batch-date", cli.batch_date]
+        if cli.cdp_url:
+            argv += ["--cdp-url", cli.cdp_url]
+        if cli.headless:
+            argv += ["--headless"]
+        args_by_period[period] = source.parse_args(argv)
+    first = next(iter(args_by_period.values()))
+    source.PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    with contextlib.redirect_stdout(sys.stderr), source.sync_playwright() as pw:
+        endpoint = cli.cdp_url or source.existing_chrome_endpoint()
+        owns_context = not bool(endpoint)
+        if endpoint:
+            browser = pw.chromium.connect_over_cdp(endpoint)
+            context = browser.contexts[0]
+            page = context.new_page()
+        else:
+            context = pw.chromium.launch_persistent_context(
+                str(source.PROFILE_DIR), channel="chrome", headless=cli.headless,
+                viewport=None, slow_mo=60, args=["--disable-popup-blocking", "--start-maximized", "--remote-debugging-port=0"])
+            page = context.pages[0] if context.pages else context.new_page()
+        try:
+            page.goto(source.HOT_VIDEO_URL.format(industry=industry, level=first.level,
+                      time_range=first.time_range, sort=first.sort, page_id=first.page_id),
+                      wait_until="domcontentloaded", timeout=60000)
+            if not source.wait_for_login(page, timeout_s=120):
+                raise RuntimeError("Buyin login required")
+            source.load_category_catalog(page, first, out)
+            for args in args_by_period.values():
+                if source.collection_targets(args) != [(int(industry), int(subcategory))]:
+                    raise RuntimeError("Category selection changed; refusing broader collection")
+            index = source.load_json(out / "index.json")
+            if index is None:
+                index = {}
+                for period, args in args_by_period.items():
+                    products = source.collect_products(page, int(industry), args, int(subcategory))
+                    if len(products) < args.products and not getattr(products, "collection", {}).get("source_exhausted"):
+                        raise RuntimeError("Product list incomplete; stopped without expanding category")
+                    index[period] = list(products)
+                source.save_json(out / "index.json", index)
+            selected = {}
+            for products in index.values():
+                for product in products:
+                    selected.setdefault(str(product["product_id"]), product)
+            selected = list(selected.values())[:config["productsPerTarget"]]
+
+            def collect(product):
+                periods = []
+                for period, args in args_by_period.items():
+                    current = next((p for p in index[period] if p["product_id"] == product["product_id"]), None)
+                    if current is None:
+                        current = {**product, "page_views": None, "likes": None, "gmv_range": None}
+                    detail = source.fetch_product(context, current, args)
+                    if not source.detail_complete(detail, args.videos):
+                        raise RuntimeError("Product or video metadata incomplete: " + str(product["product_id"]))
+                    details = {current["promotion_id"]: detail}
+                    rows = source.build_product_rows([current], details, False)
+                    meta = detail.get("collection") or {}
+                    rows[0]["平台视频总数"] = meta.get("total_videos")
+                    rows[0]["已采视频数"] = min(args.videos, len(detail.get("videos") or []))
+                    rows[0]["视频采集状态"] = "达到目标" if rows[0]["已采视频数"] >= args.videos else "平台视频已采完"
+                    detail["videos"] = (detail.get("videos") or [])[:args.videos]
+                    videos = source.build_video_rows([current], details)
+                    stringify = lambda row: {k: "" if v is None else str(v) for k, v in row.items()}
+                    periods.append({"timeRange": period, "product": stringify(rows[0]),
+                                    "videos": [stringify(v) for v in videos],
+                                    "sourceExhausted": meta.get("source_exhausted") is True,
+                                    "totalVideos": meta.get("total_videos")})
+                return {"type": "product", "productId": str(product["product_id"]), "periods": periods}
+
+            def commit(bundle):
+                deliver(bundle, pending, source.save_json, outgoing=sys.__stdout__)
+
+            def checkpoint(ids):
+                source.save_json(out / "committed.json", sorted(ids))
+                pending.unlink(missing_ok=True)
+
+            collect_sequence(selected, completed, collect, commit, checkpoint)
+        finally:
+            if owns_context:
+                context.close()
+            else:
+                page.close()
+    print(json.dumps({"type": "done", "products": len(completed)}), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        sys.exit(2)

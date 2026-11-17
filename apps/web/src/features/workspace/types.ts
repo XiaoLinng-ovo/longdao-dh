@@ -56,7 +56,64 @@ export interface ProductSelectionPage {
   source: string;
   fallback?: boolean;
   fallbackReason?: string;
+  emptyReason?: 'no_data' | 'mode_unavailable' | 'period_unavailable' | 'no_match';
   syncedAt?: string;
+}
+
+export type BuyinCollectionStatus = 'queued' | 'running' | 'importing' | 'paused' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
+
+export interface BuyinCollectionCategory { id: string; name: string; industryId: string; industryName: string }
+
+export interface BuyinCollectionConfig {
+  deliveryMode?: 'per-product-v1';
+  industries: string;
+  subcategories: string;
+  productsPerTarget: number;
+  videosPerProduct: number;
+  creatorLevel: string;
+  timeRanges: Array<'3' | '4'>;
+  sort: '1' | '2';
+  refreshList: boolean;
+}
+
+export interface BuyinCollectionRun {
+  id: string;
+  workspaceId: string;
+  requestedBy: string | null;
+  triggerSource: 'manual' | 'schedule';
+  status: BuyinCollectionStatus;
+  config: BuyinCollectionConfig;
+  exitCode: number | null;
+  importSummary: Record<string, unknown> | null;
+  errorMessage: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BuyinCollectionSchedule {
+  workspaceId: string;
+  enabled: boolean;
+  dailyHour: number;
+  config: BuyinCollectionConfig;
+  nextRunAt: string | null;
+  updatedAt: string;
+}
+
+export interface BuyinCollectionProgress {
+  completedCount: number;
+  totalCount: number;
+  nextStart: number;
+  nextEnd: number;
+}
+
+export interface BuyinCollectionOverview {
+  enabled: boolean;
+  canManage: boolean;
+  latestRun: BuyinCollectionRun | null;
+  schedule: BuyinCollectionSchedule | null;
+  progress: BuyinCollectionProgress;
 }
 
 export interface ProductSelectionSnapshot {
@@ -110,6 +167,7 @@ export interface VideoListOptions {
 
 export interface VideoMaterial {
   id: string;
+  ingestState?: 'workspace_ready' | 'shared_preview' | 'not_ready';
   assetId?: string;
   originalSourceUrl?: string;
   previewUrl?: string;
@@ -163,7 +221,7 @@ export interface AnalysisFields {
 
 export interface FissionAsset {
   id: string;
-  productId: string;
+  productId?: string;
   videoId: string;
   version: number;
   title: string;
@@ -171,7 +229,8 @@ export interface FissionAsset {
 }
 
 export interface FissionInput {
-  productId: string;
+  productId?: string;
+  recreationSessionId?: string;
   videoId: string;
   count: number;
   analysis: AnalysisFields;
@@ -443,11 +502,16 @@ export interface GenerationTask {
   model?: string;
   promptVersion?: string;
   providerResult?: unknown;
+  videoAttempt?: { model: string; sourceName?: string | null; sourceRevision?: number | null; stage: string; httpStatus?: number; upstreamCode?: string; upstreamRequestId?: string } | null;
+  videoConfigurationUpdated?: boolean;
   costAmount?: number;
   costCurrency?: string;
   errorCode?: string;
   errorMessage?: string;
   parameters?: Record<string, unknown>;
+  batchId?: string;
+  batchItemId?: string;
+  batchDeleted?: boolean;
 }
 export interface GenerationVersion {
   id: string;
@@ -615,6 +679,9 @@ export interface PlatformAiModelSource {
   model: string;
   voice: string;
   hasApiKey: boolean;
+  revision?: number;
+  updatedAt?: string;
+  usable?: boolean;
 }
 export interface PlatformAiCapabilityConfig extends PlatformAiConfig {
   capability: PlatformAiCapability;
@@ -622,14 +689,16 @@ export interface PlatformAiCapabilityConfig extends PlatformAiConfig {
   configured?: boolean;
   sources?: PlatformAiModelSource[];
   suggestedSourceConfigId?: string;
+  sourceConfigId?: string | null;
+  sourceName?: string | null;
+  sourceRevision?: number | null;
+  configUpdatedAt?: string | null;
+  sourceStatus?: 'bound' | 'legacy' | 'unavailable' | 'incomplete' | 'unconfigured';
 }
 export interface PlatformAiCapabilityInput {
-  baseUrl: string;
-  model: string;
-  apiKey?: string;
   enabled: boolean;
   voice?: string;
-  sourceConfigId?: string;
+  sourceConfigId?: string | null;
 }
 export type AdAccountStatus = 'active' | 'paused' | 'revoked';
 
@@ -1022,6 +1091,8 @@ export interface AiModelConfig {
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
+  revision?: number;
+  boundCapabilities?: PlatformAiCapability[];
 }
 
 export interface AiModelConfigCreateInput {
@@ -1040,6 +1111,7 @@ export interface AiModelConfigUpdateInput {
   model?: string;
   enabled?: boolean;
   isDefault?: boolean;
+  confirmSharedChange?: boolean;
 }
 
 export interface AiModelListResult {
@@ -1057,6 +1129,15 @@ export interface AiModelTestModelsResult {
   provider: AiModelProvider;
   models: AiModelListResult[];
 }
+
+export interface AiModelConnectionTestResult {
+  provider: AiModelProvider;
+  durationMs: number;
+  model: string | null;
+  modelAvailable: boolean | null;
+  modelCount: number;
+}
+
 export type WorkspaceRole = 'brand_operator' | 'creator' | 'reviewer' | 'agency_operator' | 'platform_admin';
 
 export interface WorkspaceMember {

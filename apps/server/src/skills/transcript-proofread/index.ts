@@ -110,13 +110,13 @@ export async function proofreadTranscript(input: ProofreadInput, dependencies: {
       s.text = corrected;
     }
   });
-  try { if (dependencies.lookup) report.references = await dependencies.lookup(input); }
-  catch { report.references = { status: 'failed', items: [] }; }
   const resultTranscript = () => ({ ...input.transcript, segments, text: segments.map(s => s.text).join(' ') });
   if (!dependencies.provider) {
     report.warning = '未配置可用的文字核查模型，仅完成已知品牌词核查';
     return { transcript: resultTranscript(), report };
   }
+  try { if (dependencies.lookup) report.references = await dependencies.lookup(input); }
+  catch { report.references = { status: 'failed', items: [] }; }
   try {
     const response = await dependencies.provider.generate({
       workspaceId: input.workspaceId, taskId: input.taskId, taskType: 'transcript-proofread',
@@ -127,6 +127,10 @@ export async function proofreadTranscript(input: ProofreadInput, dependencies: {
         segments: segments.map((s, index) => ({ index, text: s.text })),
       }) },
     });
+    if (response.status === 'failed') {
+      report.warning = `AI 文字核查未完成：${String(response.metadata?.errorMessage ?? '模型调用失败').slice(0, 300)}。已保留语音草稿及已确认的品牌修正，可重试核查`;
+      return { transcript: resultTranscript(), report };
+    }
     const output = response.outputReferences?.structured;
     if (response.status !== 'succeeded' || !isRecord(output) || !Array.isArray(output.corrections) || !Array.isArray(output.issues)) throw new Error('INVALID_PROOFREAD_RESULT');
     const used = new Set<number>();

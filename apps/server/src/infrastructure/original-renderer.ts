@@ -25,29 +25,38 @@ export async function verifyOriginalScene(path: string, expectedSeconds: number)
   return media;
 }
 /** Only accepts independently generated scene bytes. Reference footage is never an input. */
-export async function renderOriginalScenes(input:{shots:OriginalShot[];speech:SpeechConfig;size:string;durationSeconds?:number;generate:(shot:OriginalShot,index:number)=>Promise<{bytes:Buffer;providerJobId:string;generatedAssetId:string;generatedSeconds?:number}>;onProgress?:()=>Promise<void>}):Promise<OriginalRendered>{
+export async function renderOriginalScenes(input:{shots:OriginalShot[];speech:SpeechConfig;size:string;durationSeconds?:number;generate:(shot:OriginalShot,index:number)=>Promise<{bytes:Buffer;providerJobId:string;generatedAssetId:string;generatedSeconds?:number}>;onProgress?:()=>Promise<void>;onStage?:(stage:string)=>Promise<void>;onStepCompleted?:(step:'speech'|'segment')=>Promise<void>}):Promise<OriginalRendered>{
   if(input.durationSeconds!==undefined && input.shots.reduce((sum,shot)=>sum+shot.durationSeconds,0)!==validateOriginalDuration(input.durationSeconds))throw new Error('分镜总时长与所选成片时长不一致，请重新生成分镜');
   const dir=await mkdtemp(join(tmpdir(),'longdao-original-')),ffmpeg=process.env.FFMPEG_PATH||'ffmpeg';
   try{
     const timeline:OriginalTimeline[]=[];let cursor=0;const [w,h]=input.size.split('x').map(Number);
     for(const [index,shot]of input.shots.entries()){
+      await input.onStage?.(`镜头 ${index+1}/${input.shots.length}：生成并校验新配音`);
       await input.onProgress?.();
       // Speech is validated first: an unusable speech connection must not trigger paid video calls.
       const wav=await synthesizeSpeech(input.speech,shot.voiceover);await writeFile(join(dir,`voice-${index}.wav`),wav);
       const audio=await inspectMedia(join(dir,`voice-${index}.wav`));if(!audio.streams.some(s=>s.codec_type==='audio')||audio.duration>shot.durationSeconds*2||audio.duration<0.3)throw new Error('新配音与镜头时长差异过大，请调整口播');
+      await input.onStepCompleted?.('speech');
       const clip=await input.generate(shot,index);await writeFile(join(dir,`scene-${index}.mp4`),clip.bytes);
+      await input.onStage?.(`镜头 ${index+1}/${input.shots.length}：校验视频`);
       const providerDurationSeconds = clip.generatedSeconds ?? shot.durationSeconds;
       const media=await verifyOriginalScene(join(dir,`scene-${index}.mp4`),providerDurationSeconds);
       const duration=input.durationSeconds===undefined?Math.max(0.5,audio.duration):shot.durationSeconds;if(cursor+duration>180)throw new Error('成片超过180秒');
       const audioFilter=audio.duration>duration?`atempo=${audio.duration/duration},apad`:'apad';
-      await mediaTool(ffmpeg,['-v','error','-y','-protocol_whitelist','file,pipe','-format_whitelist',localVideoFormats,'-i',`scene-${index}.mp4`,'-i',`voice-${index}.wav`,'-map','0:v:0','-map','1:a:0','-t',String(duration),'-vf',`setpts=${duration/media.duration}*(PTS-STARTPTS),scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24`,'-c:v','libx264','-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-af',audioFilter,'-c:a','aac','-ar','48000','-ac','2',`segment-${index}.mp4`],dir);
+      await input.onStage?.(`镜头 ${index+1}/${input.shots.length}：合成配音与字幕`);
+      // Burn captions in the segment pass so final concatenation can copy both tracks.
+      await writeFile(join(dir,`captions-${index}.ass`),remixSubtitles([{voiceover:shot.voiceover,outputStartSeconds:0,outputEndSeconds:duration}]),'utf8');
+      await mediaTool(ffmpeg,['-v','error','-y','-protocol_whitelist','file,pipe','-format_whitelist',localVideoFormats,'-i',`scene-${index}.mp4`,'-i',`voice-${index}.wav`,'-map','0:v:0','-map','1:a:0','-t',String(duration),'-vf',`setpts=${duration/media.duration}*(PTS-STARTPTS),scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,subtitles=captions-${index}.ass`,'-c:v','libx264','-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-af',audioFilter,'-c:a','aac','-ar','48000','-ac','2',`segment-${index}.mp4`],dir);
+      await input.onStepCompleted?.('segment');
       timeline.push({...shot,outputStartSeconds:cursor,outputEndSeconds:cursor+duration,providerJobId:clip.providerJobId,generatedAssetId:clip.generatedAssetId,providerDurationSeconds});cursor+=duration;await input.onProgress?.();
     }
+    await input.onStage?.('无损拼接成片');
     await writeFile(join(dir,'segments.txt'),timeline.map((_,i)=>`file 'segment-${i}.mp4'`).join('\n'));
-    await writeFile(join(dir,'captions.ass'),remixSubtitles(timeline),'utf8');
-    await mediaTool(ffmpeg,['-v','error','-y','-f','concat','-safe','1','-i','segments.txt','-vf','subtitles=captions.ass','-c:v','libx264','-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart','output.mp4'],dir);
+    await mediaTool(ffmpeg,['-v','error','-y','-f','concat','-safe','1','-i','segments.txt','-c','copy','-movflags','+faststart','output.mp4'],dir);
+    await input.onStage?.('校验成片音画与时长');
     const final=await inspectMedia(join(dir,'output.mp4'),true);
     if(!final.streams.some(s=>s.codec_type==='video')||!final.streams.some(s=>s.codec_type==='audio')||Math.abs(final.duration-cursor)>1)throw new Error('原创成片音画轨道或时长校验失败');
+    await input.onStage?.('提取成片封面');
     await mediaTool(ffmpeg,['-v','error','-y','-i','output.mp4','-frames:v','1','poster.png'],dir);
     const buffer=await readFile(join(dir,'output.mp4'));
     return{buffer,mimeType:'video/mp4',byteSize:buffer.length,width:w,height:h,durationSeconds:final.duration,poster:await readFile(join(dir,'poster.png')),kind:'video',timeline,subtitleTiming:'sentence-estimated',voice:input.speech.voice,speechModel:input.speech.speechModel};

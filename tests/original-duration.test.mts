@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { originalClipSeconds, validateOriginalPlan, type OriginalShot } from '../apps/server/src/infrastructure/original-plan.ts';
@@ -47,13 +50,18 @@ test('real FFmpeg renders every preset with aligned timelines using only local s
   try {
     for (const seconds of durations) {
       const shots = shotsFor(seconds);
-      const output = await renderOriginalScenes({ shots, size: '64x64', durationSeconds: seconds, speech, generate: async (s, index) => ({ bytes: clips.get(originalClipSeconds(s.durationSeconds))!, providerJobId: 'local-' + index, generatedAssetId: 'local-' + index }) });
+      const steps:string[]=[],stages:string[]=[];
+      const output = await renderOriginalScenes({ shots, size: '64x64', durationSeconds: seconds, speech,
+        onStepCompleted:async step=>{steps.push(step);},onStage:async stage=>{stages.push(stage);},
+        generate: async (s, index) => {assert.equal(steps.at(-1),'speech','validate speech before a paid video call');steps.push('video');return { bytes: clips.get(originalClipSeconds(s.durationSeconds))!, providerJobId: 'local-' + index, generatedAssetId: 'local-' + index };} });
       assert.ok(Math.abs(output.durationSeconds - seconds) < 1, seconds + ' seconds output duration');
       assert.equal(output.timeline[0].outputStartSeconds, 0);
       assert.equal(output.timeline.at(-1)!.outputEndSeconds, seconds);
       assert.equal(output.timeline.length, shots.length);
       assert.equal(output.timeline.reduce((sum, item) => sum + item.providerDurationSeconds, 0), seconds);
       assert.ok(output.buffer.length > 1000);
+      assert.deepEqual(steps,shots.flatMap(()=>['speech','video','segment']));
+      assert.deepEqual(stages.slice(-3),['无损拼接成片','校验成片音画与时长','提取成片封面']);
     }
     assert.equal(speechCalls, durations.reduce((sum, seconds) => sum + shotsFor(seconds).length, 0));
     await assert.rejects(() => renderOriginalScenes({ shots: [{ ...shot, durationSeconds: 5 }], size: '64x64', durationSeconds: 5, speech,
@@ -62,6 +70,21 @@ test('real FFmpeg renders every preset with aligned timelines using only local s
       generate: async () => ({ bytes: clips.get(8)!, providerJobId: 'already-paid-eight', generatedAssetId: 'legacy', generatedSeconds: 8 }) });
     assert.equal(legacy.timeline[0].providerDurationSeconds, 8);
     assert.ok(Math.abs(legacy.durationSeconds - 5) < 0.5);
+    const captioned=await renderOriginalScenes({shots:[{...shot,voiceover:'FIRST'},{...shot,index:2,voiceover:'SECOND'}],size:'360x640',durationSeconds:8,speech,
+      generate:async(_,index)=>({bytes:clips.get(8)!,providerJobId:'local-'+index,generatedAssetId:'local-'+index,generatedSeconds:8})});
+    const dir=await mkdtemp(join(tmpdir(),'longdao-captions-test-'));
+    try {
+      const path=join(dir,'output.mp4');await writeFile(path,captioned.buffer);
+      const frames=[1,5].map(seconds=>ffmpeg(['-ss',String(seconds),'-i',path,'-frames:v','1','-vf','crop=360:140:0:500','-pix_fmt','rgb24','-f','rawvideo','pipe:1']));
+      for(const frame of frames) {
+        let white=0;for(let i=0;i<frame.length;i+=3)if(frame[i]>180&&frame[i+1]>180&&frame[i+2]>180)white++;
+        assert.ok(white>20,'captions must be visible in each concatenated shot');
+      }
+      assert.notDeepEqual(frames[0],frames[1],'second shot must use its own captions with local timing');
+    } finally {await rm(dir,{recursive:true,force:true});}
+    await assert.rejects(()=>renderOriginalScenes({shots:[{...shot,voiceover:''}],size:'64x64',durationSeconds:4,speech,
+      onStepCompleted:async()=>assert.fail('invalid speech must not count as completed'),
+      generate:async()=>{assert.fail('invalid speech must not trigger a paid video call');}}));
   } finally {
     await new Promise<void>(resolve => mock.close(() => resolve()));
   }

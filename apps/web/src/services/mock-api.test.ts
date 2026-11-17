@@ -3,6 +3,24 @@ import { createMockApi } from './mock-api';
 
 const flatten = <T extends { id: string; parentId?: string }>(items: T[]) => new Map(items.map((item) => [item.id, item]));
 
+describe('AI 模型配置 Mock 连接测试', () => {
+  it('按配置 ID 返回模型可用状态', async () => {
+    const result = await createMockApi().aiModels.testConnection('ai-model-1');
+
+    expect(result).toEqual({
+      provider: 'openai-compatible',
+      durationMs: 128,
+      model: 'deepseek-chat',
+      modelAvailable: true,
+      modelCount: 4,
+    });
+  });
+
+  it('配置不存在时返回失败', async () => {
+    await expect(createMockApi().aiModels.testConnection('missing')).rejects.toThrow('Mock AI model config not found');
+  });
+});
+
 describe('商品选品 Mock 类目级联', () => {
   it('返回 20 个行业及四级类目，并且每个下级 parentId 指向真实上级', async () => {
     const result = await createMockApi().productSelection.categories();

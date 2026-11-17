@@ -27,11 +27,11 @@ describe('customer fees', () => {
     fireEvent.click(screen.getByRole('tab', { name: '算力流水' }));
     expect(screen.getByText('暂无算力流水')).toBeInTheDocument();
   });
-  it('shows remaining free workflows without a false expiry warning', async () => {
-    vi.mocked(billingApi.summary).mockResolvedValue({ ...summary, account: { ...summary.account!, planCode: 'trial', subscriptionUntil: '2020-01-01T00:00:00Z' }, freeGeneration: true, videoAllowance: { limit: 3, used: 1, reserved: 1, remaining: 1, durationSeconds: 5, enabled: true } });
+  it('shows credit-only access without legacy trial counters', async () => {
+    vi.mocked(billingApi.summary).mockResolvedValue({ ...summary, account: { ...summary.account!, planCode: 'trial', subscriptionUntil: '2020-01-01T00:00:00Z' }, freeGeneration: false, videoAllowance: { limit: 3, used: 1, reserved: 1, remaining: 1, durationSeconds: 5, enabled: true } });
     show();
-    expect(await screen.findByText('三次免费试用 · 5 秒视频')).toBeInTheDocument();
-    expect(screen.getByText(/视频额度：已成功/)).toHaveTextContent('已成功 1/3 次');
+    expect(await screen.findByText('按算力使用，无免费生成额度')).toBeInTheDocument();
+    expect(screen.queryByText(/视频额度：已成功/)).not.toBeInTheDocument();
     expect(screen.queryByText(/套餐已到期/)).not.toBeInTheDocument();
   });
   it('uses the same purchase key after a network failure and never claims payment success', async () => {

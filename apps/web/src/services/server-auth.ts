@@ -9,9 +9,16 @@ export interface SessionState {
   role: AppRole | null;
 }
 
+export interface RegistrationEmailCodeResult {
+  sent: boolean;
+  expiresInSeconds: number;
+  retryAfterSeconds: number;
+}
+
 export interface ServerAuth {
   login(email: string, password: string): Promise<SessionState>;
-  register(input: { email: string; password: string; displayName?: string; workspaceName?: string }): Promise<SessionState>;
+  sendRegistrationEmailCode(email: string, invitationCode?: string): Promise<RegistrationEmailCodeResult>;
+  register(input: { email: string; password: string; verificationCode: string; invitationCode?: string; displayName?: string; workspaceName?: string }): Promise<SessionState>;
   logout(): Promise<void>;
   me(): Promise<SessionState | null>;
 }
@@ -35,16 +42,28 @@ export function createServerAuth({ baseUrl, fetchImpl = fetch }: { baseUrl: stri
       if (!headers.has('x-csrf-token')) headers.set('x-csrf-token', csrfToken);
       requestInit.headers = headers;
     }
-    const response = await fetchImpl(`${root}${path}`, requestInit);
+    let response: Response;
+    try { response = await fetchImpl(`${root}${path}`, requestInit); }
+    catch { throw new Error('网络连接失败，请检查网络后重试'); }
     const responseCsrfToken = response.headers?.get?.('x-csrf-token');
     if (responseCsrfToken) csrfToken = responseCsrfToken;
-    let body: { data?: T; error?: { message?: string } | null };
+    let body: { data?: T; error?: { code?: string; message?: string } | null };
     try {
       body = await response.json() as typeof body;
     } catch {
-      throw new Error(`API returned invalid JSON (${response.status})`);
+      throw new Error('登录服务暂时不可用，请稍后重试');
     }
-    if (!response.ok || body.error) throw new Error(body.error?.message ?? `API request failed (${response.status})`);
+    if (!response.ok || body.error) {
+      const messages: Record<string, string> = {
+        INVALID_CREDENTIALS: '邮箱或密码错误，请重新输入', INVALID_LOGIN: '请输入邮箱和密码',
+        INVALID_REQUEST: '请检查填写的信息是否完整、格式是否正确',
+        WORKSPACE_ACCESS_DENIED: '当前账号没有工作空间访问权限，请联系管理员',
+        UNAUTHENTICATED: '登录已失效，请重新登录',
+      };
+      const serverMessage = body.error?.message;
+      throw new Error(messages[body.error?.code ?? ''] ?? (response.status === 429 ? '操作过于频繁，请稍后重试'
+        : serverMessage && /[\u4e00-\u9fff]/.test(serverMessage) ? serverMessage : '登录服务暂时不可用，请稍后重试'));
+    }
     return body.data as T;
   };
   const map = (data: AuthUserPayload): SessionState => ({
@@ -63,6 +82,13 @@ export function createServerAuth({ baseUrl, fetchImpl = fetch }: { baseUrl: stri
       });
       // 登录接口已经返回当前用户，直接使用响应中的 user，避免浏览器 cookie 尚未及时写入时被 /me 的 401 阻断登录流程。
       return map({ ...data.user, workspaceId: data.workspaceId ?? data.user.workspaceId ?? null });
+    },
+    async sendRegistrationEmailCode(email, invitationCode) {
+      return request<RegistrationEmailCodeResult>('/api/auth/register/email-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, invitationCode: invitationCode?.trim() || undefined }),
+      });
     },
     async register(input) {
       const data = await request<{ user: AuthUserPayload; workspaceId: string | null }>('/api/auth/register', {

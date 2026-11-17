@@ -1,10 +1,13 @@
 import { OperationProgress } from '../../components/OperationProgress';
 import { Fragment, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataQueryKeys } from '../../services/data/query-hooks';
 import { usePlatformDataContext } from '../../services/data/platform-data-provider';
 import type { GenerationVersion } from '../../features/workspace/types';
 import { GenerationProgress, GenerationStatus } from '../../components/GenerationStatus';
+import { fissionBatchApi, type BatchPlan } from '../../services/fission-batch-api';
+import '../content-fission/fission-batch.css';
 
 const generationTasksKey = ['platform-data', 'generation-tasks'] as const;
 
@@ -104,6 +107,30 @@ const TASK_STATUS_OPTIONS = [
 
 const PAGE_SIZE = 20;
 
+function TaskIdentifier({ id }: { id: string }) {
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopyState('copied');
+    } catch {
+      setCopyState('failed');
+    }
+  };
+
+  return (
+    <div className="generation-task-identifier">
+      <span className="generation-task-id">{id}</span>
+      <button className="btn ghost generation-copy-id" type="button" aria-label={`复制任务 ID：${id}`} title={copyState === 'copied' ? '已复制任务 ID' : '复制任务 ID'} onClick={() => void copy()}>
+        {copyState === 'copied' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+      </button>
+      <span className={`generation-copy-feedback${copyState === 'failed' ? ' error' : ''}`} role={copyState === 'idle' ? undefined : 'status'} aria-live="polite">
+        {copyState === 'copied' ? '已复制' : copyState === 'failed' ? '复制失败，请选择完整 ID 手动复制' : ''}
+      </span>
+    </div>
+  );
+}
+
 export function GenerationTasksPage() {
   const { client } = usePlatformDataContext();
   const queryClient = useQueryClient();
@@ -111,6 +138,8 @@ export function GenerationTasksPage() {
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [page, setPage] = useState(1);
+  const [retryPlan, setRetryPlan] = useState<{ batchId: string; plan: BatchPlan } | null>(null);
+  const [retryError, setRetryError] = useState('');
 
   const listInput = {
     page,
@@ -139,6 +168,23 @@ export function GenerationTasksPage() {
     onSuccess: invalidate,
   });
 
+  const batchRetryMutation = useMutation({
+    mutationFn: async ({ batchId, itemId }: { batchId: string; itemId: string }) => {
+      const plan = await fissionBatchApi.plan(batchId, 'retry', [itemId], crypto.randomUUID());
+      return { batchId, plan };
+    },
+    onSuccess: (result) => {
+      if(!result.plan.specs.length){setRetryPlan(null);setRetryError(result.plan.skipped.map(item=>item.reason).join('；')||'没有可恢复的失败任务，请刷新任务状态');return;}
+      setRetryError(''); setRetryPlan(result);
+    },
+    onError: (error) => setRetryError(error instanceof Error ? error.message : '批次重试计划创建失败'),
+  });
+  const batchRetryCommitMutation = useMutation({
+    mutationFn: ({ batchId, operationId }: { batchId: string; operationId: string }) => fissionBatchApi.commit(batchId, operationId),
+    onSuccess: () => { setRetryPlan(null); setRetryError(''); invalidate(); },
+    onError: (error) => setRetryError(error instanceof Error ? error.message : '批次重试提交失败'),
+  });
+
   const tasks = listQuery.data ?? [];
   const hasNextPage = tasks.length >= PAGE_SIZE;
   const hasPreviousPage = page > 1;
@@ -146,7 +192,7 @@ export function GenerationTasksPage() {
 
   return (
     <div className="page-card run-monitor generation-tasks-page">
-      <OperationProgress active={cancelMutation.isPending || retryMutation.isPending} title="正在更新生成任务" />
+      <OperationProgress active={cancelMutation.isPending || retryMutation.isPending || batchRetryMutation.isPending || batchRetryCommitMutation.isPending} title="正在更新生成任务" />
       <div className="page-header">
         <div>
           <span className="eyebrow">生成任务</span>
@@ -189,7 +235,6 @@ export function GenerationTasksPage() {
               <col className="generation-col-type" />
               <col className="generation-col-status" />
               <col className="generation-col-progress" />
-              <col className="generation-col-source" />
               <col className="generation-col-output" />
               <col className="generation-col-updated" />
               <col className="generation-col-actions" />
@@ -200,7 +245,6 @@ export function GenerationTasksPage() {
                 <th>类型</th>
                 <th>状态</th>
                 <th>进度</th>
-                <th>商品 / 素材</th>
                 <th>输出资产</th>
                 <th>更新时间</th>
                 <th>操作</th>
@@ -210,14 +254,10 @@ export function GenerationTasksPage() {
               {tasks.map((task) => (
                 <Fragment key={task.id}>
                   <tr data-run-state={task.status}>
-                    <td><span className="generation-task-id" title={task.id}>{task.id}</span></td>
+                    <td><TaskIdentifier id={task.id} /></td>
                     <td><span title={task.type}>{TASK_TYPE_OPTIONS.find(option => option.value === task.type)?.label ?? task.type}</span></td>
                     <td><GenerationStatus status={task.status} /></td>
                     <td><GenerationProgress value={task.progress} status={task.status} progressInfo={task.progressInfo} /></td>
-                    <td>
-                      <div>{task.productId || '—'}</div>
-                      <small>{task.videoId || ''}</small>
-                    </td>
                     <td>{task.outputAssetId || '—'}</td>
                     <td>{new Date(task.updatedAt).toLocaleString('zh-CN')}</td>
                     <td><div className="run-actions">
@@ -225,12 +265,18 @@ export function GenerationTasksPage() {
                         {expandedTaskId === task.id ? '收起版本' : '查看版本'}
                       </button>
                       <button className="btn ghost small" type="button" onClick={() => cancelMutation.mutate(task.id)} disabled={!['queued', 'running'].includes(task.status)}>撤销</button>
-                      <button className="btn ghost small" type="button" onClick={() => retryMutation.mutate(task.id)} disabled={task.status !== 'failed'}>重试</button>
+                      <button className="btn ghost small" type="button" onClick={() => task.batchId && task.batchItemId
+                        ? batchRetryMutation.mutate({ batchId: task.batchId, itemId: task.batchItemId })
+                        : retryMutation.mutate(task.id)} disabled={task.status !== 'failed' || task.batchDeleted || batchRetryMutation.isPending || retryMutation.isPending} title={task.batchDeleted ? '创作记录已删除，无法重试' : undefined}>重试</button>
                     </div></td>
                   </tr>
                   {expandedTaskId === task.id && (
                     <tr className="run-version-row">
-                      <td colSpan={8}>
+                      <td colSpan={7}>
+                        <dl className="generation-task-references">
+                          <div><dt>商品 ID</dt><dd>{task.productId || '—'}</dd></div>
+                          <div><dt>素材 ID</dt><dd>{task.videoId || '—'}</dd></div>
+                        </dl>
                         <GenerationVersionList taskId={task.id} />
                       </td>
                     </tr>
@@ -263,13 +309,23 @@ export function GenerationTasksPage() {
                   <span className="generation-error-code">{task.errorCode || 'TASK_FAILED'}</span>
                 </div>
                 <p>{task.errorMessage}</p>
+                {task.videoAttempt ? <p>视频模型：{task.videoAttempt.model}{task.videoAttempt.sourceName ? ` · ${task.videoAttempt.sourceName}` : ''}{task.videoAttempt.sourceRevision ? ` · v${task.videoAttempt.sourceRevision}` : ''} · 阶段：{({ submit: '提交', poll: '查询进度', download: '下载' } as Record<string, string>)[task.videoAttempt.stage] ?? task.videoAttempt.stage}{task.videoAttempt.httpStatus ? ` · HTTP ${task.videoAttempt.httpStatus}` : ''}{task.videoAttempt.upstreamCode ? ` · ${task.videoAttempt.upstreamCode}` : ''}{task.videoAttempt.upstreamRequestId ? ` · 请求号 ${task.videoAttempt.upstreamRequestId}` : ''}</p> : null}
+                {task.videoConfigurationUpdated ? <p>此错误发生后视频配置已有更新，历史失败不代表新配置的执行结果。</p> : null}
               </article>
             ))}
           </div>
         </section>
       )}
 
-      {(cancelMutation.isError || retryMutation.isError) && <div className="toast error" role="status">操作失败，请稍后重试</div>}
+      {(cancelMutation.isError || retryMutation.isError || retryError) && <div className="toast error" role="status">{retryError || (retryMutation.error instanceof Error ? retryMutation.error.message : cancelMutation.error instanceof Error ? cancelMutation.error.message : '操作失败，请稍后重试')}</div>}
+      {retryPlan && <div className="batch-modal-backdrop"><section role="dialog" aria-modal="true" aria-labelledby="generation-retry-title" className="batch-plan-dialog">
+        <h3 id="generation-retry-title">确认恢复失败任务</h3>
+        <p>该素材下符合条件的失败阶段任务将一起恢复，共 {retryPlan.plan.specs.length} 项。</p>
+        {retryPlan.plan.specs.length > 0 && <ul>{retryPlan.plan.specs.map((spec, index) => <li key={`${spec.itemId}-${spec.stage}-${spec.variant}-${index}`}>{spec.stage}{spec.variant ? ` · 第 ${spec.variant} 版` : ''}</li>)}</ul>}
+        {retryPlan.plan.skipped.length > 0 && <div className="batch-plan-skipped"><strong>未恢复</strong>{retryPlan.plan.skipped.map((item, index) => <p key={`${item.itemId}-${index}`}>{item.reason}</p>)}</div>}
+        <footer><button className="btn outline" type="button" disabled={batchRetryCommitMutation.isPending} onClick={() => setRetryPlan(null)}>取消</button>
+          <button className="btn primary" type="button" disabled={!retryPlan.plan.specs.length || batchRetryCommitMutation.isPending} onClick={() => batchRetryCommitMutation.mutate({ batchId: retryPlan.batchId, operationId: retryPlan.plan.operationId })}>确认并开始</button></footer>
+      </section></div>}
     </div>
   );
 }

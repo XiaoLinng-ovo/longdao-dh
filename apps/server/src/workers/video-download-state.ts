@@ -6,8 +6,8 @@ export type VideoDownloadWorkerState = {
 };
 
 let current: VideoDownloadWorkerState = {
-  state: 'starting',
-  detail: '\u6b63\u5728\u542f\u52a8\u540e\u53f0\u4e0b\u8f7d\u670d\u52a1\u3002',
+  state: 'stopped',
+  detail: '后台下载执行器尚未启动，请联系管理员启动下载服务，或补传原视频。',
   online: false,
 };
 

@@ -13,6 +13,7 @@ export type PersistedFission = {
   renderMode?: 'source-remix' | 'ai-original';
   batchTaskId?: string;
   storyboardOutput?: Record<string, unknown>;
+  requiredFacts?: string[];
   frameIndex: number;
   analysisByFrame: Record<string, AnalysisDraft>;
   storyboard: boolean;
@@ -48,6 +49,11 @@ export type CampaignRecord = {
 
 export type PersistedWorkflow = {
   version: 1;
+  flowMode?: 'product' | 'recreation';
+  recreationSessionId?: string;
+  recreationSelectedVideoIds?: string[];
+  recreationVideoMaterials?: VideoMaterialsDraft;
+  recreationFission?: PersistedFission;
   selectedProductIds: string[];
   selectedVideoIds: string[];
   productSelection?: ProductSelectionDraft;
@@ -64,8 +70,10 @@ export const WORKFLOW_STORAGE_KEY = 'longdao.workflow.v1';
 
 export const defaultPersistedWorkflow: PersistedWorkflow = {
   version: 1,
+  flowMode: 'product',
   selectedProductIds: [],
   selectedVideoIds: [],
+  recreationSelectedVideoIds: [],
   currentStep: 'product',
   approved: false,
   count: 5,
@@ -120,10 +128,19 @@ function migrateWorkflow(input: unknown): PersistedWorkflow | null {
   return {
     ...defaultPersistedWorkflow,
     version: 1,
+    flowMode: input.flowMode === 'recreation' ? 'recreation' : 'product',
+    recreationSessionId: typeof input.recreationSessionId === 'string' ? input.recreationSessionId : undefined,
     selectedProductIds: stringArray(input.selectedProductIds),
     selectedVideoIds: stringArray(input.selectedVideoIds),
+    recreationSelectedVideoIds: stringArray(input.recreationSelectedVideoIds),
     productSelection: restoreProductSelectionDraft(input.productSelection),
     videoMaterials: restoreVideoMaterialsDraft(input.videoMaterials),
+    recreationVideoMaterials: restoreVideoMaterialsDraft(input.recreationVideoMaterials),
+    recreationFission: isRecord(input.recreationFission) ? {
+      ...defaultPersistedWorkflow.fission,
+      ...input.recreationFission,
+      analysisByFrame: isRecord(input.recreationFission.analysisByFrame) ? input.recreationFission.analysisByFrame as Record<string, AnalysisDraft> : {},
+    } : undefined,
     currentStep: ['product', 'video', 'fission', 'adflow', 'analysis'].includes(String(input.currentStep)) ? input.currentStep as WorkflowStep : 'product',
     approved: typeof input.approved === 'boolean' ? input.approved : typeof fissionInput.approved === 'boolean' ? fissionInput.approved : false,
     count: finiteInt(input.count ?? fissionInput.count, 5, 1, Number.MAX_SAFE_INTEGER),

@@ -70,6 +70,9 @@ describe('ContentFissionPage 真实大模型链路', () => {
       expect(status.parentElement).toHaveClass('card-body');
       expect(status.parentElement?.firstElementChild).toBe(status);
     }
+    const analysisHeading=screen.getByRole('heading',{name:'原视频关键帧分析'});
+    const transcriptHeading=screen.getByRole('heading',{name:'口播与镜头'});
+    expect(Boolean(analysisHeading.compareDocumentPosition(transcriptHeading) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(screen.queryByTestId('content.analysis.status')).not.toBeInTheDocument();
     expect(screen.queryByText('待分析')).not.toBeInTheDocument();
     expect(screen.queryByText('待转写')).not.toBeInTheDocument();
@@ -462,7 +465,7 @@ describe('ContentFissionPage 真实大模型链路', () => {
     await waitFor(() => expect(screen.getByDisplayValue('自动回填的钩子')).toBeInTheDocument());
     expect(createMock).toHaveBeenCalledTimes(1);
     expect(createMock).toHaveBeenCalledWith(expect.objectContaining({ productId: 'p1', parameters: expect.objectContaining({ analysisBasis: 'metadata-only', sourceVideo: expect.objectContaining({ id: 'v1', title: sourceMaterial.title }) }) }));
-    expect(createMock.mock.calls[0][0].videoId).toBeUndefined();
+    expect(createMock.mock.calls[0][0].videoId).toBe('v1');
     expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ sourceVideoId: 'v1', sourceProductId: 'p1', analysisTaskId: 'task-auto' }));
     expect(screen.queryByTestId('content.frame.switch')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: '查看原视频' })).toHaveAttribute('href', sourceMaterial.sourceUrl);

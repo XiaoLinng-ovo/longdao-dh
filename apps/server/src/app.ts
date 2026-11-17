@@ -2,7 +2,9 @@ import { registerVideoDownloadRoutes } from './modules/video-downloads.js';
 import { registerFissionPipelineRoutes } from './modules/fission-pipeline.js';
 import { registerFissionBatchRoutes } from './modules/fission-batches.js';
 import { registerOriginalFissionRoutes } from './modules/fission-original.js';
+import { registerRecreationSessionRoutes } from './modules/recreation-sessions.js';
 import { randomUUID } from 'node:crypto';
+import { StorageOperationError } from './infrastructure/storage-errors.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { registerAuthRoutes } from './modules/auth/index.js';
 import { registerCatalogRoutes } from './modules/catalog/index.js';
@@ -11,6 +13,7 @@ import { registerPlatformConnectionRoutes } from './modules/platform-connections
 import { registerAdAccountRoutes } from './modules/ad-accounts.js';
 import { registerAssetRoutes } from './modules/assets.js';
 import { registerVideoMaterialRoutes } from './modules/video-materials.js';
+import { registerVideoFavoriteRoutes } from './modules/video-favorites.js';
 import { registerGenerationTaskRoutes } from './modules/generation-tasks.js';
 import { registerCampaignRoutes } from './modules/campaigns.js';
 import { registerAdflowIntelligenceRoutes } from './modules/adflow-intelligence.js';
@@ -30,6 +33,7 @@ import { registerOrganizationRoutes } from './modules/organizations/index.js';
 import { registerWorkspaceMemberRoutes } from './modules/workspace-members.js';
 import { registerOpenApiRoutes } from './modules/openapi.js';
 import { registerProductSelectionRoutes } from './modules/product-selection/index.js';
+import { registerBuyinCollectionRoutes } from './modules/buyin-collections.js';
 import { registerSettingsRoutes } from './modules/settings/index.js';
 import { registerPlatformAdminRoutes } from './modules/platform-admin.js';
 import { HttpError, workspaceUser } from './infrastructure/http.js';
@@ -39,14 +43,26 @@ import { fail } from './types.js';
 import { registerBillingRoutes } from './modules/billing/index.js';
 import { commercialAccessGuard } from './modules/billing/access.js';
 import { createWebOriginPolicy } from './infrastructure/web-origins.js';
+import { registerTaskFailureHttpLogging } from './infrastructure/task-failure-http.js';
 
-export function buildApp(): FastifyInstance {
+export function buildApp({ downloadFissionProductImage }: { downloadFissionProductImage?: Parameters<typeof registerFissionBatchRoutes>[1] } = {}): FastifyInstance {
   const app = Fastify({ logger: true });
+  registerTaskFailureHttpLogging(app);
 
   const configuredOrigins = (process.env.WEB_ORIGIN ?? 'http://127.0.0.1:4174')
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean);
+  // In local development Vite may choose a different free loopback port.
+  // Production remains restricted to explicit configured origins.
+  const isLocalDevelopmentOrigin = (origin: string): boolean => {
+    if (process.env.NODE_ENV === 'production') return false;
+    try {
+      const url = new URL(origin);
+      return url.origin === origin && url.protocol === 'http:' && Boolean(url.port)
+        && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    } catch { return false; }
+  };
   // In local development the same app is reachable through both localhost and 127.0.0.1.
   const allowedOrigins = process.env.NODE_ENV === 'production'
     ? configuredOrigins
@@ -56,8 +72,11 @@ export function buildApp(): FastifyInstance {
         'http://localhost:5173',
         'http://127.0.0.1:4174',
         'http://localhost:4174',
+        'http://127.0.0.1:4173',
+        'http://localhost:4173',
       ]));
-  const isAllowedOrigin = createWebOriginPolicy(allowedOrigins);
+  const isConfiguredOrigin = createWebOriginPolicy(allowedOrigins);
+  const isAllowedOrigin = (origin: string) => isConfiguredOrigin(origin) || isLocalDevelopmentOrigin(origin);
   app.addHook('onRequest', async (request, reply) => {
     const origin = request.headers.origin;
     if (!origin || isAllowedOrigin(origin)) {
@@ -113,6 +132,7 @@ export function buildApp(): FastifyInstance {
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) return fail(request, reply, error.statusCode, error.code, error.message);
+    if (error instanceof StorageOperationError) { request.log.error(error); return fail(request, reply, error.statusCode, error.code, error.message); }
     const databaseError = error as { code?: string; message?: string };
     if (databaseError.code === 'P0001') {
       if (databaseError.message === 'VIDEO_GENERATION_QUOTA_EXCEEDED') return fail(request, reply, 429, databaseError.message, '成功视频与进行中任务已达到三次额度，失败任务会释放名额');
@@ -128,6 +148,7 @@ export function buildApp(): FastifyInstance {
   });
 
   void registerHealthRoutes(app);
+  void registerVideoFavoriteRoutes(app);
   void registerSystemRoutes(app);
   void registerContractRoutes(app);
   void registerAuthRoutes(app);
@@ -137,6 +158,7 @@ export function buildApp(): FastifyInstance {
   void registerWorkspaceMemberRoutes(app);
   void registerCatalogRoutes(app);
   void registerProductSelectionRoutes(app);
+  void registerBuyinCollectionRoutes(app);
   void registerCatalogExtendedRoutes(app);
   void registerPlatformConnectionRoutes(app);
   void registerAdAccountRoutes(app);
@@ -145,8 +167,9 @@ export function buildApp(): FastifyInstance {
   void registerVideoDownloadRoutes(app);
   void registerGenerationTaskRoutes(app);
   void registerFissionPipelineRoutes(app);
-  void registerFissionBatchRoutes(app);
-  void registerOriginalFissionRoutes(app);
+  void registerFissionBatchRoutes(app, downloadFissionProductImage);
+  void registerOriginalFissionRoutes(app, downloadFissionProductImage);
+  void registerRecreationSessionRoutes(app);
   void registerCampaignRoutes(app);
   void registerAdflowIntelligenceRoutes(app);
   void registerAnalyticsRoutes(app);

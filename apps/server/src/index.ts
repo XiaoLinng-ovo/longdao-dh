@@ -4,12 +4,14 @@ import { ensureLocalObjectStorage } from './infrastructure/local-storage.js';
 import { closeDatabase } from './infrastructure/postgres.js';
 import { closeRedis } from './infrastructure/redis.js';
 import { closeQueues } from './infrastructure/jobs/queues.js';
+import { startTaskFailureLogging } from './infrastructure/task-failure-logs.js';
 
 loadRootEnv();
 
 const app = buildApp();
 const port = Number(process.env.PORT ?? 4000);
 const host = process.env.HOST ?? '0.0.0.0';
+const stopTaskFailureLogging = startTaskFailureLogging();
 
 let closeWorkers: (() => Promise<void>) | undefined;
 if (process.env.ENABLE_WORKERS === 'true') {
@@ -25,6 +27,7 @@ app.addHook('onClose', async () => {
   await Promise.all([stopVideoDownloads?.(), closeWorkers?.()]);
   await closeQueues();
   await closeRedis();
+  await stopTaskFailureLogging();
   await closeDatabase();
 });
 

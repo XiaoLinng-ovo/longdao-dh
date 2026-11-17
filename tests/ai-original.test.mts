@@ -20,8 +20,8 @@ test('original plan requires actual facts and fresh scenes, rejects source cuts 
   assert.throws(() => validateOriginalPlan(plan, saved, '', [shot.visual]), /重复参考画面/);
 });
 test('original duration validates limits and exact storyboard totals', () => {
-  for (const seconds of [4, 24, 96, 5, 15, 30, 45, 60, 120, 180]) assert.equal(validateOriginalDuration(seconds), seconds);
-  for (const seconds of [0, 6, 100, 4.5, '24', null, undefined]) assert.throws(() => validateOriginalDuration(seconds), /时长/);
+  for (const seconds of [4, 5, 6, 7, 8, 9, 10, 11, 12, 24, 96, 15, 30, 45, 60, 120, 180]) assert.equal(validateOriginalDuration(seconds), seconds);
+  for (const seconds of [0, 3, 13, 100, 4.5, '24', null, undefined]) assert.throws(() => validateOriginalDuration(seconds), /时长/);
   assert.equal(validateOriginalPlan(plan, validateProductBrief(brief), '', [], 4).shots.length, 1);
   assert.throws(() => validateOriginalPlan(plan, validateProductBrief(brief), '', [], 8), /分镜总时长/);
   const prompt = originalPrompt('storyboard', { productBrief: brief, creativeMethod: method, durationSeconds: 48 });

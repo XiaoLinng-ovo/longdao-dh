@@ -7,7 +7,7 @@ import { getPool, closeDatabase, withTransaction, query } from '../apps/server/s
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { renderProductVideo } from '../apps/server/src/infrastructure/media-renderer.ts';
-import { claimDownloadJob, ingestDownloadBuffer } from '../apps/server/src/modules/video-download-service.ts';
+import { claimDownloadJob, failDownloadJob, ingestDownloadBuffer } from '../apps/server/src/modules/video-download-service.ts';
 import { processNextDirectDownload } from '../apps/server/src/workers/video-downloads.ts';
 
 test('isolated persistent download → real storage → verified material: retry, fencing, scope, idempotency and restore', {timeout:120000}, async t=>{
@@ -40,12 +40,14 @@ test('isolated persistent download → real storage → verified material: retry
   assert.equal(await call('POST','/api/v1/video-materials/preview',{sourceId}),null);
   await call('POST','/api/v1/video-materials/preview',{sourceId},401,{});
   const requestKey=randomUUID();
-  const input={requestKey,sourceIds:[sourceId,sourceB],productIds:[productId]};
+  const input={requestKey,sourceIds:[sourceId,sourceB],productIds:[productId],purpose:'bulk' as const};
   const batch=await call('POST','/api/v1/video-downloads',input,201);
-  assert.equal(batch.jobs.length,2);assert.equal(batch.ready,false);assert.equal(batch.jobs[0].status,'queued');assert.equal(batch.jobs[0].mode,'resolve');assert.equal(batch.jobs[0].leaseToken,undefined);
+  assert.equal(batch.purpose,'bulk');assert.equal(batch.jobs.length,2);assert.equal(batch.ready,false);assert.equal(batch.jobs[0].status,'awaiting_rpa');assert.equal(batch.jobs[0].mode,'browser');assert.equal(batch.jobs[0].leaseToken,undefined);
+  await query("INSERT INTO video_download_agents(workspace_id,state,detail,heartbeat_at) VALUES($1,'ready','专用浏览器在线',now()) ON CONFLICT(workspace_id) DO UPDATE SET state='ready',detail='专用浏览器在线',heartbeat_at=now()",[workspaceId]);
+  assert.equal((await call('POST','/api/v1/video-downloads/'+batch.id+'/browser-login',{})).id,batch.id,'An online agent is reused instead of launching another browser');
   assert.equal((await call('POST','/api/v1/video-downloads',input,201)).id,batch.id);
   await call('POST','/api/v1/video-downloads',{...input,sourceIds:[sourceId]},409);
-  assert.equal((await call('GET','/api/v1/video-downloads/active')).id,batch.id);
+  const activeBatch=await call('GET','/api/v1/video-downloads/active');assert.equal(activeBatch.id,batch.id);assert.equal(activeBatch.purpose,'bulk');
   await call('GET','/api/v1/video-downloads/'+batch.id,undefined,404,{authorization:'Bearer '+otherSession.token});
   await call('GET','/api/v1/video-downloads/'+batch.id,undefined,404,{authorization:'Bearer '+tenantSession.token});
   await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[sourceId],productIds:[]},409,{authorization:'Bearer '+tenantSession.token});
@@ -63,7 +65,7 @@ test('isolated persistent download → real storage → verified material: retry
   assert.equal((await call('POST',prefix(first)+'/complete',{token:signed.token})).jobs[0].materialId,materialId);
   await call('POST','/api/v1/video-downloads/'+batch.id+'/acknowledge',{},409);
   const saved=(await query<any>('SELECT v.*,a.object_key,a.checksum,a.byte_size,a.width,a.height FROM video_materials v JOIN assets a ON a.id=v.asset_id WHERE v.id=$1',[materialId]))!.rows[0];
-  keys.add(saved.object_key);assert.equal(saved.product_id,productId);assert.equal(saved.review_status,'pending');assert.equal(saved.metadata.originalSourceId,sourceId);assert.equal(saved.metadata.mediaValidated,true);assert.equal(saved.metadata.productArchive.productId,productId);assert.equal(saved.metadata.productArchive.productName,imported.productName);assert.ok(saved.object_key.startsWith(`${workspaceId}/products/${productId}/videos/`));assert.equal(saved.width,360);assert.equal(saved.height,640);
+  keys.add(saved.object_key);assert.equal(saved.product_id,productId);assert.equal(saved.review_status,'approved');assert.equal(saved.metadata.originalSourceId,sourceId);assert.equal(saved.metadata.mediaValidated,true);assert.equal(saved.metadata.productArchive.productId,productId);assert.equal(saved.metadata.productArchive.productName,imported.productName);assert.ok(saved.object_key.startsWith(`${workspaceId}/products/${productId}/videos/`));assert.equal(saved.width,360);assert.equal(saved.height,640);
   const bytes=await storage.readObject(storage.defaultBucket,saved.object_key,250*1024*1024);
   assert.equal(createHash('sha256').update(bytes).digest('hex'),saved.checksum);assert.equal(Number(saved.byte_size),bytes.length);
   const sourcePreview=await call('POST','/api/v1/video-materials/preview',{sourceId});
@@ -74,24 +76,31 @@ test('isolated persistent download → real storage → verified material: retry
   assert.equal(playback.statusCode,206);assert.deepEqual(playback.rawPayload,bytes.subarray(0,64));
   assert.equal(sourcePreview.coverUrl,'/api/v1/video-materials/'+materialId+'/cover');
   const cover=await app.inject({method:'GET',url:sourcePreview.coverUrl,headers});
-  assert.equal(cover.statusCode,302);assert.equal(cover.headers['cache-control'],'private, no-store');
-  const coverBytes=await fetch(String(cover.headers.location));
-  assert.equal(coverBytes.status,200);assert.ok(coverBytes.headers.get('content-type')?.startsWith('image/'));
-  assert.ok((await coverBytes.arrayBuffer()).byteLength>0);
+  assert.equal(cover.statusCode,200);assert.equal(cover.headers['cache-control'],'private, no-store');
+  assert.ok(cover.headers['content-type']?.startsWith('image/'));assert.ok(cover.rawPayload.byteLength>0);
+  assert.equal(cover.headers.location,undefined);
   assert.equal((await app.inject({method:'GET',url:sourcePreview.coverUrl})).statusCode,401);
   assert.equal((await app.inject({method:'GET',url:sourcePreview.coverUrl,headers:{authorization:'Bearer '+tenantSession.token}})).statusCode,404);
-  assert.equal((await app.inject({method:'GET',url:sourcePreview.coverUrl,headers})).statusCode,302);
+  assert.equal((await app.inject({method:'GET',url:sourcePreview.coverUrl,headers})).statusCode,200);
   const signedB=await call('POST',prefix(second)+'/upload-url',{});await put(signedB,media.buffer);
   progress=await call('POST',prefix(second)+'/complete',{token:signedB.token});assert.equal(progress.ready,true);
-  assert.equal((await call('GET','/api/v1/video-downloads/active')).id,batch.id,'Completed batches survive refresh until acknowledged');
+  const completedBatch=await call('GET','/api/v1/video-downloads/active');assert.equal(completedBatch.id,batch.id,'Completed batches survive refresh until acknowledged');assert.equal(completedBatch.purpose,'bulk');
   await call('POST','/api/v1/video-downloads/'+batch.id+'/acknowledge',{});assert.equal(await call('GET','/api/v1/video-downloads/active'),null);
+  // Reopening a preview restores its existing task, and repeated clicks reuse
+  // the active batch instead of starting another browser download.
+  const previewDownload=await call('POST','/api/v1/video-materials/preview-download',{sourceId:imported.id,productIds:[productId],requestKey:randomUUID()},201);
+  const repeatedPreview=await call('POST','/api/v1/video-materials/preview-download',{sourceId:imported.id,productIds:[productId],requestKey:randomUUID()});
+  assert.equal(repeatedPreview.id,previewDownload.id);
+  assert.equal((await call('POST','/api/v1/video-materials/preview-download-progress',{sourceId:imported.id})).id,previewDownload.id);
+  await call('POST','/api/v1/video-downloads/'+previewDownload.id+'/cancel',{});
+  assert.equal(await call('POST','/api/v1/video-materials/preview-download-progress',{sourceId:imported.id}),null);
   // Preview-only uploads neither race automatic downloads nor restore into the fission flow.
   const previewInput={sourceId:imported.id,productIds:[productId],requestKey:randomUUID()};
   const previewBatch=await call('POST','/api/v1/video-materials/preview-upload',previewInput,201);
   assert.equal((await call('POST','/api/v1/video-materials/preview-upload',previewInput,201)).id,previewBatch.id);
   await call('POST','/api/v1/video-downloads',{sourceIds:[imported.id],productIds:[productId],requestKey:previewInput.requestKey},409);
   assert.equal(await call('GET','/api/v1/video-downloads/active'),null);
-  assert.equal(await claimDownloadJob('resolve',workspaceId),undefined);
+  assert.equal(await claimDownloadJob('browser',workspaceId),undefined);
   const previewPrefix='/api/v1/video-downloads/'+previewBatch.id+'/jobs/'+previewBatch.jobs[0].id;
   const previewUpload=await call('POST',previewPrefix+'/upload-url',{});await put(previewUpload,media.buffer);
   const previewResult=await call('POST',previewPrefix+'/complete',{token:previewUpload.token});
@@ -115,13 +124,13 @@ test('isolated persistent download → real storage → verified material: retry
   assert.equal(rejected.json().error.code,'DOWNLOAD_SOURCE_UNASSOCIATED');
   assert.ok(rejected.json().error.message.includes(mismatched.productId.replace('buyin-product-','')));
   const mapped=await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[imported.id],productIds:[productId]},201);assert.equal(mapped.jobs[0].productId,productId);
-  const leased=await claimDownloadJob('resolve',workspaceId);assert.ok(leased);
+  const leased=await claimDownloadJob('browser',workspaceId);assert.ok(leased);
   await call('POST','/api/v1/video-downloads/'+mapped.id+'/cancel',{});
   await assert.rejects(()=>ingestDownloadBuffer(leased!,media.buffer),/任务已结束|DOWNLOAD_LEASE_INVALID/);
   assert.equal(await call('GET','/api/v1/video-downloads/active'),null);
   const expired=await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[sourceId],productIds:[productId]},201);
-  const expiredLease=await claimDownloadJob('resolve',workspaceId);assert.ok(expiredLease);
-  await query("UPDATE video_download_jobs SET lease_until=now()-interval '1 second' WHERE id=$1",[expiredLease!.id]);await claimDownloadJob('resolve',workspaceId);
+  const expiredLease=await claimDownloadJob('browser',workspaceId);assert.ok(expiredLease);
+  await query("UPDATE video_download_jobs SET lease_until=now()-interval '1 second' WHERE id=$1",[expiredLease!.id]);await claimDownloadJob('browser',workspaceId);
   assert.equal((await call('GET','/api/v1/video-downloads/'+expired.id)).jobs[0].status,'failed');
   await assert.rejects(()=>ingestDownloadBuffer(expiredLease!,media.buffer));
   await call('POST','/api/v1/video-downloads/'+expired.id+'/cancel',{});
@@ -131,14 +140,19 @@ test('isolated persistent download → real storage → verified material: retry
   let result=await call('GET','/api/v1/video-downloads/'+direct.id);
   for(let i=0;i<20&&!result.ready;i++){await new Promise(r=>setTimeout(r,250));result=await call('GET','/api/v1/video-downloads/'+direct.id);}
   assert.equal(result.ready,true);assert.equal(result.jobs[0].productId,productId);
-  // Backend resolution does not depend on an agent. A restriction is recoverable
-  // through a supplied URL, without losing the immutable source/product identity.
+  // Browser-only sources are recoverable through a supplied URL without losing
+  // the immutable source/product identity.
   const automatic=await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[sourceId],productIds:[productId]},201);
-  let resolvedUrl='';
-  await processNextDirectDownload(workspaceId,{direct:async()=>{throw new Error('Unexpected direct request');},resolve:async url=>{resolvedUrl=url;throw new Error('视频需要登录，请上传原视频');}});
-  assert.equal(resolvedUrl,automatic.jobs[0].sourceUrl);
+  const browserLease=await claimDownloadJob('browser',workspaceId);assert.ok(browserLease);
+  await failDownloadJob(browserLease!.id,browserLease!.leaseToken!,'视频需要登录，请上传原视频');
   const automaticPrefix='/api/v1/video-downloads/'+automatic.id+'/jobs/'+automatic.jobs[0].id;
   assert.equal((await call('GET','/api/v1/video-downloads/'+automatic.id)).jobs[0].status,'failed');
+  // Login confirmation restores only the existing browser task. It never creates
+  // a replacement batch or alters the selected source/product relationship.
+  const resumed=await call('POST','/api/v1/video-downloads/'+automatic.id+'/browser-login/continue',{});
+  assert.equal(resumed.id,automatic.id);assert.equal(resumed.jobs[0].status,'awaiting_rpa');assert.equal(resumed.jobs[0].error,null);
+  const resumedLease=await claimDownloadJob('browser',workspaceId);assert.ok(resumedLease);
+  await failDownloadJob(resumedLease!.id,resumedLease!.leaseToken!,'视频需要登录，请上传原视频');
   await call('POST',automaticPrefix+'/download-url',{url:'http://127.0.0.1/secret.mp4'},422);
   await call('POST',automaticPrefix+'/download-url',{url:'file:///private'},422);
   await call('POST',automaticPrefix+'/download-url',{url:'https://8.8.8.8/original.mp4'},404,{authorization:'Bearer '+otherSession.token});
@@ -153,7 +167,8 @@ test('isolated persistent download → real storage → verified material: retry
   await call('POST',automaticPrefix+'/download-url',{url:'https://8.8.8.8/another.mp4'},409);
   await call('POST','/api/v1/video-downloads/'+automatic.id+'/acknowledge',{});
   const parsed=await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[sourceId],productIds:[productId]},201);
-  await processNextDirectDownload(workspaceId,{direct:async()=>{throw new Error('Unexpected direct request');},resolve:async()=>media.buffer});
+  const parsedLease=await claimDownloadJob('browser',workspaceId);assert.ok(parsedLease);
+  await ingestDownloadBuffer(parsedLease!,media.buffer);
   assert.equal((await call('GET','/api/v1/video-downloads/'+parsed.id)).ready,true);
   await call('POST','/api/v1/video-downloads/'+parsed.id+'/acknowledge',{});
   // Parallel/manual stale upload completion is fenced after cancellation.

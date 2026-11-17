@@ -1,4 +1,6 @@
 import { Worker } from 'bullmq';
+import { runWithTaskFailureLogging } from './task-failure-logging.js';
+import { recordTaskFailure } from '../infrastructure/task-failure-logs.js';
 import { getRedisClient, isRedisConfigured } from '../infrastructure/redis.js';
 import { queueNames } from '../infrastructure/jobs/queues.js';
 import { processGenerationJob } from './generation.js';
@@ -12,6 +14,7 @@ import { refreshExpiringPlatformCredentials } from '../modules/platform-credenti
 import { cleanupExpiredAuditLogs } from '../modules/settings/security.js';
 import { isDatabaseConfigured, query } from '../infrastructure/postgres.js';
 import { dispatchFissionBatches } from '../modules/fission-batches.js';
+import { dispatchDueBuyinCollectionSchedules, recoverInterruptedBuyinCollectionRuns, stopBuyinCollectionProcesses } from '../modules/buyin-collection.js';
 
 const workers: Worker[] = [];
 let outboxSweepTimer: NodeJS.Timeout | undefined;
@@ -19,10 +22,17 @@ let generationTimeoutTimer: NodeJS.Timeout | undefined;
 let credentialRefreshTimer: NodeJS.Timeout | undefined;
 let batchTimer: NodeJS.Timeout | undefined;
 let auditRetentionBoot: NodeJS.Timeout | undefined;
+let buyinCollectionTimer: NodeJS.Timeout | undefined;
+let buyinCollectionSweepWorking = false;
 const scheduledWork = new Set<Promise<unknown>>();
 function trackScheduledWork(work: Promise<unknown>) {
   scheduledWork.add(work);
   void work.finally(() => scheduledWork.delete(work)).catch(() => undefined);
+}
+
+async function logScheduledFailure(stage: string, error: unknown) {
+  await recordTaskFailure({ source: 'scheduler', taskId: stage, error, details: { stage } });
+  console.error(`[${stage}] failed; recorded in task failure logs`);
 }
 
 /**
@@ -40,9 +50,7 @@ function scheduleGenerationTimeoutSweep() {
       if (result.scanned > 0) {
         console.info(`[generation-timeout] scanned ${result.scanned}, retried ${result.retried}, failed ${result.failed}, requeued ${result.requeued + result.inlineProcessed}`);
       }
-    }).catch((error) => {
-      console.error('[generation-timeout] sweep failed', error);
-    }));
+    }).catch(error => logScheduledFailure('generation-timeout', error)));
   };
   timeoutSweep();
   generationTimeoutTimer = setInterval(timeoutSweep, 15_000);
@@ -63,9 +71,7 @@ function scheduleCredentialRefresh() {
       if (result.scanned > 0) {
         console.info(`[credential-refresh] scanned ${result.scanned}, refreshed ${result.refreshed}, failed ${result.failed}`);
       }
-    }).catch((error) => {
-      console.error('[credential-refresh] sweep failed', error);
-    }));
+    }).catch(error => logScheduledFailure('credential-refresh', error)));
   };
   sweep();
   credentialRefreshTimer = setInterval(sweep, 10 * 60_000);
@@ -80,7 +86,7 @@ function scheduleAuditRetentionCleanup() {
       .then((result) => {
         if (result.deleted > 0) console.info(`[audit-retention] deleted ${result.deleted} expired audit logs`);
       })
-      .catch((error) => console.error('[audit-retention] sweep failed', error)));
+      .catch(error => logScheduledFailure('audit-retention', error)));
   };
   auditRetentionBoot = setTimeout(sweep, 120_000);
   auditRetentionBoot.unref?.();
@@ -92,13 +98,33 @@ function scheduleOutboxSweep() {
   const sweep = () => {
     trackScheduledWork(sweepOutboxEvents().then((result) => {
       if (result.queued > 0) console.info(`[outbox] swept ${result.scanned} events, queued ${result.queued}`);
-    }).catch((error) => {
-      console.error('[outbox] sweep failed', error);
-    }));
+    }).catch(error => logScheduledFailure('outbox-sweep', error)));
   };
   sweep();
   outboxSweepTimer = setInterval(sweep, 30_000);
   outboxSweepTimer.unref?.();
+}
+
+function scheduleBuyinCollectionRuns() {
+  if (!isDatabaseConfigured()) return;
+  const sweep = () => {
+    if (buyinCollectionSweepWorking) return;
+    buyinCollectionSweepWorking = true;
+    trackScheduledWork(dispatchDueBuyinCollectionSchedules()
+      .then((result) => {
+        if (result.queued > 0) console.info(`[buyin-collection] queued ${result.queued} scheduled runs`);
+      })
+      .catch(error => logScheduledFailure('buyin-collection-schedule', error))
+      .finally(() => { buyinCollectionSweepWorking = false; }));
+  };
+  trackScheduledWork(recoverInterruptedBuyinCollectionRuns()
+    .then((result) => {
+      if (result.recovered > 0) console.warn(`[buyin-collection] paused ${result.recovered} interrupted runs for manual review`);
+    })
+    .catch(error => logScheduledFailure('buyin-collection-recovery', error))
+    .finally(sweep));
+  buyinCollectionTimer = setInterval(sweep, 60_000);
+  buyinCollectionTimer.unref?.();
 }
 
 export function registerWorkers() {
@@ -113,13 +139,14 @@ export function registerWorkers() {
             JOIN fission_batch_tasks bt ON bt.task_id=g.id WHERE bt.dispatched AND g.status='queued' ORDER BY g.created_at LIMIT 1`))?.rows??[];
           for(const t of tasks)await processGenerationJob({data:{taskId:t.id,workspaceId:t.workspaceId,jobType:t.type},log:async()=>undefined,updateProgress:async()=>undefined} as never);
         }
-      })().catch(error=>console.error('[fission-batches] dispatch failed',error)).finally(()=>{working=false;}));
+      })().catch(error => logScheduledFailure('fission-batch-dispatch', error)).finally(()=>{working=false;}));
     };
     dispatch(); batchTimer = setInterval(dispatch, 5000); batchTimer.unref?.();
   }
   scheduleGenerationTimeoutSweep();
   scheduleCredentialRefresh();
   scheduleAuditRetentionCleanup();
+  scheduleBuyinCollectionRuns();
 
   if (!isRedisConfigured()) {
     console.info('[workers] Redis is not configured; skipping BullMQ worker registration.');
@@ -130,26 +157,26 @@ export function registerWorkers() {
     const worker = new Worker(
       queueName,
       async (job) => {
-        if (queueName === 'generation') {
-          return processGenerationJob(job);
-        }
-        if (queueName === 'campaign-sync') {
-          return processCampaignSyncJob(job);
-        }
-        if (queueName === 'order-sync') {
-          return processOrderSyncJob(job);
-        }
-        if (queueName === 'material-processing') {
-          return processMaterialProcessingJob(job);
-        }
-        if (queueName === 'outbox-dispatch') {
-          return processOutboxDispatchJob(job);
-        }
+        if (queueName === 'generation') return processGenerationJob(job);
+        return runWithTaskFailureLogging(queueName, job, async () => {
+          if (queueName === 'campaign-sync') {
+            return processCampaignSyncJob(job);
+          }
+          if (queueName === 'order-sync') {
+            return processOrderSyncJob(job);
+          }
+          if (queueName === 'material-processing') {
+            return processMaterialProcessingJob(job);
+          }
+          if (queueName === 'outbox-dispatch') {
+            return processOutboxDispatchJob(job);
+          }
 
-        await job.updateProgress(0);
-        await job.log(`${queueName} placeholder worker picked up job ${job.id}`);
-        await job.updateProgress(100);
-        return { queueName, jobId: job.id, processedAt: new Date().toISOString() };
+          await job.updateProgress(0);
+          await job.log(`${queueName} placeholder worker picked up job ${job.id}`);
+          await job.updateProgress(100);
+          return { queueName, jobId: job.id, processedAt: new Date().toISOString() };
+        });
       },
       {
         connection: getRedisClient(),
@@ -160,11 +187,18 @@ export function registerWorkers() {
     );
 
     worker.on('error', (error) => {
-      console.error(`[workers] ${queueName} worker error:`, error);
+      trackScheduledWork(recordTaskFailure({ source: 'worker-runtime', taskId: queueName, error, details: { queue: queueName } }));
+      console.error(`[workers] ${queueName} worker error; recorded in task failure logs`);
     });
 
     worker.on('failed', (job, error) => {
-      console.error(`[workers] ${queueName} job ${job?.id} failed:`, error);
+      // Processor exceptions are already persisted by runWithTaskFailureLogging.
+      // Stalled jobs can fail without entering that processor.
+      if (error.message.includes('stalled')) trackScheduledWork(recordTaskFailure({
+        source: 'worker-stalled', taskId: String(job?.data.taskId ?? job?.id ?? queueName),
+        workspaceId: job?.data.workspaceId, error, details: { queue: queueName, jobId: job?.id },
+      }));
+      console.error(`[workers] ${queueName} job ${job?.id} failed; see task failure logs`);
     });
 
     workers.push(worker);
@@ -177,6 +211,7 @@ export function registerWorkers() {
 }
 
 export function stopWorkers() {
+  stopBuyinCollectionProcesses();
   if (auditRetentionBoot) { clearTimeout(auditRetentionBoot); auditRetentionBoot = undefined; }
   if (batchTimer) { clearInterval(batchTimer); batchTimer = undefined; }
   if (outboxSweepTimer) {
@@ -194,6 +229,10 @@ export function stopWorkers() {
   if (auditRetentionTimer) {
     clearInterval(auditRetentionTimer);
     auditRetentionTimer = undefined;
+  }
+  if (buyinCollectionTimer) {
+    clearInterval(buyinCollectionTimer);
+    buyinCollectionTimer = undefined;
   }
   return Promise.allSettled([...scheduledWork]);
 }

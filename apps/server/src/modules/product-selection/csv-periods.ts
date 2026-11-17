@@ -4,13 +4,28 @@ export type CsvDataPeriod = '近7天' | '近30天';
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
 
+/** Private briefs and cached asset IDs are workspace data, never catalogue or period data. */
+export function catalogueProductMetadata(input: Json): Json {
+  const { fissionProductBrief: _, mainImageCache: _cache, ...metadata } = input;
+  if (metadata.csvPeriods && typeof metadata.csvPeriods === 'object' && !Array.isArray(metadata.csvPeriods)) {
+    metadata.csvPeriods = Object.fromEntries(Object.entries(object(metadata.csvPeriods)).map(([period, snapshot]) => {
+      const data = object(snapshot);
+      const fields = object(data.metadata);
+      if (!Object.hasOwn(fields, 'fissionProductBrief') && !Object.hasOwn(fields, 'mainImageCache')) return [period, snapshot];
+      const { fissionProductBrief: _, mainImageCache: _cache, ...publicFields } = fields;
+      return [period, { ...data, metadata: publicFields }];
+    }));
+  }
+  return metadata;
+}
+
 export function csvPeriod(value: unknown): CsvDataPeriod {
   if (value !== '近7天' && value !== '近30天') throw new Error('CSV import requires an explicit period: 近7天 or 近30天');
   return value;
 }
 
 export function productPeriodSnapshot(item: ProductSelectionProduct) {
-  const { csvPeriods: _, ...metadata } = item.metadata;
+  const { csvPeriods: _, ...metadata } = catalogueProductMetadata(item.metadata);
   const metrics = { ...item.metrics, price: item.price, gmv: item.gmv, sales: item.sales,
     commissionRate: item.commissionRate, settlement: item.settlement, conversionRate: item.conversionRate,
     growth: item.growth, roi: item.roi, score: item.score };
@@ -21,7 +36,7 @@ export function productPeriodSnapshot(item: ProductSelectionProduct) {
 type ProductRow = { title: string; metadata: Json; metrics: Json };
 /** Project source statistics before scoring, filtering or materialization. IDs and shared media stay stable. */
 export function projectCsvProduct<T extends ProductRow>(row: T, period?: string): T | null {
-  if (!period || row.metadata.collectionFormat !== 'buyin-csv-v1') return row;
+  if (!period || period === '\u5168\u90e8\u5468\u671f' || row.metadata.collectionFormat !== 'buyin-csv-v1') return row;
   const snapshot = object(object(row.metadata.csvPeriods)[period]);
   if (!Object.keys(snapshot).length) return row.metadata.dataPeriod === period && !row.metadata.csvPeriods ? row : null;
   return { ...row, title: String(snapshot.title ?? row.title), metrics: object(snapshot.metrics),
@@ -45,7 +60,7 @@ export function videoPeriodSnapshot(video: { title: string; creatorName: string 
 }
 export function projectCsvVideo<T extends VideoRow>(row: T, period?: string): T | null {
   const metadata = object(row.metadata);
-  if (!period || metadata.collectionFormat !== 'buyin-csv-v1') return row;
+  if (!period || period === '\u5168\u90e8\u5468\u671f' || metadata.collectionFormat !== 'buyin-csv-v1') return row;
   const snapshot = object(object(metadata.csvPeriods)[period]);
   if (!Object.keys(snapshot).length) return metadata.dataPeriod === period && !metadata.csvPeriods ? row : null;
   return { ...row, title: String(snapshot.title), creatorName: snapshot.creatorName as string | null,

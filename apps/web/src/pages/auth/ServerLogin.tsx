@@ -1,20 +1,32 @@
 import { OperationProgress } from '../../components/OperationProgress';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Eye, EyeOff, Send } from 'lucide-react';
 import { useAuthSession } from '../../features/auth/auth-session';
 
 type AuthMode = 'login' | 'register';
 
 export function ServerLogin() {
-  const { status, session, error, clearError, login, register } = useAuthSession();
+  const { status, session, error, clearError, login, sendRegistrationEmailCode, register } = useAuthSession();
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [workspaceName, setWorkspaceName] = useState('');
+  const [invitationCode, setInvitationCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [verificationCode, setVerificationCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [sendingCode, setSendingCode] = useState(false);
+  const [codeCountdown, setCodeCountdown] = useState(0);
+  const [codeNotice, setCodeNotice] = useState('');
   const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    if (codeCountdown <= 0) return;
+    const timer = window.setTimeout(() => setCodeCountdown((seconds) => Math.max(0, seconds - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [codeCountdown]);
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
@@ -23,13 +35,50 @@ export function ServerLogin() {
     if (nextMode === 'login') {
       setDisplayName('');
       setWorkspaceName('');
+      setInvitationCode('');
       setConfirmPassword('');
+      setVerificationCode('');
+      setCodeCountdown(0);
+      setCodeNotice('');
       setEmail('');
       setPassword('');
     } else {
       setEmail('');
       setPassword('');
       setConfirmPassword('');
+      setVerificationCode('');
+      setCodeCountdown(0);
+      setCodeNotice('');
+    }
+  };
+
+  const changeEmail = (value: string) => {
+    setEmail(value);
+    setVerificationCode('');
+    setCodeCountdown(0);
+    setCodeNotice('');
+  };
+
+  const sendCode = async () => {
+    if (sendingCode || codeCountdown > 0) return;
+    const normalizedEmail = email.trim();
+    setFormError('');
+    setCodeNotice('');
+    clearError();
+    if (!/^\S+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setFormError('请输入有效的邮箱地址');
+      return;
+    }
+
+    setSendingCode(true);
+    try {
+      const result = await sendRegistrationEmailCode(normalizedEmail, invitationCode.trim() || undefined);
+      setCodeCountdown(result.retryAfterSeconds);
+      setCodeNotice(`验证码已发送，${Math.ceil(result.expiresInSeconds / 60)} 分钟内有效。`);
+    } catch {
+      // AuthSessionProvider exposes the server error below the form.
+    } finally {
+      setSendingCode(false);
     }
   };
 
@@ -37,6 +86,15 @@ export function ServerLogin() {
     event.preventDefault();
     if (submitting) return;
     setFormError('');
+    clearError();
+    if (!/^\S+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setFormError('请输入有效的邮箱地址');
+      return;
+    }
+    if (!password) {
+      setFormError('请输入密码');
+      return;
+    }
 
     if (mode === 'register') {
       if (password.length < 8) {
@@ -47,6 +105,10 @@ export function ServerLogin() {
         setFormError('两次输入的密码不一致');
         return;
       }
+      if (!/^\d{6}$/.test(verificationCode)) {
+        setFormError('请输入 6 位邮箱验证码');
+        return;
+      }
     }
 
     setSubmitting(true);
@@ -55,6 +117,8 @@ export function ServerLogin() {
         await register({
           email: email.trim(),
           password,
+          verificationCode,
+          invitationCode: invitationCode.trim() || undefined,
           displayName: displayName.trim() || undefined,
           workspaceName: workspaceName.trim() || undefined,
         });
@@ -89,18 +153,18 @@ export function ServerLogin() {
 
   return (
     <main className="login-page">
-      <section className="login-intro" aria-label="平台介绍">
+      <section className="login-intro" aria-label="龙道智能带货平台">
         <span className="login-intro-eyebrow">SMART COMMERCE PLATFORM</span>
-        <h1>智能带货与营销运营平台</h1>
-        <p>面向电商企业打造的一体化智能带货平台，贯通商品选品、短视频内容、裂变创作、广告投放、营销分析及经营看板，以数据与AI驱动运营决策，提升商品转化与整体经营效率。</p>
+        <h1>龙道智能带货平台</h1>
+        <p>商品选品、短视频素材筛选与裂变创作工作台。</p>
       </section>
 
       <section className="login-card" aria-labelledby="login-title">
         <div className="login-brand-mark" aria-hidden="true">龙</div>
         <div className="login-heading">
           <span>LONGDAO COMMERCE</span>
-          <h2 id="login-title">{isRegister ? '注册龙道智能带货平台' : '登录龙道智能带货平台'}</h2>
-          <p>{isRegister ? '创建账号后即可进入智能带货工作台' : '登录后进入智能带货工作台'}</p>
+          <h2 id="login-title">{isRegister ? '创建账户' : '欢迎回来'}</h2>
+          <p>{isRegister ? '填写信息以创建工作账户' : '使用工作邮箱登录'}</p>
         </div>
 
         <div className="login-mode-switch" role="tablist" aria-label="登录方式">
@@ -108,10 +172,27 @@ export function ServerLogin() {
           <button type="button" className={isRegister ? 'active' : ''} role="tab" aria-selected={isRegister} onClick={() => switchMode('register')}>注册</button>
         </div>
 
-        <form className="login-form" onSubmit={submit}>
+        <form className="login-form" noValidate onSubmit={submit} onChange={() => { setFormError(''); clearError(); }}>
           <OperationProgress active={submitting} title={isRegister ? '正在创建账号' : '正在登录'} />
           {isRegister && (
             <>
+              <label>
+                <span>邀请码 <em>（如已启用）</em></span>
+                <input
+                  type="text"
+                  value={invitationCode}
+                  onChange={(event) => {
+                    setInvitationCode(event.target.value);
+                    setVerificationCode('');
+                    setCodeCountdown(0);
+                    setCodeNotice('');
+                  }}
+                  placeholder="请输入注册邀请码"
+                  autoComplete="off"
+                  maxLength={200}
+                  data-testid="register.invitationCode"
+                />
+              </label>
               <label>
                 <span>显示名称</span>
                 <input
@@ -143,13 +224,45 @@ export function ServerLogin() {
             <input
               type="email"
               value={email}
-              onChange={(event) => setEmail(event.target.value)}
+              onChange={(event) => changeEmail(event.target.value)}
               placeholder="请输入邮箱地址"
               autoComplete={isRegister ? 'email' : 'username'}
               required
               data-testid={isRegister ? 'register.email' : 'login.email'}
             />
           </label>
+          {isRegister && (
+            <>
+              <label>
+                <span>邮箱验证码</span>
+                <span className="login-verification-field">
+                  <input
+                    type="text"
+                    value={verificationCode}
+                    onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="请输入 6 位验证码"
+                    autoComplete="one-time-code"
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    required
+                    data-testid="register.verificationCode"
+                  />
+                  <button
+                    className="login-code-button"
+                    type="button"
+                    onClick={sendCode}
+                    disabled={sendingCode || codeCountdown > 0}
+                    data-testid="register.sendCode"
+                  >
+                    <Send size={15} aria-hidden="true" />
+                    {sendingCode ? '发送中…' : codeCountdown > 0 ? `${codeCountdown} 秒后重发` : '发送验证码'}
+                  </button>
+                </span>
+              </label>
+              {codeNotice && <div className="login-code-notice" role="status" data-testid="register.codeNotice">{codeNotice}</div>}
+            </>
+          )}
           <label>
             <span>密码</span>
             <span className="login-password-field">
@@ -169,21 +282,7 @@ export function ServerLogin() {
                 aria-label={showPassword ? '隐藏密码' : '显示密码'}
                 title={showPassword ? '隐藏密码' : '显示密码'}
               >
-                <svg className="password-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
-                  {showPassword ? (
-                    <>
-                      <path d="M2.1 12s3.3-6 9.9-6c2.1 0 3.9.6 5.4 1.5" />
-                      <path d="M21.9 12s-3.3 6-9.9 6c-2.1 0-3.9-.6-5.4-1.5" />
-                      <path d="m4 4 16 16" />
-                      <circle cx="12" cy="12" r="2.6" />
-                    </>
-                  ) : (
-                    <>
-                      <path d="M2.1 12S5.4 6 12 6s9.9 6 9.9 6-3.3 6-9.9 6-9.9-6-9.9-6Z" />
-                      <circle cx="12" cy="12" r="2.6" />
-                    </>
-                  )}
-                </svg>
+                {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
               </button>
             </span>
           </label>
@@ -207,7 +306,7 @@ export function ServerLogin() {
           </button>
         </form>
 
-        <p className="login-footer">数据安全连接 · 智能带货与营销运营平台</p>
+        <p className="login-footer">龙道智能带货平台</p>
         {session && <p className="muted">当前已登录：{session.displayName}（{session.email}）</p>}
       </section>
     </main>

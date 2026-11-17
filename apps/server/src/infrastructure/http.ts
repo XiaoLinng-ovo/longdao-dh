@@ -22,7 +22,7 @@ export async function workspaceUser(request: FastifyRequest, roles?: string[]) {
 export function pageResult(items: unknown[], total: number, page: number, pageSize: number) {
   return { items, total, pageInfo: { page, pageSize, totalPages: Math.ceil(total / pageSize), hasNextPage: page * pageSize < total, hasPreviousPage: page > 1 } };
 }
-export async function audit(client: PoolClient, workspaceId: string, actor: string, action: string, resource: string, id: string, requestId: string) {
+export async function audit(client: PoolClient, workspaceId: string, actor: string, action: string, resource: string, id: string | null, requestId: string) {
   await client.query(`INSERT INTO audit_logs(workspace_id,actor_user_id,action,resource_type,resource_id,request_id,result) VALUES($1,$2,$3,$4,$5,$6,'success')`, [workspaceId,actor,action,resource,id,requestId]);
 }
 

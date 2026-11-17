@@ -24,9 +24,14 @@ vi.mock('../services/data/query-hooks', () => ({
   dataQueryKeys: { all: ['platform-data'], videoMaterials: () => ['platform-data', 'video-materials'] },
   useVideoMaterialsQuery: () => ({ data: mocks.materials }),
 }));
-const { FissionRoute } = await import('./routes');
+vi.mock('../pages/content-fission/FissionBatchWorkspace', () => ({ FissionBatchWorkspace: () => <h2>批量裂变工作台</h2> }));
+const { FissionRoute, SingleFissionRoute } = await import('./routes');
 
 describe('素材确认到裂变分析', () => {
+  it('真实服务路由使用批量工作台，保留单条兼容流程', async () => {
+    render(<FissionRoute state={defaultPersistedWorkflow} patch={vi.fn()} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} />);
+    expect(await screen.findByRole('heading', { name: '批量裂变工作台' })).toBeInTheDocument();
+  });
   it('单条成片和批量成片均可预览，排除其他任务和商品的旧结果', async () => {
     mocks.getSource.mockResolvedValue({ material: source, productId });
     const material = { ...source, productId, assetId: 'asset-1', id: 'single-video', title: '单条真实成片', generationTaskId: 'single-task', sourceUrl: 'https://media.example/single.mp4', mediaRendered: true, reviewStatus: 'pending' };
@@ -34,7 +39,7 @@ describe('素材确认到裂变分析', () => {
       { ...material, id: 'old-video', title: '旧任务不展示', generationTaskId: 'old-task' },
       { ...material, id: 'wrong-product', title: '其他商品不展示', productId: 'other-product' }];
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { container } = render(<QueryClientProvider client={client}><MemoryRouter><FissionRoute state={{ ...defaultPersistedWorkflow,
+    const { container } = render(<QueryClientProvider client={client}><MemoryRouter><SingleFissionRoute state={{ ...defaultPersistedWorkflow,
       selectedProductIds: [productId], selectedVideoIds: [source.id], fission: { ...defaultPersistedWorkflow.fission,
         sourceVideoId: source.id, sourceProductId: productId, productVideoTaskId: 'single-task', batchTaskId: 'batch-task', renderMode: 'source-remix' } }}
       patch={vi.fn()} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} /></MemoryRouter></QueryClientProvider>);
@@ -54,7 +59,7 @@ describe('素材确认到裂变分析', () => {
     const patched = vi.fn();
     function Harness() {
       const [state, setState] = useState({ ...defaultPersistedWorkflow, selectedProductIds: ['unrelated', 'doubao-baiying:123'], selectedVideoIds: [source.id] });
-      return <FissionRoute state={state} patch={(next) => { patched(next); setState((current) => ({ ...current, ...next })); }} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} />;
+      return <SingleFissionRoute state={state} patch={(next) => { patched(next); setState((current) => ({ ...current, ...next })); }} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} />;
     }
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[{ pathname: '/content-fission', state: { analyzeVideoId: source.id } }]}><Harness /></MemoryRouter></QueryClientProvider>);
@@ -62,7 +67,7 @@ describe('素材确认到裂变分析', () => {
     expect(mocks.getSource).toHaveBeenCalledWith(source.id, ['unrelated', 'doubao-baiying:123']);
     expect(mocks.create).toHaveBeenCalledTimes(1);
     expect(mocks.create.mock.calls[0][0]).toMatchObject({ productId, parameters: { sourceVideo: { id: source.id } } });
-    expect(mocks.create.mock.calls[0][0].videoId).toBeUndefined();
+    expect(mocks.create.mock.calls[0][0].videoId).toBe(source.id);
     expect(patched).toHaveBeenLastCalledWith(expect.objectContaining({ fission: expect.objectContaining({
       sourceProductId: productId, sourceVideoId: source.id, analysisTaskId: 'analysis-task',
     }) }));

@@ -559,7 +559,7 @@
 .app .video-card.checked { border-color: var(--primary); }
 .app .video-card .video-preview { flex-shrink: 0; height: auto; aspect-ratio: 4 / 3; background: #20242B; }
 .app .video-card .video-preview img { object-fit: contain !important; }
-.app .video-card .video-cover-status { position: absolute; top: 8px; left: 8px; padding: 3px 6px; font-size: 12px; color: #fff; border-radius: 4px; }
+.app .video-card .video-cover-status { position: absolute; top: 8px; left: 8px; display: block; width: auto; height: auto; max-width: calc(100% - 16px); padding: 3px 6px; font-size: 12px; line-height: 1.5; text-align: left; white-space: normal; overflow-wrap: anywhere; color: #fff; border-radius: 4px; }
 .app .video-card .video-preview > span { background: rgb(32 36 43 / 70%); }
 .app .video-card .video-body { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
 .app .video-card .video-title { width: 100%; }
@@ -905,17 +905,16 @@
 /* Keep operational tables scannable at desktop widths; overflow belongs to the panel. */
 .app .generation-tasks-page > .table-panel > table {
   width: 100%;
-  min-width: 1240px;
+  min-width: 1140px;
   table-layout: fixed;
 }
-.app .generation-task-table .generation-col-id { width: 220px; }
-.app .generation-task-table .generation-col-type { width: 96px; }
-.app .generation-task-table .generation-col-status { width: 116px; }
-.app .generation-task-table .generation-col-progress { width: 120px; }
-.app .generation-task-table .generation-col-source { width: 176px; }
-.app .generation-task-table .generation-col-output { width: 128px; }
+.app .generation-task-table .generation-col-id { width: 330px; }
+.app .generation-task-table .generation-col-type { width: 90px; }
+.app .generation-task-table .generation-col-status { width: 100px; }
+.app .generation-task-table .generation-col-progress { width: 140px; }
+.app .generation-task-table .generation-col-output { width: 100px; }
 .app .generation-task-table .generation-col-updated { width: 160px; }
-.app .generation-task-table .generation-col-actions { width: 224px; }
+.app .generation-task-table .generation-col-actions { width: 218px; }
 .app .generation-tasks-page > .table-panel > table th,
 .app .generation-tasks-page > .table-panel > table td {
   vertical-align: middle;
@@ -927,27 +926,28 @@
 .app .generation-tasks-page > .table-panel > table th:nth-child(4),
 .app .generation-tasks-page > .table-panel > table td:nth-child(4),
 .app .generation-tasks-page > .table-panel > table th:nth-child(7),
-.app .generation-tasks-page > .table-panel > table td:nth-child(7),
-.app .generation-tasks-page > .table-panel > table th:nth-child(8),
-.app .generation-tasks-page > .table-panel > table td:nth-child(8) {
+.app .generation-tasks-page > .table-panel > table td:nth-child(7) {
   white-space: nowrap;
 }
-.app .generation-tasks-page > .table-panel > table td:nth-child(5),
-.app .generation-tasks-page > .table-panel > table td:nth-child(6) {
-  min-width: 150px;
+.app .generation-tasks-page > .table-panel > table td:nth-child(5) {
+  min-width: 100px;
   max-width: 240px;
   overflow-wrap: anywhere;
 }
 .app .generation-tasks-page .generation-task-id {
   display: block;
   min-width: 0;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
   font-family: Consolas, 'SFMono-Regular', monospace;
   font-size: 12px;
   line-height: 1.6;
   white-space: normal;
   overflow-wrap: anywhere;
-  user-select: all;
+  user-select: text;
 }
+.app .generation-tasks-page .generation-error-id { max-width: none; overflow: visible; text-overflow: clip; white-space: normal; user-select: text; }
 .app .generation-tasks-page .run-actions {
   flex-wrap: nowrap;
   white-space: nowrap;
