@@ -1,0 +1,8 @@
+.fission-segment-preview { flex: 1 0 100%; min-width: 0; border-top: 1px solid #e1e9e6; padding-top: 12px; font-size: 13px; }
+.fission-segment-preview p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.fission-segment-preview ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0 16px; list-style: none; padding: 0; margin: 0 0 12px; }
+.fission-segment-preview li { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 8px 0; border-bottom: 1px solid #e1e9e6; min-width: 0; }
+.fission-segment-preview li > span:last-child { grid-column: 1 / -1; color: #5b6661; }
+.fission-segment-preview small { color: #5b6661; }
+.fission-segment-error { color: #ac3030; display: flex; align-items: center; gap: 8px; }
+.fission-segment-error button { flex: 0 0 32px; width: 32px; height: 32px; padding: 7px; }

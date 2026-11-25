@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 import { defaultPersistedWorkflow } from '../../app/types';
+import { originalFissionApi } from '../../services/fission-pipeline-api';
 
 const sourceMaterial = { id: 'v1', productId: 'p1', title: '已采集源视频', creatorName: '测试达人', platform: '抖音', views: 0, conversionRate: 0, durationSeconds: 0, sourceUrl: 'https://www.douyin.com/video/123', downloadStatus: 'link_only' };
 const readySource = { ...sourceMaterial, id: '10000000-0000-0000-0000-000000000001', assetId: 'asset1', downloadStatus: 'ready', mediaValidated: true, reviewStatus: 'pending' as const };
@@ -19,7 +20,7 @@ const editMock = vi.fn();
 const retryMock = vi.fn();
 const transcriptMock = vi.hoisted(() => vi.fn());
 
-vi.mock('../../services/fission-pipeline-api', () => ({ fissionPipelineApi: { transcript: transcriptMock, diagnostic: vi.fn(async () => ({ ready: false, message: '测试语音服务', models: [], voices: [] })), request: vi.fn(async () => ({
+vi.mock('../../services/fission-pipeline-api', async importOriginal => ({ ...await importOriginal<typeof import('../../services/fission-pipeline-api')>(), fissionPipelineApi: { transcript: transcriptMock, diagnostic: vi.fn(async () => ({ ready: false, message: '测试语音服务', models: [], voices: [] })), request: vi.fn(async () => ({
   configId: '', transcriptionModel: 'whisper-fixture', speechModel: 'tts-fixture', voice: 'alloy', connections: [], canEdit: true,
 })) }, originalFissionApi: { request: vi.fn(async (path: string) => path.includes('video-config') ? { configId: 'fixture-connection', model: 'fixture-video', size: '720x1280', connections: [], canEdit: true } : path.includes('download-url') ? { url: 'https://media.example/product.png' } : { name: '白色水杯', facts: ['容量 500ml'], appearance: '白色杯身', prohibitedClaims: '', imageAssetIds: ['image1'], revision: 'confirmed-revision' }), uploadImage: vi.fn() } }));
 
@@ -444,7 +445,10 @@ describe('ContentFissionPage 真实大模型链路', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '重新确认商品资料' }));
     });
-    await screen.findByText('商品资料已保存');
+    await waitFor(() => expect(originalFissionApi.request).toHaveBeenCalledWith(
+      'fission-pipeline/products/p1', 'PUT', expect.objectContaining({ name: '白色水杯' }),
+    ));
+    await waitFor(() => expect(screen.getByRole('button', { name: '重新确认商品资料' })).toBeEnabled());
     fireEvent.click(screen.getByTestId('content.storyboard.generate'));
 
     await waitFor(() => expect(screen.getByRole('alertdialog')).toHaveTextContent('未返回结构化内容'));

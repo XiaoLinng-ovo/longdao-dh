@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { projectPath } from '../infrastructure/project-root.js';
 import { createInterface } from 'node:readline';
 import { requireBuyinCategory } from './buyin-categories.js';
 import { commitBuyinProduct } from './buyin-product-delivery.js';
@@ -249,7 +249,7 @@ async function queueBuyinCollectionRun(client: PoolClient, workspaceId: string, 
 }
 
 function runCommand(root: string, config: BuyinCollectionConfig, destination: string, batchDate: string) {
-  const moduleRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+  const moduleRoot = projectPath();
   const args = [join(moduleRoot, 'scripts', 'buyin-single-product-collector.py'),
     '--collector-root', root, '--config', JSON.stringify(config), '--out-dir', destination, '--batch-date', batchDate];
   const cdpUrl = process.env.BUYIN_COLLECTOR_CDP_URL?.trim();

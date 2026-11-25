@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SmtpSettingsPanel } from './SmtpSettingsPanel';
 import { settingsClient, type SmtpSettingsSnapshot } from '../../services/settings-client';
+const { failureNotify } = vi.hoisted(() => ({ failureNotify: vi.fn() }));
+vi.mock('../../app/usePlatformState', () => ({ useOptionalPlatformState: () => ({ notify: failureNotify }) }));
 
 const saved: SmtpSettingsSnapshot = { host: 'smtp.example.com', port: 465, secure: true, username: 'sender@example.com', sender: 'sender@example.com', senderName: 'Longdao', replyTo: 'reply@example.com', password: { configured: true, masked: 'never-render-this' }, source: 'settings' };
 function setup() {
@@ -12,7 +14,7 @@ function setup() {
 }
 
 describe('SmtpSettingsPanel', () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); });
   it('matches the reference sections and hides the saved secret', async () => {
     setup();
     expect(await screen.findByRole('heading', { name: 'SMTP 设置' })).toBeInTheDocument();
@@ -49,7 +51,10 @@ describe('SmtpSettingsPanel', () => {
     const notify = setup();
     fireEvent.change(await screen.findByLabelText('收件人邮箱'), { target: { value: 'test@example.com' } });
     fireEvent.click(screen.getByRole('button', { name: '发送测试邮件' }));
-    await waitFor(() => expect(notify).toHaveBeenCalledWith('connection refused'));
+    await waitFor(() => expect(failureNotify).toHaveBeenCalledWith('邮箱操作失败：服务或网络暂时不可用，请稍后重试', expect.objectContaining({ tone: 'error', duration: 3500 })));
+    expect(notify).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('邮箱操作失败');
+    expect(screen.getByLabelText('收件人邮箱')).toHaveValue('test@example.com');
     expect(send).toHaveBeenCalledWith('test@example.com');
     expect(screen.getByRole('button', { name: '发送测试邮件' })).toBeEnabled();
   });
@@ -57,8 +62,23 @@ describe('SmtpSettingsPanel', () => {
     vi.spyOn(settingsClient, 'getSmtp').mockRejectedValueOnce(new Error('offline')).mockResolvedValue(saved);
     render(<SmtpSettingsPanel notify={vi.fn()} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('邮箱配置加载失败');
+    expect(failureNotify).toHaveBeenCalledWith(expect.stringContaining('邮箱操作失败'), expect.objectContaining({ tone: 'error', duration: 3500 }));
     expect(screen.queryByRole('button', { name: '保存邮箱配置' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
     expect(await screen.findByLabelText('SMTP 主机')).toHaveValue(saved.host);
+  });
+  it('keeps unsaved values and redacts technical details after saving fails', async () => {
+    vi.spyOn(settingsClient, 'saveSmtp').mockRejectedValue(Error('postgres://user:password@host SELECT * FROM settings'));
+    setup();fireEvent.change(await screen.findByLabelText('发件人名称'), { target: { value: '未保存的名称' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存邮箱配置' }));
+    expect(await screen.findByRole('alert')).not.toHaveTextContent('password');
+    expect(screen.getByLabelText('发件人名称')).toHaveValue('未保存的名称');
+    expect(screen.getByRole('button', { name: '保存邮箱配置' })).toBeEnabled();
+  });
+  it('does not emit a late load failure after leaving the page', async () => {
+    let reject!: (error: Error) => void;
+    vi.spyOn(settingsClient, 'getSmtp').mockReturnValue(new Promise((_resolve, fail) => { reject = fail; }));
+    const view = render(<SmtpSettingsPanel notify={vi.fn()} />);view.unmount();
+    await act(async () => reject(Error('late failure')));expect(failureNotify).not.toHaveBeenCalled();
   });
 });

@@ -193,7 +193,7 @@ describe('VideoMaterialsPage', () => {
     render(<VideoMaterialsPage selectedProductIds={['source-product']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
 
     await act(async () => {});
-    expect(screen.getByTestId('video.ingest.source-v1')).toHaveTextContent('仅有原视频链接');
+    expect(screen.getByTestId('video.ingest.source-v1')).toHaveTextContent('原视频未保存，需要下载');
     expect(screen.queryByText('正在加载视频素材...')).not.toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
 

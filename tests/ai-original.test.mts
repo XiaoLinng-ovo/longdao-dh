@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer } from 'node:http';
-import { OriginalPlanValidationError, originalPrompt, validateOriginalPlan, validateProductBrief, validateCreativeMethod, validateOriginalDuration } from '../apps/server/src/infrastructure/original-plan.ts';
+import { OriginalPlanValidationError, originalPrompt, validateOriginalPlan, validateDistinctOriginalPlans, validateProductBrief, validateCreativeMethod, validateOriginalDuration } from '../apps/server/src/infrastructure/original-plan.ts';
 import { generateOriginalClip } from '../apps/server/src/infrastructure/ai-providers/video.ts';
+import { defaultRecreationOptions } from '../apps/server/src/infrastructure/recreation-options.ts';
 const brief = { name: '白色水杯', facts: ['容量 500ml'], appearance: '白色圆柱杯身', prohibitedClaims: '不宣传保温性能', imageAssetIds: ['10000000-0000-0000-0000-000000000001'] };
 const method = { hookPattern: '先提出日常问题', pacing: '短快', demonstration: '特写展示', conversion: '引导查看规格', reusableTechniques: ['先问后展示'], avoidCopying: ['不用原人物原场景'] };
 const shot = { durationSeconds: 4, visual: '明亮书桌上的白色水杯', videoPrompt: '白杯在书桌上轻转，无字无声', voiceover: '桌边放一杯水', sellingPoint: '容量 500ml', factIds: [1] };
 const plan = { title: '书桌补水', creativeConcept: '办公场景', adaptationNotes: '借鉴问答节奏，重新设计书桌故事', shots: [shot] };
-test('original plan requires actual facts and fresh scenes, rejects source cuts and copied speech across shots', () => {
+test('original plan validates source cuts and facts, while similarity is a review warning', () => {
   const saved = validateProductBrief(brief); assert.equal(validateOriginalPlan(plan, saved).shots[0].index, 1);
   assert.throws(() => validateProductBrief({ ...brief, imageAssetIds: [] }), /参考图/);
   assert.throws(() => validateCreativeMethod({ ...method, hookPattern: '' }), /拆解/);
@@ -15,17 +16,34 @@ test('original plan requires actual facts and fresh scenes, rejects source cuts 
   assert.throws(() => validateOriginalPlan({ ...plan, shots: [{ ...shot, factIds: [2] }] }, saved), /真实卖点/);
   assert.throws(() => validateOriginalPlan({ ...plan, shots: [{ ...shot, durationSeconds: 13 }] }, saved), /时长/);
   const copied = '这段特别独特的原版口播不能照着念出来';
-  assert.throws(() => validateOriginalPlan({ ...plan, shots: [{ ...shot, voiceover: copied }] }, saved, copied), /重复/);
-  assert.throws(() => validateOriginalPlan({ ...plan, shots: [{ ...shot, voiceover: copied.slice(0, 10) }, { ...shot, voiceover: copied.slice(10) }] }, saved, copied), /重复/);
-  assert.throws(() => validateOriginalPlan(plan, saved, '', [shot.visual]), /重复参考画面/);
+  assert.match(validateOriginalPlan({ ...plan, shots: [{ ...shot, voiceover: copied }] }, saved, copied).claimWarnings!.join(''), /相似/);
+  assert.match(validateOriginalPlan({ ...plan, shots: [{ ...shot, voiceover: copied.slice(0, 10) }, { ...shot, voiceover: copied.slice(10) }] }, saved, copied).claimWarnings!.join(''), /相似/);
+  assert.match(validateOriginalPlan(plan, saved, '', [shot.visual]).claimWarnings!.join(''), /画面描述/);
 });
 test('original duration validates limits and exact storyboard totals', () => {
-  for (const seconds of [4, 5, 6, 7, 8, 9, 10, 11, 12, 24, 96, 15, 30, 45, 60, 120, 180]) assert.equal(validateOriginalDuration(seconds), seconds);
-  for (const seconds of [0, 3, 13, 100, 4.5, '24', null, undefined]) assert.throws(() => validateOriginalDuration(seconds), /时长/);
+  for (let seconds = 4; seconds <= 180; seconds++) assert.equal(validateOriginalDuration(seconds), seconds);
+  for (const seconds of [0, 3, 181, 4.5, Infinity, NaN, '24', null, undefined]) assert.throws(() => validateOriginalDuration(seconds), /时长/);
   assert.equal(validateOriginalPlan(plan, validateProductBrief(brief), '', [], 4).shots.length, 1);
   assert.throws(() => validateOriginalPlan(plan, validateProductBrief(brief), '', [], 8), /分镜总时长/);
   const prompt = originalPrompt('storyboard', { productBrief: brief, creativeMethod: method, durationSeconds: 48 });
   assert.equal(JSON.parse(prompt.userPrompt).targetDurationSeconds, 48);
+});
+test('muted product presentation accepts empty speech and selling point without inventing facts', () => {
+  const options = {...defaultRecreationOptions({durationSeconds:4,size:'720x1280'}),voiceover:false};
+  const result = validateOriginalPlan({...plan,shots:[{...shot,voiceover:'',sellingPoint:'',factIds:[]}]},validateProductBrief(brief),'',[],4,options);
+  assert.equal(result.shots[0].voiceover,'');assert.equal(result.shots[0].sellingPoint,'');
+  assert.deepEqual(result.shots[0].factIds,[]);
+  assert.throws(()=>validateOriginalPlan({...plan,shots:[{...shot,voiceover:''}]},validateProductBrief(brief)),/口播/);
+  const other = {...result, shots: result.shots.map(s=>({...s,visual:'窗台上的白色水杯'}))};
+  assert.doesNotThrow(()=>validateDistinctOriginalPlans([result,other]));
+  assert.throws(()=>validateDistinctOriginalPlans([result,result]),/重复原创脚本/);
+});
+test('similarity reminders remain bounded and valid when existing warnings reach the limit', () => {
+  const saved = validateProductBrief(brief);
+  const result = validateOriginalPlan({...plan,claimWarnings:Array.from({length:10},(_,i)=>`待确认的表达 ${i}`)},saved,'',[shot.visual]);
+  assert.equal(result.claimWarnings!.length,10);
+  assert.match(result.claimWarnings![0],/画面描述/);
+  assert.doesNotThrow(()=>validateOriginalPlan(result,saved,'',[shot.visual]));
 });
 test('original plan normalizes only integer strings and reports precise shot fields', () => {
   const saved = validateProductBrief(brief);
@@ -37,11 +55,13 @@ test('original plan normalizes only integer strings and reports precise shot fie
       name: 'OriginalPlanValidationError', message: /第 2 个镜头.*durationSeconds.*1 至 12/,
     });
   }
-  for (const factIds of [[], null, '1', [true], [null], ['1号'], ['2'], [1.5]]) {
+  assert.deepEqual(validateOriginalPlan({ ...plan, shots: [{ ...shot, sellingPoint:'', factIds:[] }] }, saved).shots[0].factIds, []);
+  for (const factIds of [null, '1', [true], [null], ['1号'], ['2'], [1.5]]) {
     assert.throws(() => validateOriginalPlan({ ...plan, shots: [{ ...shot, factIds }] }, saved), /第 1 个镜头.*真实卖点编号.*factIds/);
   }
   for (const [field, max] of [['visual', 2000], ['videoPrompt', 4000], ['voiceover', 180], ['sellingPoint', 500]] as const) {
     for (const value of [undefined, null, ' ', '字'.repeat(max + 1)]) {
+      if (field === 'sellingPoint' && value === ' ') continue;
       assert.throws(() => validateOriginalPlan({ ...plan, shots: [shot, { ...shot, [field]: value }] }, saved), new RegExp(`第 2 个镜头.*${field}.*${max}`));
     }
   }
@@ -62,7 +82,10 @@ test('five-second creative prompt uses matching example duration and explicit fi
   assert.equal(prompt.requiredOutput.shots[0].durationSeconds, 5);
   assert.match(prompt.instructions, /JSON整数/);
   assert.match(prompt.instructions, /factIds.*只能引用/);
-  assert.match(prompt.instructions, /每秒最多6字/);
+  assert.match(prompt.instructions, /contentBudget\.textHardUnitsPerSecond/);
+  assert.equal(prompt.contentBudget.textHardUnitsPerSecond, 5);
+  assert.equal(prompt.contentBudget.speechSoftLimit, 20);
+  assert.doesNotMatch(prompt.instructions, /每秒最多6字/);
   assert.match(prompt.instructions, /null.*省略/);
 });
 test('creative prompt contains facts and abstract method, excludes raw reference footage/script and untrusted overrides', () => {
@@ -91,7 +114,7 @@ test('video adapter submits reference image, resumes saved jobs, rejects failure
   try {
     const result = await generateOriginalClip(input); assert.equal(result.providerJobId, 'job1'); assert.equal(creates, 1); assert.equal(content, 1);
     await generateOriginalClip({ ...input, existingJobId: 'job1', onSubmitted: async () => { assert.fail('must not resubmit'); } }); assert.equal(creates, 1); assert.equal(reads, 2);
-    fail = true; await assert.rejects(() => generateOriginalClip({ ...input, existingJobId: 'job1' }), /生成该镜头失败/); fail = false;
+    fail = true; await assert.rejects(() => generateOriginalClip({ ...input, existingJobId: 'job1' }), (error: any) => error.code === 'VIDEO_PROVIDER_JOB_FAILED'); fail = false;
     invalid = true; await assert.rejects(() => generateOriginalClip({ ...input, existingJobId: 'job1' }), /有效MP4/); invalid = false;
     badStatus = true; await assert.rejects(() => generateOriginalClip(input), /不兼容/); badStatus = false;
     http404 = true; await assert.rejects(() => generateOriginalClip(input), /HTTP 404/); http404 = false;

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { VideoPreviewModal } from './VideoPreviewModal';
 import type { VideoMaterial } from '../../features/workspace/types';
 import type { VideoPreviewApi, VideoPreviewDownloadProgress, VideoPreviewSource, VideoUploadPhase } from '../../services/video-preview-api';
+vi.mock('../../components/ResourcePickerButton', async () => ({ ResourcePickerButton: (await import('../../test/resource-picker-double')).ResourcePickerButtonDouble }));
 
 const video: VideoMaterial = { id: 'source-a', productId: 'product-a', title: '采集原视频', creatorName: '达人', platform: '抖音', views: 2000, conversionRate: 5, durationSeconds: 20, sourceUrl: 'https://www.douyin.com/video/123' };
 const media: VideoPreviewSource = { materialId: 'stored-a', previewUrl: 'https://storage.example/play?signature=fresh', expiresAt: '2026-10-16T16:00:00Z' };
@@ -11,17 +12,40 @@ const makeApi = () => ({
   download: vi.fn<VideoPreviewApi['download']>(),
   resumeDownload: vi.fn<VideoPreviewApi['resumeDownload']>().mockResolvedValue(null),
   upload: vi.fn<VideoPreviewApi['upload']>(),
+  reuse: vi.fn<VideoPreviewApi['reuse']>(),
   openBrowserLogin: vi.fn<VideoPreviewApi['openBrowserLogin']>().mockResolvedValue(undefined),
   continueBrowserDownload: vi.fn<VideoPreviewApi['continueBrowserDownload']>(),
 });
 
 describe('platform video floating preview', () => {
   afterEach(() => vi.useRealTimers());
+  it('reuses the confirmed original for its matched product and plays it without uploading', async () => {
+    const api = makeApi(); api.reuse.mockResolvedValue(media);
+    render(<VideoPreviewModal video={{ ...video, matchedProductIds: ['canonical-product'] }} previewApi={api} onClose={vi.fn()} />);
+    await screen.findByText('已采集原视频链接，尚未下载');
+    fireEvent.click(screen.getByRole('button', { name: 'pick-original-video' }));
+    expect(await screen.findByTestId('video.preview.media')).toHaveAttribute('src', media.previewUrl);
+    expect(api.reuse).toHaveBeenCalledWith(video.id, ['canonical-product'], 'resource-picked');
+    expect(api.upload).not.toHaveBeenCalled(); expect(api.download).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'pick-original-video' })).not.toBeInTheDocument();
+  });
+
+  it('keeps failed original reuse retryable instead of claiming readiness', async () => {
+    const api = makeApi(); api.reuse.mockRejectedValueOnce(new Error('Resource is unavailable')).mockResolvedValueOnce(media);
+    render(<VideoPreviewModal video={video} previewApi={api} onClose={vi.fn()} />);
+    await screen.findByText('已采集原视频链接，尚未下载');
+    fireEvent.click(screen.getByRole('button', { name: 'pick-original-video' }));
+    expect(await screen.findByTestId('picker-callback-error')).toHaveTextContent('Resource is unavailable');
+    expect(screen.queryByTestId('video.preview.media')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'pick-original-video' }));
+    expect(await screen.findByTestId('video.preview.media')).toHaveAttribute('src', media.previewUrl);
+    expect(api.reuse).toHaveBeenCalledTimes(2);
+  });
   it('does not equate playable shared media with workspace ingestion', async () => {
     const api = makeApi(); api.resolve.mockResolvedValue(media);
     render(<VideoPreviewModal video={{ ...video, ingestState: 'shared_preview' }} previewApi={api} onClose={vi.fn()} />);
     await screen.findByTestId('video.preview.media');
-    expect(screen.getByText('可预览 · 当前空间未入库')).toBeInTheDocument();
+    expect(screen.getByText('公共库可预览，待校验后使用')).toBeInTheDocument();
     expect(screen.queryByText('平台视频 · 本空间已入库')).not.toBeInTheDocument();
   });
   it('labels workspace-ready media as ingested', async () => {
@@ -35,7 +59,7 @@ describe('platform video floating preview', () => {
     expect(await screen.findByText('平台视频 · 本空间已入库')).toBeInTheDocument();
     api.resolve.mockResolvedValue(media); api.resumeDownload.mockResolvedValue(null);
     view.rerender(<VideoPreviewModal video={{ ...video, id: 'another-shared-video' }} previewApi={api} onClose={vi.fn()} />);
-    expect(await screen.findByText('可预览 · 当前空间未入库')).toBeInTheDocument();
+    expect(await screen.findByText('公共库可预览，待校验后使用')).toBeInTheDocument();
   });
   it('moves the preview from its title bar', async () => {
     const api = makeApi();
@@ -254,6 +278,21 @@ describe('platform video floating preview', () => {
     fireEvent.click(screen.getByRole('button', { name: '登录完成，继续下载' }));
     await waitFor(() => expect(api.continueBrowserDownload).toHaveBeenCalledWith(video.id, 'batch-a', expect.any(Function)));
     expect(await screen.findByTestId('video.preview.media')).toHaveAttribute('src', media.previewUrl);
+  });
+
+  it('shows offline login diagnostics as a previous pause reason rather than a current login requirement', async () => {
+    const api = makeApi();
+    api.download.mockImplementation(async (_id, _products, onProgress) => {
+      onProgress({ batchId: 'batch-a', jobId: 'job-a', status: 'failed', attempts: 1, elapsedMs: 3000,
+        browserAgent: { state: 'login_required', detail: '请先登录', online: false, lastHeartbeatAt: '2026-11-09T13:00:41Z' } });
+      throw new Error('上次下载已中断');
+    });
+    render(<VideoPreviewModal video={video} previewApi={api} onClose={vi.fn()} />);
+    await screen.findByText('已采集原视频链接，尚未下载');
+    fireEvent.click(screen.getByTestId('video.preview.download'));
+    expect(await screen.findByTestId('video.preview.download-status')).toHaveTextContent('未连接 · 上次暂停原因：请先登录');
+    expect(screen.queryByTestId('video.preview.login-required')).not.toBeInTheDocument();
+    expect(api.openBrowserLogin).not.toHaveBeenCalled();
   });
 
   it('surfaces upload errors and lets the same local file be retried', async () => {

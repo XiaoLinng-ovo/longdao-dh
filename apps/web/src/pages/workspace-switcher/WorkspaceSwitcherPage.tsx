@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -15,7 +16,7 @@ export function WorkspaceSwitcherPage() {
   const setCurrentWorkspace = useGlobalStore((state) => state.setCurrentWorkspace);
   const setWorkspaceDataRefreshing = useGlobalStore((state) => state.setWorkspaceDataRefreshing);
   const [selectedWorkspace, setSelectedWorkspace] = useState<WorkspaceSummary | null>(null);
-  const [actionError, setActionError] = useState('');
+  const [actionError, setActionError] = useFailureState('切换工作空间', true);
 
   useEffect(() => {
     if (!selectedWorkspace && workspacesQuery.data?.length) {

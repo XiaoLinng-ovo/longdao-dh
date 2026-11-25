@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { useOperationFeedback } from '../../components/useOperationFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -128,6 +129,7 @@ function normalizeStoryboard(value: unknown): StoryboardDetail | null {
       factIds: Array.isArray(item.factIds) ? item.factIds.filter((id): id is number => typeof id === 'number') : [],
     }));
   const detail: StoryboardDetail = {
+    adaptation:asRecord(raw.adaptation)??undefined,
     title: asText(raw.title),
     creativeConcept: asText(raw.creativeConcept),
     adaptationNotes: asText(raw.adaptationNotes),
@@ -210,7 +212,7 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
     ...current, [stage]: { id: task.id, status: task.status, progress: task.progress, progressInfo: task.progressInfo ?? taskProgressInfo(task), error: task.errorMessage ?? undefined },
   }));
   const [validationMessage, setValidationMessage] = useState('');
-  const [generationError, setGenerationError] = useState('');
+  const [generationError, setGenerationError] = useFailureState('视频裂变操作', true);
   const [storyboard, setStoryboard] = useState(Boolean(persistedFission?.storyboard && (apiMode !== 'server' || persistedFission.renderMode === 'ai-original')));
   const [videoReady, setVideoReady] = useState(Boolean(persistedFission?.generatedVideoReady && (apiMode !== 'server' || persistedFission.renderMode === 'ai-original')));
   const [advanced, setAdvanced] = useState(persistedFission?.advancedOpen ?? false);
@@ -226,17 +228,17 @@ export function ContentFissionPage({ count, approved, persistedFission, productI
   const [productVideoTaskId, setProductVideoTaskId] = useState(persistedFission?.productVideoTaskId);
   const [batchTaskId, setBatchTaskId] = useState(persistedFission?.batchTaskId);
   const [storyboardLoading, setStoryboardLoading] = useState(false);
-  const [stepError, setStepError] = useState('');
+  const [stepError, setStepError] = useFailureState('视频裂变操作', true);
   const [storyboardOutput, setStoryboardOutput] = useState<Record<string, unknown> | undefined>(() => apiMode !== 'server' || persistedFission?.renderMode === 'ai-original' ? persistedFission?.storyboardOutput : undefined);
   const storyboardDetail = normalizeStoryboard(storyboardOutput);
   const storyboardCount = storyboardDetail?.variants?.length ?? (storyboardDetail ? 1 : 0);
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [savedAnalysisTaskId, setSavedAnalysisTaskId] = useState<string | null>(persistedFission?.analysisTaskId ?? null);
-  const [analysisError, setAnalysisError] = useState('');
+  const [analysisError, setAnalysisError] = useFailureState('视频裂变操作', true);
   const [transcriptTaskId, setTranscriptTaskId] = useState<string | undefined>(persistedFission?.transcriptTaskId);
   const [transcriptPending, setTranscriptPending] = useState(persistedFission?.transcriptPending);
   const [transcriptLoading, setTranscriptLoading] = useState(false);
-  const [transcriptError, setTranscriptError] = useState('');
+  const [transcriptError, setTranscriptError] = useFailureState('视频裂变操作', true);
   const [transcriptStatus, setTranscriptStatus] = useState('');
   const [resumeTranscript, setResumeTranscript] = useState(false);
   const [retryTranscript, setRetryTranscript] = useState(false);

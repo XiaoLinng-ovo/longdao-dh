@@ -22,6 +22,13 @@ function setup(config = bound) {
 }
 
 describe('persisted source binding', () => {
+  it.each([
+    ['reference_image_edit', '图片优化'],
+  ] as const)('saves the independently selected %s source', async (capability, title) => {
+    setup({ ...bound, capability });
+    fireEvent.click(screen.getByRole('button', { name: '保存' + title }));
+    await waitFor(() => expect(api.save).toHaveBeenCalledWith(capability, { enabled: true, sourceConfigId: 'saved-source' }));
+  });
   beforeEach(() => {
     vi.resetAllMocks();
     api.save.mockResolvedValue({ saved: true, config: bound });

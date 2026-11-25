@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -36,7 +37,7 @@ export function DashboardPage({ Stat, getDashboard = apiClient.dashboard.get }: 
   const navigate = useNavigate();
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('经营总览加载', true);
 
   useEffect(() => {
     let active = true;

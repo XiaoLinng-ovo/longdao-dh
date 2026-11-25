@@ -111,6 +111,19 @@ test('unsupported known model duration is rejected without any HTTP request', as
   assert.equal(requests, 0);
 });
 
+test('unverified first/last frame constraints fail closed before quoting, submission or polling', async () => {
+  let requests=0,submitting=0,submitted=0;
+  await fixture((req,res)=>{requests++;req.resume();res.end('{}');},async input=>{
+    for(const existingJobId of [undefined,'already-paid-job']) {
+      await assert.rejects(()=>generateOriginalClip({...input,existingJobId,
+        frameConstraints:{firstFrame:Buffer.from('first'),lastFrame:Buffer.from('last')},
+        onSubmitting:()=>{submitting++;},onSubmitted:async()=>{submitted++;},
+      }),/未确认首尾帧协议/);
+    }
+  });
+  assert.equal(requests,0);assert.equal(submitting,0);assert.equal(submitted,0);
+});
+
 for (const mismatchStage of ['submit', 'poll']) {
   test('duration mismatch at ' + mismatchStage + ' retains job id without a second POST or download', async () => {
     let creates = 0, downloads = 0, saved = '';

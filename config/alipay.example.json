@@ -1,0 +1,16 @@
+{
+  "activeVersion": "merchant-v1",
+  "configs": [
+    {
+      "version": "merchant-v1",
+      "environment": "production",
+      "appId": "REPLACE_WITH_ALIPAY_APP_ID",
+      "sellerId": "REPLACE_WITH_SELLER_ID",
+      "privateKeyPath": "private.pem",
+      "alipayPublicKeyPath": "alipay-public.pem",
+      "keyType": "PKCS8",
+      "notifyUrl": "https://YOUR_DOMAIN/api/payments/alipay/notify",
+      "returnUrl": "https://YOUR_DOMAIN/billing"
+    }
+  ]
+}

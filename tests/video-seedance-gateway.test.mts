@@ -151,6 +151,40 @@ for (const scenario of [
   });
 }
 
+for (const scenario of [
+  { status: 400, message: 'Decode video pricing request (maximum 4096 bytes): json: unknown field "generate_audio"', reason: /不支持.*generate_audio/ },
+  { status: 400, message: 'private-fixture-key prompt=https://private.example/product', reason: /报价请求被拒绝/ },
+  { status: 401, message: 'secret authorization response', reason: /密钥或接口权限/ },
+  { status: 403, message: 'secret permission response', reason: /密钥或接口权限/ },
+  { status: 429, message: 'secret rate limit response', reason: /限流.*稍后/ },
+  { status: 503, message: 'secret unavailable response', reason: /暂时不可用.*稍后/ },
+]) {
+  test('quote diagnostics distinguish request, permission and transient failures: ' + scenario.status + ':' + scenario.message, async t => {
+    let quotes = 0, creates = 0, starts = 0;
+    await fixture(t, (req, res) => { creates++; req.resume(); res.end('{}'); }, async input => {
+      await assert.rejects(() => generateOriginalClip({ ...input, config: { ...input.config, audioMode: 'model-native' }, onSubmitting: () => { starts++; } }), error => {
+        assert.ok(error instanceof VideoProviderError);
+        assert.equal(error.stage, 'quote');
+        assert.equal(error.httpStatus, scenario.status);
+        assert.equal(error.code, scenario.status === 400 ? 'VIDEO_PRICING_REQUEST_INVALID' : 'VIDEO_PROVIDER_HTTP_ERROR');
+        assert.equal(error.upstreamCode, 'invalid_request_error');
+        assert.equal(error.upstreamRequestId, 'pricing-request-fixture-123');
+        assert.match(error.message, /尚未提交视频生成/);
+        assert.match(error.message, scenario.reason);
+        assert.doesNotMatch(error.message, /private-fixture-key|private[.]example|prompt=|secret|重新获取报价后重试/);
+        if (scenario.status === 400) assert.match(error.message, /重复获取相同报价无法解决/);
+        assert.equal(error.submissionRejected, false);
+        return true;
+      });
+    }, (req, res) => {
+      quotes++; req.resume();
+      res.writeHead(scenario.status, { 'x-request-id': 'pricing-request-fixture-123' });
+      res.end(JSON.stringify({ error: { message: scenario.message }, type: 'invalid_request_error' }));
+    });
+    assert.deepEqual({ quotes, creates, starts }, { quotes: 1, creates: 0, starts: 0 });
+  });
+}
+
 test('unknown upstream messages, codes and credential-like request IDs are not persisted', async t => {
   await fixture(t, (req, res) => {
     req.resume();

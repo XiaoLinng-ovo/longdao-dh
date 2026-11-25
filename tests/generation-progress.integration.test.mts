@@ -8,12 +8,16 @@ import { generationTaskFields } from '../apps/server/src/modules/generation-task
 
 test('measured progress survives database/API projection without replacing transcript checkpoints', {skip:!process.env.DATABASE_URL}, async()=>{
   const dispose=await billingTestDatabase();
-  const org=randomUUID(),workspace=randomUUID(),task=randomUUID();
+  const org=randomUUID(),workspace=randomUUID(),task=randomUUID(),user=randomUUID();
   try {
     await query('INSERT INTO organizations(id,name) VALUES($1,$2)',[org,'Progress fixture']);
     await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)',[workspace,org,'Progress fixture']);
+    await query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)',[user,user+'@fixture.invalid','Progress creator']);
+    await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'brand_operator')",[user,workspace]);
+    await query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'all_features',now()+interval '30 days')",[org,user]);
     await query("INSERT INTO generation_tasks(id,workspace_id,task_type,status,idempotency_key,provider_result) VALUES($1,$2,'frame-analysis','running',$3,$4::jsonb)",
       [task,workspace,randomUUID(),JSON.stringify({outputReferences:{preserved:true},metadata:{transcriptCheckpoint:{preserved:true}}})]);
+    await query('UPDATE generation_tasks SET created_by=$2 WHERE id=$1',[task,user]);
     await saveGenerationProgress(task,workspace,{kind:'units',stage:'镜头生成',completed:1,total:4,unit:'个',currentPercent:60});
     let row=(await query('SELECT '+generationTaskFields+' FROM generation_tasks WHERE id=$1',[task]))!.rows[0];
     assert.equal(row.progress,40);

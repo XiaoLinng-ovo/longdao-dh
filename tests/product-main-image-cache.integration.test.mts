@@ -34,11 +34,14 @@ test('historical product references survive sessions and repair damaged cache wi
   let token = '';
   const request = () => app.inject({ method: 'GET', url: `/api/v1/fission-pipeline/products/${product}/main-image`, headers: { authorization: 'Bearer ' + token } });
   const update = (fields: unknown) => query('UPDATE products SET metadata=metadata || $2::jsonb WHERE id=$1', [product, JSON.stringify(fields)]);
+  const prepare = async (expectedVersion: string, session = token) => app.inject({ method: 'POST',
+    url: `/api/v1/fission-pipeline/products/${product}/main-image/reference`, headers: { authorization: 'Bearer ' + session }, payload: { expectedVersion } });
   try {
     await query('INSERT INTO organizations(id,name) VALUES($1,$2)', [org, 'Reference cache fixture']);
     for (const id of [workspace, otherWorkspace]) await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [id, org, 'Fixture']);
     await query('INSERT INTO users(id,email,password_hash,display_name) VALUES($1,$2,$3,$4)', [user, 'reference@test.invalid', 'unused', 'Reference fixture']);
     await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'brand_operator')", [user, workspace]);
+    await query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'all_features',now()+interval '30 days')", [org, user]);
     await query('INSERT INTO products(id,workspace_id,title,metadata) VALUES($1,$2,$3,$4::jsonb)', [product, workspace, 'Fixture', JSON.stringify({ imageUrl: source, fissionProductBrief: { name: 'Fixture', facts: ['Capacity 500ml'], appearance: 'White cup', prohibitedClaims: '', revision: randomUUID(), imageAssetIds: [] } })]);
     token = (await createSession(user, workspace)).token;
 
@@ -53,6 +56,22 @@ test('historical product references survive sessions and repair damaged cache wi
       assert.deepEqual(evidence.images[0].bytes, png);
       assert.equal(calls, 1);
       assert.equal((await productBrief(workspace, product)).revision, before.revision);
+    });
+    await t.test('optimization obtains the same workspace snapshot without downloading or changing the selected reference', async () => {
+      const before = await productBrief(workspace, product);
+      const response = await prepare(before.mainImageVersion!); assert.equal(response.statusCode, 200, response.body);
+      const snapshot = response.json().data;
+      assert.ok(snapshot.assetId); assert.equal(snapshot.sourceVersion, before.mainImageVersion);
+      assert.equal((await prepare(before.mainImageVersion!)).json().data.assetId, snapshot.assetId);
+      const row = (await query('SELECT workspace_id,metadata FROM assets WHERE id=$1', [snapshot.assetId]))!.rows[0];
+      assert.equal(row.workspace_id, workspace); assert.equal(row.metadata.kind, 'product-main-image');
+      assert.equal(calls, 1); assert.deepEqual(await productBrief(workspace, product), before);
+      assert.equal((await prepare(before.mainImageVersion!, 'invalid-session')).statusCode, 401);
+      await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'brand_operator')", [user, otherWorkspace]);
+      const foreignToken = (await createSession(user, otherWorkspace)).token;
+      assert.equal((await prepare(before.mainImageVersion!, foreignToken)).statusCode, 404);
+      assert.equal((await prepare('a'.repeat(64))).statusCode, 409);
+      assert.equal(calls, 1);
     });
     await t.test('missing and invalid cached objects are repaired from the real source', async () => {
       fail = false; objects.clear();
@@ -104,10 +123,25 @@ test('historical product references survive sessions and repair damaged cache wi
       const transient = await request(); assert.equal(transient.statusCode, 200); assert.deepEqual(transient.rawPayload, png);
       assert.equal(transient.headers['x-reference-cache'], 'source-only');
       assert.equal(transient.headers['x-reference-cache-warning'], 'PRODUCT_MAIN_IMAGE_CACHE_UNAVAILABLE');
+      const version = (await productBrief(workspace, product)).mainImageVersion!;
+      const blocked = await prepare(version); assert.equal(blocked.statusCode, 503, blocked.body);
+      assert.equal(blocked.json().error.code, 'PRODUCT_MAIN_IMAGE_CACHE_UNAVAILABLE');
       storage.ensureBucket = async () => { throw Object.assign(new Error('full'), { code: 'XMinioStorageFull' }); };
       const full = await request(); assert.equal(full.statusCode, 200); assert.equal(full.headers['x-reference-cache-warning'], 'STORAGE_CAPACITY_EXCEEDED');
+      const noSpace = await prepare(version); assert.equal(noSpace.statusCode, 503, noSpace.body); assert.equal(noSpace.json().error.code, 'STORAGE_CAPACITY_EXCEEDED');
       storage.ensureBucket = async () => 'fixture';
       const repaired = await request(); assert.equal(repaired.statusCode, 200); assert.equal(repaired.headers['x-reference-cache'], 'stored');
+    });
+    await t.test('changed sources and failed downloads never return a misleading optimization resource', async () => {
+      await update({ imageUrl: source + '?v=6' });
+      const version = (await productBrief(workspace, product)).mainImageVersion!;
+      fail = true;
+      const unavailable = await prepare(version); assert.equal(unavailable.statusCode, 503);
+      assert.equal(unavailable.json().error.code, 'PRODUCT_MAIN_IMAGE_FETCH_FAILED');
+      fail = false;
+      await update({ imageUrl: source + '?v=7' });
+      const changed = await prepare(version); assert.equal(changed.statusCode, 409);
+      assert.equal(changed.json().error.code, 'PRODUCT_MAIN_IMAGE_CHANGED');
     });
   } finally {
     await app.close(); Object.assign(storage, saved);

@@ -28,6 +28,7 @@ export function productBriefView(title: string, metadata: Record<string, unknown
   return {
     name: stored?.name ?? title, facts: stored?.facts ?? [], appearance: stored?.appearance ?? '',
     prohibitedClaims: stored?.prohibitedClaims ?? '', imageAssetIds, revision, hasMainImage: Boolean(mainImageUrl),
+    mainImageVersion: mainImageUrl ? createHash('sha256').update(mainImageUrl).digest('hex') : undefined,
   };
 }
 

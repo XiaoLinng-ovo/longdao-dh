@@ -51,10 +51,17 @@ describe('平台导航与单超级管理员入口', () => {
       '/creation-history',
       '/prompts',
       '/generation-tasks',
+      '/appeals',
+      '/messages',
+      '/admin/appeals',
       '/billing',
+      '/platform-billing',
       '/review-center',
       '/resource-center',
       '/platform-admin',
+      '/enterprises',
+      '/enterprise',
+      '/account',
       '/settings',
     ]);
     expect(navigationItems.filter(item => item.step).map(item => item.step)).toEqual(['product', 'video', 'fission']);
@@ -71,7 +78,15 @@ describe('平台导航与单超级管理员入口', () => {
   });
 
   it('平台管理入口仅向管理员开放', () => {
+    expect(findNavigationItem('/platform-billing')?.roles).toEqual(['platform_admin']);
+    expect(findNavigationItem('/platform-billing')?.path).toBe('/platform-billing');
     expect(findNavigationItem('/platform-admin')?.roles).toEqual(['platform_admin']);
     expect(isHiddenModulePath('/platform-admin')).toBe(false);
+  });
+
+  it('复刻批次和准备会话归属自定义裂变，普通批次保持核心工作流', () => {
+    expect(findNavigationItem('/recreation/sessions/session-1')?.path).toBe('/recreation');
+    expect(findNavigationItem('/recreation/content-fission/batches/batch-1')?.path).toBe('/recreation');
+    expect(findNavigationItem('/content-fission/batches/batch-1')?.path).toBe('/content-fission');
   });
 });

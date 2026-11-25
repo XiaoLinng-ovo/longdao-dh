@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { useOperationFeedback } from '../../components/useOperationFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -45,12 +46,12 @@ export function PromptManagementPage() {
   const { operation, run } = useOperationFeedback();
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('提示词管理', true);
   const [kind, setKind] = useState<PromptKind | ''>('');
   const [status, setStatus] = useState<'active' | 'archived' | ''>('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<PromptTemplate | null>(null);
-  const [detailError, setDetailError] = useState('');
+  const [detailError, setDetailError] = useFailureState('提示词管理', true);
   const [detailRevision, setDetailRevision] = useState(0);
   const [draft, setDraft] = useState<PromptTemplateCreateInput>({ name: '', kind: 'product-video', systemPrompt: '', userPrompt: '', variables: [], changelog: '初始版本' });
   const [versionDraft, setVersionDraft] = useState<PromptTemplateCreateInput>({ name: '', kind: 'product-video', systemPrompt: '', userPrompt: '', variables: [], changelog: '迭代版本' });

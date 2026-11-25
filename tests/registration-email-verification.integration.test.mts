@@ -316,7 +316,7 @@ test('registration requires an emailed verification code and honors invitation p
       process.env.EMAIL_CODE_IP_LIMIT = '1000';
     });
 
-    await t.test('requires an invitation, binds it to the code, and consumes it once', async () => {
+    await t.test('keeps public signup open and honors optional legacy invitation binding', async () => {
       process.env.BILLING_INVITE_ONLY = 'true';
       const creatorId = randomUUID();
       await query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [creatorId, email('invite-creator'), 'Invite creator']);
@@ -332,8 +332,7 @@ test('registration requires an emailed verification code and honors invitation p
 
       const missingAddress = email('invite-missing');
       const missing = await inject('POST', '/api/auth/register/email-code', { email: missingAddress });
-      assert.equal(missing.statusCode, 400, missing.body);
-      assert.equal(missing.json().error.code, 'REGISTRATION_INVITATION_REQUIRED');
+      assert.equal(missing.statusCode, 200, missing.body);
 
       const invalidAddress = email('invite-invalid');
       const invalid = await inject('POST', '/api/auth/register/email-code', { email: invalidAddress, invitationCode: 'NOT-VALID' });

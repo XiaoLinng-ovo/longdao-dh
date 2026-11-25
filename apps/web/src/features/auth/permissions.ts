@@ -24,16 +24,12 @@ const brandPermissions: readonly Permission[] = [
   PERMISSIONS.campaignsLaunch, PERMISSIONS.analyticsRead, PERMISSIONS.operationsRead,
 ];
 
-const creatorPermissions: readonly Permission[] = [
-  PERMISSIONS.videosRead, PERMISSIONS.videosWrite, PERMISSIONS.contentRead, PERMISSIONS.contentWrite,
-];
-
 const agencyPermissions: readonly Permission[] = [...brandPermissions, PERMISSIONS.financeRead];
 
 export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   brand_operator: brandPermissions,
-  creator: creatorPermissions,
   agency_operator: agencyPermissions,
+  tenant_admin: agencyPermissions,
   platform_admin: Object.values(PERMISSIONS),
 };
 

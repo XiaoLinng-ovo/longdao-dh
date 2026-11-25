@@ -5,6 +5,26 @@ const response = (data: unknown, ok = true) => ({ ok, json: async () => ok ? { d
 const preview = { materialId: 'stored', previewUrl: 'https://storage.example/play', expiresAt: '2026-10-16' };
 
 describe('video preview upload API', () => {
+  it('reuses an existing resource with identity and rights confirmations without uploading', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: 'batch', jobs: [{ id: 'job' }] }))
+      .mockResolvedValueOnce(response({ ready: true })).mockResolvedValueOnce(response({})).mockResolvedValueOnce(response(preview));
+    expect(await createVideoPreviewApi('', fetcher).reuse('source', ['product'], 'resource')).toEqual(preview);
+    expect(fetcher.mock.calls[1][0]).toBe('/api/v1/video-downloads/batch/jobs/job/reuse');
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ resourceId: 'resource', originalConfirmed: true, rightsConfirmed: true });
+    expect(fetcher.mock.calls.every(([, options]) => options.method !== 'PUT')).toBe(true);
+  });
+  it('cleans up a rejected resource reuse and keeps the original error', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: 'batch', jobs: [{ id: 'job' }] }))
+      .mockResolvedValueOnce(response('资源无权访问', false)).mockResolvedValueOnce(response({}));
+    await expect(createVideoPreviewApi('', fetcher).reuse('source', [], 'resource')).rejects.toThrow('资源无权访问');
+    expect(fetcher.mock.calls.at(-1)?.[0]).toBe('/api/v1/video-downloads/batch/cancel');
+  });
+  it('resolves an already completed source without overwriting it on a retry', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: 'batch', ready: true, jobs: [{ id: 'job' }] }))
+      .mockResolvedValueOnce(response({})).mockResolvedValueOnce(response(preview));
+    await expect(createVideoPreviewApi('', fetcher).reuse('source', [], 'resource')).resolves.toEqual(preview);
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/reuse'))).toBe(false);
+  });
   it('resolves protected playback routes without exposing the storage endpoint', async () => {
     const fetcher = vi.fn().mockResolvedValue(response({ ...preview, previewUrl: '/api/v1/video-materials/stored/media' }));
     expect((await createVideoPreviewApi('https://platform.test/', fetcher).resolve('source'))?.previewUrl)

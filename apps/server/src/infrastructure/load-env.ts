@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { projectPath } from './project-root.js';
 
-const rootEnvPath = fileURLToPath(new URL('../../../../.env', import.meta.url));
+const rootEnvPath = projectPath('.env');
 
 export function loadRootEnv() {
   if (typeof process.loadEnvFile !== 'function') return;

@@ -16,6 +16,7 @@ beforeEach(()=>{vi.resetAllMocks();vi.mocked(creationHistoryApi.list).mockResolv
 describe('创作记录',()=>{
   it('完整显示批次 ID，按永久链接打开，不创建任务',async()=>{
     open();expect(await screen.findByText(id)).toBeInTheDocument();
+    expect(screen.getByText('我的创作 · 当前企业')).toBeInTheDocument();
     expect(screen.getByRole('link',{name:'打开创作'})).toHaveAttribute('href','/content-fission/batches/'+id);
     expect(screen.getByText('1 / 2')).toBeInTheDocument();expect(creationHistoryApi.copy).not.toHaveBeenCalled();
   });

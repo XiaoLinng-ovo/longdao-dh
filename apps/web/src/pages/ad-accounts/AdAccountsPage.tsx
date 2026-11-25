@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -24,7 +25,7 @@ export function AdAccountsPage() {
   const [draft, setDraft] = useState({ platform: 'douyin', externalAccountId: '', displayName: '' });
   const [filters, setFilters] = useState({ platform: '', status: '' });
   const [applied, setApplied] = useState<{ platform?: string; status?: string }>({});
-  const [actionError, setActionError] = useState('');
+  const [actionError, setActionError] = useFailureState('广告账户操作', true);
   const [success, setSuccess] = useState('');
 
   const listQuery = useAdAccountsQuery({ input: applied });

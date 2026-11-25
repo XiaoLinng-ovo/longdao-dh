@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { projectPath } from './project-root.js';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const launcher = fileURLToPath(new URL('../../../../scripts/ensure-local-minio.mjs', import.meta.url));
+const launcher = projectPath('scripts/ensure-local-minio.mjs');
 let recovery: Promise<boolean> | undefined;
 let lastAttempt = 0;
 

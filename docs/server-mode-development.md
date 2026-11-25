@@ -1,5 +1,18 @@
 # 服务端模式开发上手
 
+## 完整源码开发入口
+
+在仓库根目录执行 `npm run dev`，使用当前工作区源码启动前端、API、队列 Worker 和视频下载 Worker：
+
+- 开发页面：`http://127.0.0.1:5173`，API 通过 Vite 同源代理访问 `4000`。
+- 前端使用 Vite 热更新；后端及共享包源码变化后，先通过 IPC 等待旧 API/Worker 退出，再重新加载源码。不会启动 `dist` 或 `.local-release-*`。
+- `npm run dev:status` 查询运行状态，`npm run dev:stop` 停止开发进程。
+- 根目录 `.env` 变化会重启后端；新增数据库迁移仍需执行 `npm run db:migrate:server`。不自动执行 seed。
+
+首次切换前执行 `npm run service:stop`，停止旧发布服务，避免新旧 Worker 双开。发布模式的 `4173`/公网入口在此期间不可用。已占用的开发端口不会被启动器强行清理。
+
+PostgreSQL、Redis、MinIO 和语音网关是独立基础服务，应先就绪。可分别使用现有的 `npm run db:ensure-local`、`npm run dev:redis`、`npm run dev:storage` 和 `npm run speech:start`。启动器不重置数据库或重建存储。
+
 ## 目标
 
 让前端 `@longdao/web` 从内置 mock 数据切换到真实后端 `@longdao/server`，用于本地联调、功能验收和端到端验证。

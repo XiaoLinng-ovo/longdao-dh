@@ -8,13 +8,14 @@ const fixture = () => ({ analysisEvidence: {
   frames: [{ assetId: 'frame', timeSeconds: 1 }], noSpeech: true, noSpeechReason: 'no-audio-track',
 }, aiStructuredOutput: { scene: 'Reference scene', creativeMethod: { hookPattern: 'Question', pacing: 'Fast', demonstration: 'Details', conversion: 'View', reusableTechniques: ['Close ups'], avoidCopying: ['Room'] },
   shots: [{ visual: 'Reference room', sellingPoint: 'Details', sourceStartSeconds: 0, sourceEndSeconds: 5 }] } });
-test('reference requires visual, timed shots and reliable audio evidence', () => {
+test('strict reference audio validation remains separate from optional original guidance', () => {
   assert.ok(validateReferenceEvidence(fixture()));
   for (const patch of [{ analysisBasis: 'metadata-only' }, { audioAnalyzed: false }, { frames: [] }, { noSpeechReason: 'empty-asr' }]) {
-    const value = fixture(); Object.assign(value.analysisEvidence, patch); assert.throws(() => validateReferenceEvidence(value));
+    const value = fixture(); Object.assign(value.analysisEvidence, patch); assert.throws(() => validateReferenceAudio(value.analysisEvidence));
+    assert.doesNotThrow(() => validateReferenceEvidence(value));
   }
   const invalid = fixture(); invalid.aiStructuredOutput.shots[0].sourceEndSeconds = 7;
-  assert.throws(() => validateReferenceEvidence(invalid), /镜头/);
+  assert.equal((validateReferenceEvidence(invalid).output.shots as any[])[0].sourceEndSeconds, undefined);
 });
 test('spoken reference requires a completed proofread without unresolved doubts', () => {
   const value: any = fixture(); delete value.analysisEvidence.noSpeech; delete value.analysisEvidence.noSpeechReason;
@@ -22,11 +23,12 @@ test('spoken reference requires a completed proofread without unresolved doubts'
   Object.assign(value.analysisEvidence, { transcript, asrTranscript: transcript, transcriptProofread: { status: 'completed', issues: [] } });
   assert.ok(validateReferenceEvidence(value));
   value.analysisEvidence.transcriptProofread.issues.push({ reason: 'Unknown brand' });
-  assert.throws(() => validateReferenceEvidence(value), /疑点/);
+  assert.throws(() => validateReferenceAudio(value.analysisEvidence), /疑点/);
+  assert.doesNotThrow(() => validateReferenceEvidence(value));
   value.analysisEvidence.transcriptProofread = { status: 'partial', issues: [] };
-  assert.throws(() => validateReferenceEvidence(value), /文字核查未完成/);
+  assert.throws(() => validateReferenceAudio(value.analysisEvidence), /文字核查未完成/);
   value.analysisEvidence.transcriptProofread.warning = '请求超时（60 秒）';
-  assert.throws(() => validateReferenceEvidence(value), /文字核查未完成.*60 秒.*保留语音草稿/);
+  assert.throws(() => validateReferenceAudio(value.analysisEvidence), /文字核查未完成.*60 秒.*保留语音草稿/);
 });
 test('audio gate runs before a vision result exists and reports the number of unresolved issues', () => {
   const value: any = fixture().analysisEvidence;

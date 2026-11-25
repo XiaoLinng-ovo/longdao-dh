@@ -21,12 +21,12 @@ const fallbackSettings: BackendPublicSettings = {
 const RuntimeSettingsContext = createContext<BackendPublicSettings>(fallbackSettings);
 
 export function RuntimeSettingsProvider({ children }: PropsWithChildren) {
-  const { status } = useAuthSession();
+  const { status, session } = useAuthSession();
   const [settings, setSettings] = useState<BackendPublicSettings>(fallbackSettings);
 
   useEffect(() => {
     if (import.meta.env.MODE === 'test') return;
-    if (status !== 'authenticated') {
+    if (status !== 'authenticated' || !session?.workspaceId) {
       setSettings(fallbackSettings);
       return;
     }
@@ -40,7 +40,7 @@ export function RuntimeSettingsProvider({ children }: PropsWithChildren) {
         if (active) setSettings(fallbackSettings);
       });
     return () => { active = false; };
-  }, [status]);
+  }, [status, session?.workspaceId]);
 
   useEffect(() => {
     queryClient.setDefaultOptions({

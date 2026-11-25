@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -20,7 +21,7 @@ export function BrandsPage() {
   const brandsQuery = useBrandsQuery();
   const [name, setName] = useState('');
   const [metadataText, setMetadataText] = useState('');
-  const [actionError, setActionError] = useState('');
+  const [actionError, setActionError] = useFailureState('品牌操作', true);
   const [success, setSuccess] = useState('');
 
   const createMutation = useMutation({

@@ -1,5 +1,6 @@
 export type CreditQuote = { id: string; required: true; serviceName: string; maxCredits: number; unitCredits: number;
-  units: number; available: number; expiresAt: string; rateVersion: number };
+  units: number; available: number; expiresAt: string; rateVersion: number; subscriptionUntil?:string;
+  costBreakdown?: { mode:'subscription'; platformCharge:0; upstreamBilling:'enterprise-key'; speechBilling:'included-quota'|'model-native-no-tts' } };
 type PendingQuote = { quote: CreditQuote; resolve(value: boolean): void };
 let pending: PendingQuote[] = [];
 const listeners = new Set<() => void>();

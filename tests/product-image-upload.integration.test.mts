@@ -12,7 +12,7 @@ test('product images upload and preview without browser access to private storag
   skip: !process.env.DATABASE_URL, timeout: 120000,
 }, async t => {
   const dispose = await billingTestDatabase();
-  const original = { putObject: S3CompatibleStorage.prototype.putObject, deleteObject: S3CompatibleStorage.prototype.deleteObject, openObject: S3CompatibleStorage.prototype.openObject };
+  const original = { putObject: S3CompatibleStorage.prototype.putObject, deleteObject: S3CompatibleStorage.prototype.deleteObject, openObject: S3CompatibleStorage.prototype.openObject, inspectObject:S3CompatibleStorage.prototype.inspectObject };
   const files = new Map<string, Buffer>(); const removed: string[] = [];
   let storageOffline = false;
   S3CompatibleStorage.prototype.putObject = async function (input: PutObjectRequest) {
@@ -20,8 +20,9 @@ test('product images upload and preview without browser access to private storag
     const bytes = Buffer.from(input.body); files.set(input.objectKey, bytes);
     return { bucket: this.defaultBucket, objectKey: input.objectKey, byteSize: bytes.length };
   };
+  S3CompatibleStorage.prototype.inspectObject=async(_bucket,key)=>files.has(key)?{byteSize:files.get(key)!.length}:null;
   S3CompatibleStorage.prototype.deleteObject = async (_bucket, key) => { removed.push(key); return files.delete(key); };
-  S3CompatibleStorage.prototype.openObject = async (_bucket, key) => ({ body: Readable.from([files.get(key)!]), contentLength: files.get(key)!.length });
+  S3CompatibleStorage.prototype.openObject = async (_bucket, key) => ({ body: Readable.from([files.get(key)!]) as Awaited<ReturnType<typeof original.openObject>>['body'], contentLength: files.get(key)!.length, contentRange:undefined });
   const app = buildApp(); app.log.level = 'silent';
   const org = randomUUID(), workspace = randomUUID(), otherWorkspace = randomUUID();
   let cookie = '', otherCookie = '', reviewerCookie = '';
@@ -51,7 +52,7 @@ test('product images upload and preview without browser access to private storag
       assert.match(asset.objectKey, new RegExp('^' + workspace + '/product-reference/[a-f0-9-]+\\.png$'));
       assert.equal(asset.checksum, createHash('sha256').update(png).digest('hex'));
       assert.deepEqual(files.get(asset.objectKey), png);
-      assert.equal((await query('SELECT 1 FROM audit_logs WHERE resource_id=$1 AND request_id=$2', [asset.id, result.json().requestId]))!.rowCount, 1);
+      assert.equal((await query("SELECT 1 FROM audit_logs WHERE resource_id=$1 AND request_id=$2 AND action='asset.create'", [asset.id, result.json().requestId]))!.rowCount, 1);
       const preview = await app.inject({ method: 'GET', url: '/api/v1/assets/' + asset.id + '/content', headers: { cookie } });
       assert.equal(preview.statusCode, 200, preview.body); assert.deepEqual(preview.rawPayload, png);
       assert.equal(preview.headers.location, undefined); assert.equal(preview.headers['content-type'], 'image/png');
@@ -92,7 +93,7 @@ test('product images upload and preview without browser access to private storag
       const before = (await query('SELECT count(*) FROM assets'))!.rows[0].count;
       storageOffline = true;
       try {
-        const result = await upload(); assert.equal(result.statusCode, 503, result.body);
+        const result = await upload(Buffer.concat([png,Buffer.from('offline fixture')])); assert.equal(result.statusCode, 503, result.body);
         assert.equal(result.json().error.code, 'STORAGE_UNAVAILABLE');
         assert.equal((await query('SELECT count(*) FROM assets'))!.rows[0].count, before);
       } finally { storageOffline = false; }
@@ -102,7 +103,7 @@ test('product images upload and preview without browser access to private storag
       await query("CREATE FUNCTION reject_image_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture failure'; END; $$");
       await query('CREATE TRIGGER reject_image_fixture BEFORE INSERT ON assets FOR EACH ROW EXECUTE FUNCTION reject_image_fixture()');
       const before = files.size;
-      const result = await upload(); assert.equal(result.statusCode, 500, result.body);
+      const result = await upload(Buffer.concat([png,Buffer.from('registration failure fixture')])); assert.equal(result.statusCode, 500, result.body);
       assert.equal(result.json().error.code, 'ASSET_REGISTRATION_FAILED');
       assert.equal(files.size, before); assert.equal(removed.length, 1);
     });

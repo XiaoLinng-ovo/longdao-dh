@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useRef, useState } from 'react';
 import { ScanText, Trash2 } from 'lucide-react';
@@ -18,7 +19,7 @@ export function TranscriptReviewPanel({ taskId, review, sourceUrl, busy, onConfi
   const [proofreadReview, setProofreadReview] = useState<TranscriptReview | null>(null);
   const active = proofreadReview ?? review;
   const [editing, setEditing] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('转录核查', true);
   const player = useRef<HTMLVideoElement>(null);
   const preview = useRef<HTMLDetailsElement>(null);
   const disabled = busy || saving || checking || !active.canEdit;

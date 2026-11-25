@@ -142,7 +142,8 @@ test('isolated persistent download → real storage → verified material: retry
   assert.equal(result.ready,true);assert.equal(result.jobs[0].productId,productId);
   // Browser-only sources are recoverable through a supplied URL without losing
   // the immutable source/product identity.
-  const automatic=await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[sourceId],productIds:[productId]},201);
+  const missingSource=await makeSource('Still missing browser source');
+  const automatic=await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[missingSource],productIds:[productId]},201);
   const browserLease=await claimDownloadJob('browser',workspaceId);assert.ok(browserLease);
   await failDownloadJob(browserLease!.id,browserLease!.leaseToken!,'视频需要登录，请上传原视频');
   const automaticPrefix='/api/v1/video-downloads/'+automatic.id+'/jobs/'+automatic.jobs[0].id;
@@ -166,13 +167,13 @@ test('isolated persistent download → real storage → verified material: retry
   assert.equal(recoveredMaterial.metadata.originalSourceUrl,automatic.jobs[0].sourceUrl);
   await call('POST',automaticPrefix+'/download-url',{url:'https://8.8.8.8/another.mp4'},409);
   await call('POST','/api/v1/video-downloads/'+automatic.id+'/acknowledge',{});
-  const parsed=await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[sourceId],productIds:[productId]},201);
+  const parsed=await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[await makeSource('Parser source')],productIds:[productId]},201);
   const parsedLease=await claimDownloadJob('browser',workspaceId);assert.ok(parsedLease);
   await ingestDownloadBuffer(parsedLease!,media.buffer);
   assert.equal((await call('GET','/api/v1/video-downloads/'+parsed.id)).ready,true);
   await call('POST','/api/v1/video-downloads/'+parsed.id+'/acknowledge',{});
   // Parallel/manual stale upload completion is fenced after cancellation.
-  const cancel=await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[sourceId],productIds:[productId]},201);
+  const cancel=await call('POST','/api/v1/video-downloads',{requestKey:randomUUID(),sourceIds:[await makeSource('Cancelled source')],productIds:[productId]},201);
   const p='/api/v1/video-downloads/'+cancel.id+'/jobs/'+cancel.jobs[0].id;
   const stale=await call('POST',p+'/upload-url',{});await put(stale,media.buffer);
   await call('POST','/api/v1/video-downloads/'+cancel.id+'/cancel',{});await call('POST',p+'/complete',{token:stale.token},409);

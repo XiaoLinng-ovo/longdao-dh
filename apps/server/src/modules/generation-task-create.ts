@@ -1,10 +1,13 @@
+import { archiveGenerationTask } from './resource-center-service.js';
+import { creationAssetAccess } from './creation-privacy.js';
+import { captureGenerationInput } from './generation-input-snapshot.js';
 import type { PoolClient } from 'pg';
 import type { SessionUser } from '../infrastructure/session.js';
 import { HttpError, audit } from '../infrastructure/http.js';
 import { normalizeTimeout, normalizeMaxRetries } from './generation-controls.js';
 import { getGenerationDefaults } from './settings/service.js';
 import { videoSettings } from './fission-original.js';
-import { accountForWorkspace, reserveTask, specificationFingerprint } from './billing/service.js';
+import { accountForWorkspace, reserveTask, specification, specificationFingerprint } from './billing/service.js';
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxTopics, outboxEventTypes } from '../infrastructure/outbox/events.js';
 
@@ -25,8 +28,16 @@ export type CreateTask = { type: string; quoteId?: string; inputAssetId?: string
 export type GenerationUser = SessionUser & { workspaceId: string; role: string };
 
 export async function createGenerationTaskInTransaction(client: PoolClient, user: GenerationUser, body: CreateTask, requestId: string,
-  batch?: { batchId: string; itemId: string; stage: string; variant: number; revision: number }) {
-    if (!batch && body.parameters?.workflowVersion === 2) {
+  batch?: { batchId: string; itemId: string; stage: string; variant: number; revision: number }, retrySnapshot?: unknown) {
+    for (const [key, value] of Object.entries(body.parameters ?? {})) {
+      if (!key.endsWith('TaskId') || typeof value !== 'string') continue;
+      if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+        || !(await client.query('SELECT 1 FROM generation_tasks WHERE id=$1 AND workspace_id=$2 AND created_by=$3',
+          [value, user.workspaceId, user.id])).rowCount) throw new HttpError(404, 'TASK_NOT_FOUND');
+    }
+    if (body.inputAssetId && !(await client.query(
+      `SELECT 1 FROM assets a WHERE a.id=$1 AND a.workspace_id=$2 AND ${creationAssetAccess('a', '$3')}`, [body.inputAssetId, user.workspaceId, user.id])).rowCount) throw new HttpError(404, 'ASSET_NOT_FOUND');
+    if (!batch && (body.parameters?.workflowVersion === 2 || (body.productId && body.parameters?.renderMode==='ai-original' && ['storyboard','product-video','batch-fission'].includes(body.type)))) {
       throw new HttpError(409, 'BATCH_CONTROL_REQUIRED', '请在裂变批次中提交新版仿写任务');
     }
     if (['product-video','batch-fission'].includes(body.type) && !user.canGenerateVideo) {
@@ -60,6 +71,7 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
       const settings = await videoSettings(user.workspaceId);
       taskParameters.durationSeconds = settings.durationSeconds;
       taskParameters.size = settings.size;
+      taskParameters.transitionMode = settings.transitionMode ?? 'cut';
     }
     const parameters = JSON.stringify(taskParameters);
     const timeoutSeconds = normalizeTimeout(body.timeoutSeconds ?? (originalVideoGeneration ? 43200 : undefined));
@@ -75,13 +87,15 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
         AND (model IS NOT DISTINCT FROM $9::text OR $9::text IS NULL)
         AND (prompt_version IS NOT DISTINCT FROM $10::text OR $10::text IS NULL))
         OR EXISTS (SELECT 1 FROM billing_reservations br JOIN billing_quotes bq ON bq.id=br.quote_id
-          WHERE br.task_id=generation_tasks.id AND bq.fingerprint=$11)) AS matches
+          WHERE br.task_id=generation_tasks.id AND bq.fingerprint=$11)
+        OR EXISTS (SELECT 1 FROM subscription_task_confirmations sc JOIN billing_quotes bq ON bq.id=sc.quote_id
+          WHERE sc.task_id=generation_tasks.id AND bq.specification=$12::jsonb)) AS matches
         FROM generation_tasks WHERE workspace_id=$1 AND idempotency_key=$2`,
-        [user.workspaceId, body.idempotencyKey, body.type, body.inputAssetId ?? null, body.productId ?? null, body.videoId ?? null, parameters, body.provider ?? null, body.model ?? null, body.promptVersion ?? null, specificationFingerprint({ ...body, parameters: taskParameters })]);
+        [user.workspaceId, body.idempotencyKey, body.type, body.inputAssetId ?? null, body.productId ?? null, body.videoId ?? null, parameters, body.provider ?? null, body.model ?? null, body.promptVersion ?? null, specificationFingerprint({ ...body, parameters: taskParameters }), JSON.stringify(specification({ ...body, parameters: taskParameters }))]);
       if (existing.rows[0]) {
         const { matches, ...task } = existing.rows[0];
-        if (!matches) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT');
-        const billed = Boolean((await client.query('SELECT 1 FROM billing_reservations WHERE task_id=$1', [task.id])).rowCount);
+        if (!matches || task.createdBy !== user.id) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT');
+        const billed = Boolean((await client.query('SELECT 1 FROM billing_reservations WHERE task_id=$1 UNION ALL SELECT 1 FROM subscription_task_confirmations WHERE task_id=$1', [task.id])).rowCount);
         return { task, created: false, dispatch: body.async === true || billed };
       }
       // Match the settlement order: account first, then the per-user reservation.
@@ -94,7 +108,7 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
            FROM user_access_policies WHERE user_id=$1 FOR UPDATE`, [user.id]);
       const policy = quota.rows[0];
       if (['product-video','batch-fission'].includes(body.type) && !policy.canGenerateVideo) throw new HttpError(403, 'VIDEO_GENERATION_DISABLED', '管理员已关闭当前账号的视频生成权限');
-      if (recreationSessionId && !(await client.query('SELECT 1 FROM recreation_sessions WHERE workspace_id=$1 AND id=$2 FOR SHARE', [user.workspaceId, recreationSessionId])).rowCount) throw new HttpError(404, 'RECREATION_SESSION_NOT_FOUND');
+      if (recreationSessionId && !(await client.query('SELECT 1 FROM recreation_sessions WHERE workspace_id=$1 AND id=$2 AND created_by=$3 FOR SHARE', [user.workspaceId, recreationSessionId, user.id])).rowCount) throw new HttpError(404, 'RECREATION_SESSION_NOT_FOUND');
       if (recreationSessionId && body.productId) throw new HttpError(400, 'RECREATION_PRODUCT_CONFLICT', '复刻任务不能关联商品');
       if (body.productId && !(await client.query("SELECT 1 FROM products WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, body.productId])).rowCount) throw new HttpError(404, 'PRODUCT_NOT_FOUND');
       if (body.inputAssetId && !(await client.query("SELECT 1 FROM assets WHERE workspace_id=$1 AND id=$2 AND status='ready' AND deleted_at IS NULL FOR SHARE", [user.workspaceId, body.inputAssetId])).rowCount) throw new HttpError(404, 'ASSET_NOT_FOUND');
@@ -110,10 +124,13 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
           effectiveProductId = video.rows[0].product_id ?? null;
         }
       }
-      const result = await client.query(`INSERT INTO generation_tasks(workspace_id,input_asset_id,task_type,product_id,video_id,idempotency_key,parameters,provider,model,prompt_version,timeout_seconds,max_retries,created_by)
-        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13) RETURNING ${generationTaskFields}`,
-        [user.workspaceId, body.inputAssetId ?? null, body.type, effectiveProductId, body.videoId ?? null, body.idempotencyKey, parameters, body.provider ?? null, body.model ?? null, body.promptVersion ?? null, timeoutSeconds, maxRetries, user.id]);
+      const inputSnapshot = retrySnapshot ?? (originalVideoGeneration && taskParameters.workflowVersion === 2
+        ? await captureGenerationInput(client, user.workspaceId, { ...body, parameters: taskParameters }, batch) : null);
+      const result = await client.query(`INSERT INTO generation_tasks(workspace_id,input_asset_id,task_type,product_id,video_id,idempotency_key,parameters,provider,model,prompt_version,timeout_seconds,max_retries,created_by,input_snapshot)
+        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14::jsonb) RETURNING ${generationTaskFields}`,
+        [user.workspaceId, body.inputAssetId ?? null, body.type, effectiveProductId, body.videoId ?? null, body.idempotencyKey, parameters, body.provider ?? null, body.model ?? null, body.promptVersion ?? null, timeoutSeconds, maxRetries, user.id, inputSnapshot ? JSON.stringify(inputSnapshot) : null]);
       const task = result.rows[0];
+      await archiveGenerationTask(client,user.workspaceId,task.id);
       if (batch) await client.query(
         'INSERT INTO fission_batch_tasks(task_id,batch_id,item_id,workspace_id,stage,variant,revision) VALUES($1,$2,$3,$4,$5,$6,$7)',
         [task.id,batch.batchId,batch.itemId,user.workspaceId,batch.stage,batch.variant,batch.revision]);

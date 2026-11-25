@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { SmtpSettingsPanel } from './SmtpSettingsPanel';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -6,7 +7,6 @@ import { advertisingEnabled } from '../../app/module-visibility';
 import { PageHeader } from '../../components/PageHeader';
 import { useAuthSession } from '../../features/auth/auth-session';
 import type {
-  BackendApiCredentialsSnapshot,
   BackendSettingsSection,
   BackendSettingsSnapshot,
 } from '../../features/workspace/types';
@@ -16,18 +16,15 @@ import { PlatformConnectionsPage } from '../platform-connections/PlatformConnect
 
 const roleLabels: Record<string, string> = {
   brand_operator: '品牌运营',
-  creator: '创作者',
   agency_operator: '机构运营',
   platform_admin: '平台管理员',
 };
 
-type SettingsPageKey = 'overview' | 'general' | 'data-sources' | 'api-credentials' | 'ai' | 'platforms' | 'infrastructure' | 'smtp' | 'business-rules' | 'security';
+type SettingsPageKey = 'overview' | 'general' | 'ai' | 'platforms' | 'infrastructure' | 'smtp' | 'business-rules' | 'security';
 
 const settingsNavigation = ([
   { key: 'overview', label: '设置总览', icon: '⌂' },
   { key: 'general', label: '基础设置', icon: '⚙' },
-  { key: 'data-sources', label: '数据源设置', icon: '◇' },
-  { key: 'api-credentials', label: '接口凭证', icon: '钥' },
   { key: 'ai', label: 'AI 模型', icon: 'AI' },
   { key: 'platforms', label: '平台连接', icon: '⇄' },
   { key: 'infrastructure', label: '运行环境', icon: '▤' },
@@ -162,7 +159,6 @@ function OverviewPanel({
     { label: 'PostgreSQL', value: snapshot.system.database.status, configured: snapshot.system.database.configured },
     { label: 'Redis / Worker', value: snapshot.system.redis.status, configured: snapshot.system.redis.configured && snapshot.system.workers.enabled },
     { label: '对象存储', value: `${snapshot.system.storage.provider} · ${snapshot.system.storage.bucket}`, configured: snapshot.system.storage.configured },
-    { label: '选品数据源', value: snapshot.sections['data-sources'].productSelectionSource === 'mock' ? 'Mock 演示数据' : '巨量百应', configured: true },
   ] : [];
 
   return <>
@@ -239,199 +235,6 @@ function InfrastructurePanel({ snapshot, Card, Status, onTest, testingTarget }: 
   </>;
 }
 
-function ApiCredentialsPanel({
-  credentials,
-  saving,
-  onSave,
-  Card,
-  Status,
-}: {
-  credentials: BackendApiCredentialsSnapshot;
-  saving: boolean;
-  onSave(
-    provider: 'juliang_baiying' | 'doubao_search' | 'douyin_marketing',
-    input: { enabled: boolean; publicConfig: Record<string, unknown>; secrets: Record<string, string> },
-  ): void;
-  Card: React.ComponentType<any>;
-  Status: React.ComponentType<any>;
-}) {
-  const juliang = credentials.providers.juliang_baiying;
-  const doubao = credentials.providers.doubao_search;
-  const douyin = credentials.providers.douyin_marketing;
-  const [juliangEnabled, setJuliangEnabled] = useState(juliang.enabled);
-  const [juliangBaseUrl, setJuliangBaseUrl] = useState(String(juliang.publicConfig.baseUrl ?? ''));
-  const [juliangToken, setJuliangToken] = useState('');
-  const [doubaoEnabled, setDoubaoEnabled] = useState(doubao.enabled);
-  const [doubaoBaseUrl, setDoubaoBaseUrl] = useState(String(doubao.publicConfig.baseUrl ?? ''));
-  const [doubaoEndpoint, setDoubaoEndpoint] = useState(String(doubao.publicConfig.endpoint ?? '/responses'));
-  const [doubaoModel, setDoubaoModel] = useState(String(doubao.publicConfig.model ?? ''));
-  const [doubaoApiKey, setDoubaoApiKey] = useState('');
-  const [douyinEnabled, setDouyinEnabled] = useState(douyin.enabled);
-  const [douyinBaseUrl, setDouyinBaseUrl] = useState(String(douyin.publicConfig.baseUrl ?? ''));
-  const [douyinAdvertiserId, setDouyinAdvertiserId] = useState(String(douyin.publicConfig.advertiserId ?? ''));
-  const [douyinRedirectUri, setDouyinRedirectUri] = useState(String(douyin.publicConfig.redirectUri ?? ''));
-  const [douyinAppId, setDouyinAppId] = useState('');
-  const [douyinSecret, setDouyinSecret] = useState('');
-  const [douyinToken, setDouyinToken] = useState('');
-
-  useEffect(() => {
-    setJuliangEnabled(juliang.enabled);
-    setJuliangBaseUrl(String(juliang.publicConfig.baseUrl ?? ''));
-    setJuliangToken('');
-  }, [juliang]);
-
-  useEffect(() => {
-    setDoubaoEnabled(doubao.enabled);
-    setDoubaoBaseUrl(String(doubao.publicConfig.baseUrl ?? ''));
-    setDoubaoEndpoint(String(doubao.publicConfig.endpoint ?? '/responses'));
-    setDoubaoModel(String(doubao.publicConfig.model ?? ''));
-    setDoubaoApiKey('');
-  }, [doubao]);
-
-  useEffect(() => {
-    setDouyinEnabled(douyin.enabled);
-    setDouyinBaseUrl(String(douyin.publicConfig.baseUrl ?? ''));
-    setDouyinAdvertiserId(String(douyin.publicConfig.advertiserId ?? ''));
-    setDouyinRedirectUri(String(douyin.publicConfig.redirectUri ?? ''));
-    setDouyinAppId('');
-    setDouyinSecret('');
-    setDouyinToken('');
-  }, [douyin]);
-
-  const secretHint = (provider: BackendApiCredentialsSnapshot['providers']['juliang_baiying'], key: string) =>
-    provider.secrets[key]?.configured
-      ? `已配置：${provider.secrets[key].maskedValue}`
-      : '尚未配置';
-
-  return <>
-    <Card title="巨量百应接口凭证">
-      <form
-        className="settings-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          onSave('juliang_baiying', {
-            enabled: juliangEnabled,
-            publicConfig: { baseUrl: juliangBaseUrl.trim() },
-            secrets: juliangToken.trim() ? { 'juliang_baiying.access_token': juliangToken.trim() } : {},
-          });
-        }}
-      >
-        <div className="settings-form-grid">
-          <label className="settings-switch-field" htmlFor="juliang-enabled">
-            <span>启用巨量百应</span>
-
-            <input id="juliang-enabled" type="checkbox" checked={juliangEnabled} onChange={(event) => setJuliangEnabled(event.target.checked)} />
-          </label>
-          <label htmlFor="juliang-base-url">
-            <span>API Base URL</span>
-            <input id="juliang-base-url" value={juliangBaseUrl} onChange={(event) => setJuliangBaseUrl(event.target.value)} />
-          </label>
-          <label htmlFor="juliang-access-token">
-            <span>Access Token</span>
-            <small>{secretHint(juliang, 'accessToken')}</small>
-            <input id="juliang-access-token" type="password" value={juliangToken} onChange={(event) => setJuliangToken(event.target.value)} />
-          </label>
-          <div className="settings-credential-status">
-            <span>凭证状态</span>
-            <Status tone={juliangEnabled && juliangBaseUrl.trim() && juliang.secrets.accessToken?.configured ? 'green' : 'orange'}>
-              {juliangEnabled && juliangBaseUrl.trim() && juliang.secrets.accessToken?.configured ? '可用于真实请求' : '待补全'}
-            </Status>
-          </div>
-        </div>
-        <div className="settings-form-actions">
-          <button className="btn primary" type="submit" disabled={saving}>{saving ? '保存中...' : '保存百应凭证'}</button>
-        </div>
-      </form>
-    </Card>
-
-    <Card title="豆包联网采集接口凭证">
-      <form className="settings-form" onSubmit={(event) => {
-        event.preventDefault();
-        onSave('doubao_search', {
-          enabled: doubaoEnabled,
-          publicConfig: { baseUrl: doubaoBaseUrl.trim(), endpoint: doubaoEndpoint.trim() || '/responses', model: doubaoModel.trim() },
-          secrets: doubaoApiKey.trim() ? { 'doubao_search.api_key': doubaoApiKey.trim() } : {},
-        });
-      }}>
-        <div className="settings-form-grid">
-          <label className="settings-switch-field" htmlFor="doubao-search-enabled"><span>启用豆包联网采集</span><input id="doubao-search-enabled" type="checkbox" checked={doubaoEnabled} onChange={(event) => setDoubaoEnabled(event.target.checked)} /></label>
-          <label htmlFor="doubao-search-base-url"><span>Base URL</span><input id="doubao-search-base-url" value={doubaoBaseUrl} onChange={(event) => setDoubaoBaseUrl(event.target.value)} /></label>
-          <label htmlFor="doubao-search-endpoint"><span>Endpoint</span><input id="doubao-search-endpoint" value={doubaoEndpoint} onChange={(event) => setDoubaoEndpoint(event.target.value)} /></label>
-          <label htmlFor="doubao-search-model"><span>Model</span><input id="doubao-search-model" value={doubaoModel} onChange={(event) => setDoubaoModel(event.target.value)} /></label>
-          <label htmlFor="doubao-search-api-key"><span>API Key</span><small>{doubao.secrets.apiKey?.configured ? `已配置：${doubao.secrets.apiKey.maskedValue}` : '尚未配置'}</small><input id="doubao-search-api-key" type="password" value={doubaoApiKey} onChange={(event) => setDoubaoApiKey(event.target.value)} /></label>
-          <div className="settings-credential-status"><span>凭证状态</span><Status tone={doubaoEnabled && doubaoBaseUrl.trim() && doubaoModel.trim() && doubao.secrets.apiKey?.configured ? 'green' : 'orange'}>{doubaoEnabled && doubaoBaseUrl.trim() && doubaoModel.trim() && doubao.secrets.apiKey?.configured ? '可用于真实请求' : '待补全'}</Status></div>
-        </div>
-        <div className="settings-form-actions"><button className="btn primary" type="submit" disabled={saving}>{saving ? '保存中...' : '保存豆包配置'}</button></div>
-      </form>
-    </Card>
-
-    {advertisingEnabled && <Card title="巨量千川接口凭证">
-      <form
-        className="settings-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          onSave('douyin_marketing', {
-            enabled: douyinEnabled,
-            publicConfig: {
-              baseUrl: douyinBaseUrl.trim(),
-              advertiserId: douyinAdvertiserId.trim(),
-              redirectUri: douyinRedirectUri.trim(),
-            },
-            secrets: {
-              ...(douyinAppId.trim() ? { 'douyin_marketing.app_id': douyinAppId.trim() } : {}),
-              ...(douyinSecret.trim() ? { 'douyin_marketing.secret': douyinSecret.trim() } : {}),
-              ...(douyinToken.trim() ? { 'douyin_marketing.access_token': douyinToken.trim() } : {}),
-            },
-          });
-        }}
-      >
-        <div className="settings-form-grid">
-          <label className="settings-switch-field" htmlFor="douyin-marketing-enabled">
-            <span>启用巨量千川</span>
-
-            <input id="douyin-marketing-enabled" type="checkbox" checked={douyinEnabled} onChange={(event) => setDouyinEnabled(event.target.checked)} />
-          </label>
-          <label htmlFor="douyin-marketing-base-url">
-            <span>API Base URL</span>
-            <input id="douyin-marketing-base-url" value={douyinBaseUrl} onChange={(event) => setDouyinBaseUrl(event.target.value)} />
-          </label>
-          <label htmlFor="douyin-marketing-app-id">
-            <span>App ID</span>
-            <small>{secretHint(douyin, 'appId')}</small>
-            <input id="douyin-marketing-app-id" type="password" value={douyinAppId} onChange={(event) => setDouyinAppId(event.target.value)} />
-          </label>
-          <label htmlFor="douyin-marketing-secret">
-            <span>Secret</span>
-            <small>{secretHint(douyin, 'secret')}</small>
-            <input id="douyin-marketing-secret" type="password" value={douyinSecret} onChange={(event) => setDouyinSecret(event.target.value)} />
-          </label>
-          <label htmlFor="douyin-marketing-access-token">
-            <span>Access Token</span>
-            <small>{secretHint(douyin, 'accessToken')}</small>
-            <input id="douyin-marketing-access-token" type="password" value={douyinToken} onChange={(event) => setDouyinToken(event.target.value)} />
-          </label>
-          <label htmlFor="douyin-marketing-advertiser-id">
-            <span>Advertiser ID</span>
-            <input id="douyin-marketing-advertiser-id" value={douyinAdvertiserId} onChange={(event) => setDouyinAdvertiserId(event.target.value)} />
-          </label>
-          <label htmlFor="douyin-marketing-redirect-uri">
-            <span>Redirect URI</span>
-            <input id="douyin-marketing-redirect-uri" value={douyinRedirectUri} onChange={(event) => setDouyinRedirectUri(event.target.value)} />
-          </label>
-          <div className="settings-credential-status">
-            <span>凭证状态</span>
-            <Status tone={douyinEnabled && douyinBaseUrl.trim() && douyinAdvertiserId.trim() && douyin.secrets.appId?.configured && douyin.secrets.secret?.configured && douyin.secrets.accessToken?.configured ? 'green' : 'orange'}>
-              {douyinEnabled && douyinBaseUrl.trim() && douyinAdvertiserId.trim() && douyin.secrets.appId?.configured && douyin.secrets.secret?.configured && douyin.secrets.accessToken?.configured ? '可用于真实请求' : '待补全'}
-            </Status>
-          </div>
-        </div>
-        <div className="settings-form-actions">
-          <button className="btn primary" type="submit" disabled={saving}>{saving ? '保存中...' : '保存千川凭证'}</button>
-        </div>
-      </form>
-    </Card>}
-  </>;
-}
 
 function PasswordChangeCard({ Card, onSave, saving, minLength }: {
   Card: React.ComponentType<any>;
@@ -474,11 +277,10 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
   const { session } = useAuthSession();
   const isPlatformAdmin = (session?.role ?? role) === 'platform_admin';
   const [snapshot, setSnapshot] = useState<BackendSettingsSnapshot>();
-  const [apiCredentials, setApiCredentials] = useState<BackendApiCredentialsSnapshot>();
   const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState('');
+  const [loadError, setLoadError] = useFailureState('设置加载', true);
+  const [actionError, reportActionError] = useFailureState('设置操作');
   const [savingSection, setSavingSection] = useState<BackendSettingsSection | null>(null);
-  const [savingCredential, setSavingCredential] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
   const [testingTarget, setTestingTarget] = useState('');
 
@@ -486,12 +288,8 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
     setLoading(true);
     setLoadError('');
     try {
-      const [nextSettings, nextCredentials] = await Promise.all([
-        settingsClient.get(),
-        settingsClient.getApiCredentials(),
-      ]);
+      const nextSettings = await settingsClient.get();
       setSnapshot(nextSettings);
-      setApiCredentials(nextCredentials);
     } catch {
       setLoadError('后端设置暂时无法加载，请确认服务端和数据库已启动。');
     } finally {
@@ -505,59 +303,42 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
 
   const activeItem = useMemo(() => settingsNavigation.find((item) => item.key === section) ?? settingsNavigation[0], [section]);
   const save = async (target: BackendSettingsSection, values: Record<string, unknown>) => {
+    reportActionError('');
     setSavingSection(target);
     try {
       await settingsClient.update(target, values as never);
       notify('设置已保存');
       await loadSettings();
-    } catch {
-      notify('设置保存失败，请检查输入后重试');
+    } catch (cause) {
+      reportActionError(cause);
     } finally {
       setSavingSection(null);
     }
   };
 
   const testConnection = async (target: 'database' | 'redis' | 'storage') => {
+    reportActionError('');
     setTestingTarget(target);
     try {
       const result = await settingsClient.test(target);
       notify(result.message);
       await loadSettings();
     } catch (error) {
-      notify(error instanceof Error ? error.message : '连接测试失败');
+      reportActionError(error);
     } finally {
       setTestingTarget('');
     }
   };
 
-  const saveApiCredential = async (provider: 'juliang_baiying' | 'doubao_search' | 'douyin_marketing', input: {
-    enabled: boolean;
-    publicConfig: Record<string, unknown>;
-    secrets: Record<string, string>;
-  }) => {
-    setSavingCredential(true);
-    try {
-      await settingsClient.updateApiCredential(provider, {
-        enabled: input.enabled,
-        publicConfig: input.publicConfig,
-        secrets: input.secrets,
-      });
-      notify('接口凭证已保存');
-      await loadSettings();
-    } catch (error) {
-      notify(error instanceof Error ? error.message : '接口凭证保存失败');
-    } finally {
-      setSavingCredential(false);
-    }
-  };
 
   const changePassword = async (input: { currentPassword: string; newPassword: string }) => {
+    reportActionError('');
     setChangingPassword(true);
     try {
       await settingsClient.changePassword(input);
       notify('密码已修改');
     } catch (error) {
-      notify(error instanceof Error ? error.message : '密码修改失败');
+      reportActionError(error);
     } finally {
       setChangingPassword(false);
     }
@@ -598,9 +379,10 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
           <div><span>{activeItem.icon}</span><h3>{activeItem.label}</h3></div>
 
         </div>
-        <OperationProgress active={Boolean(savingSection || savingCredential || changingPassword || testingTarget)} title={testingTarget ? '正在测试服务连接' : changingPassword ? '正在修改密码' : '正在保存设置'} />
+        <OperationProgress active={Boolean(savingSection || changingPassword || testingTarget)} title={testingTarget ? '正在测试服务连接' : changingPassword ? '正在修改密码' : '正在保存设置'} />
         {loading && <OperationProgress title="正在加载后端设置..." />}
         {loadError && !loading && <div className="state-page error" role="alert">{loadError}</div>}
+        {actionError && <p className="form-error" role="alert">{actionError}</p>}
         {snapshot && section === 'overview' && <OverviewPanel snapshot={snapshot} Card={Card} Status={Status} role={role} session={session} canManage />}
         {snapshot && section === 'general' && (
           <SettingsEditor
@@ -616,38 +398,6 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
             saving={savingSection === 'general'}
             onSave={(values) => save('general', values)}
             Card={Card}
-          />
-        )}
-        {snapshot && section === 'data-sources' && (
-          <>
-            <SettingsEditor
-              title="数据源设置"
-
-              values={snapshot.sections['data-sources']}
-              fields={[
-                { key: 'productSelectionSource', label: '选品数据源', type: 'select', options: [{ value: 'mock', label: 'Mock 演示数据' }, { value: 'juliang_baiying', label: '巨量百应' }, { value: 'doubao_search', label: '豆包联网采集' }] },
-                { key: 'thirdPartyEnabled', label: '启用第三方补充源', type: 'boolean' },
-              ]}
-              saving={savingSection === 'data-sources'}
-              onSave={(values) => save('data-sources', values)}
-              Card={Card}
-            />
-            <Card title="巨量百应运行状态">
-              <div className="settings-env-list">
-                <div className="settings-env-row"><div><b>百应开关</b></div><Status tone={snapshot.dataSourceStatus.juliangBaiying.enabled ? 'green' : 'orange'}>{snapshot.dataSourceStatus.juliangBaiying.enabled ? '已启用' : '未启用'}</Status></div>
-                <div className="settings-env-row"><div><b>Base URL</b></div><Status tone={snapshot.dataSourceStatus.juliangBaiying.baseUrlConfigured ? 'green' : 'orange'}>{snapshot.dataSourceStatus.juliangBaiying.baseUrlConfigured ? '已配置' : '未配置'}</Status></div>
-                <div className="settings-env-row"><div><b>Access Token</b><small>{snapshot.dataSourceStatus.juliangBaiying.accessToken.masked || '未配置'}</small></div><Status tone={snapshot.dataSourceStatus.juliangBaiying.accessToken.configured ? 'green' : 'orange'}>{snapshot.dataSourceStatus.juliangBaiying.accessToken.configured ? '已配置' : '未配置'}</Status></div>
-              </div>
-            </Card>
-          </>
-        )}
-        {snapshot && apiCredentials && section === 'api-credentials' && (
-          <ApiCredentialsPanel
-            credentials={apiCredentials}
-            saving={savingCredential}
-            onSave={(provider, input) => void saveApiCredential(provider, input)}
-            Card={Card}
-            Status={Status}
           />
         )}
         {section === 'smtp' && <SmtpSettingsPanel notify={notify} />}

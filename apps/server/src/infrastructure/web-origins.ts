@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { projectPath } from './project-root.js';
 
-const defaultOriginFile = fileURLToPath(new URL('../../../../.local/runtime/public-web-origin.json', import.meta.url));
+const defaultOriginFile = projectPath('.local/runtime/public-web-origin.json');
 
 export function isQuickTunnelOrigin(value: unknown): value is string {
   if (typeof value !== 'string' || !/^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com$/.test(value)) return false;

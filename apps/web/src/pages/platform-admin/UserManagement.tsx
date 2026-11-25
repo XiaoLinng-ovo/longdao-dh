@@ -1,13 +1,12 @@
 import { OperationProgress } from '../../components/OperationProgress';
 import { useRef, useState, type KeyboardEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { billingRequest } from '../../services/billing-api';
 import { Building2, ChevronLeft, ChevronRight, CircleCheck, Clock3, Film, Pencil, Save, Search, ShieldCheck, Users, X } from 'lucide-react';
 import { platformDataClient } from '../../services/data/platform-data-client';
 import type { PlatformAdminUser, PlatformAdminUserUpdateInput } from '../../features/workspace/types';
 
 const roleLabels: Record<string, string> = {
-  brand_operator: '品牌运营', creator: '创作者', agency_operator: '机构运营', platform_admin: '平台管理员',
+  brand_operator: '品牌运营', agency_operator: '机构运营', platform_admin: '平台管理员',
 };
 const detailTabs = [{ id: 'overview', label: '账号概览' }, { id: 'permissions', label: '权限与额度' }, { id: 'workspace', label: '工作空间' }] as const;
 type DetailTab = typeof detailTabs[number]['id'];
@@ -31,37 +30,8 @@ function Avatar({ user }: { user: PlatformAdminUser }) {
   return <span className="admin-user-avatar" aria-hidden="true">{Array.from(user.displayName || user.email || '?')[0].toLocaleUpperCase()}</span>;
 }
 
-function CreditAllocation({ userId, workspaceId }: { userId: string; workspaceId: string }) {
-  const [open, setOpen] = useState(false);
-  const [credits, setCredits] = useState('');
-  const [reason, setReason] = useState('');
-  const attempt = useRef<{ fingerprint: string; key: string } | undefined>(undefined);
-  const allocation = useMutation({
-    mutationFn: async () => {
-      const points = Number(credits), note = reason.trim();
-      const fingerprint = JSON.stringify([points, note]);
-      if (attempt.current?.fingerprint !== fingerprint) attempt.current = { fingerprint, key: crypto.randomUUID() };
-      await billingRequest(`admin/users/${userId}/credits`, { workspaceId, credits: points, reason: note, idempotencyKey: attempt.current.key });
-    },
-    onSuccess: () => { attempt.current = undefined; setCredits(''); setReason(''); setOpen(false); },
-  });
-  if (!open) return <div className="admin-user-detail-actions">
-    <button type="button" className="btn outline compact" onClick={() => { allocation.reset(); setOpen(true); }}>分配算力</button>
-    {allocation.isSuccess && <span role="status">算力已分配</span>}
-  </div>;
-  return <form className="admin-user-policy-form" aria-label="分配算力" onSubmit={event => { event.preventDefault(); if (reason.trim() && !allocation.isPending) allocation.mutate(); }}>
-    <label className="admin-user-field">分配点数 <input className="ui-input" type="number" required min={1} max={100000000} step={1} disabled={allocation.isPending} value={credits} onChange={e => setCredits(e.target.value)} /></label>
-    <label className="admin-user-field">分配原因 <input className="ui-input" required maxLength={500} disabled={allocation.isPending} value={reason} onChange={e => setReason(e.target.value)} /></label>
-    <div className="admin-user-detail-actions">
-      <button className="btn primary compact" disabled={allocation.isPending || !reason.trim()}>{allocation.isPending ? '正在分配…' : '确认分配'}</button>
-      <button type="button" className="btn outline compact" disabled={allocation.isPending} onClick={() => setOpen(false)}>取消</button>
-    </div>
-    {allocation.isError && <span role="alert">{allocation.error.message}</span>}
-  </form>;
-}
-
 function generationBillingLabel(user: PlatformAdminUser) {
-  return user.role === 'platform_admin' ? '管理员' : '按算力使用';
+  return user.role === 'platform_admin' ? '管理员' : '企业时长订阅';
 }
 
 export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
@@ -199,9 +169,8 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
                 <label className="admin-user-permission"><span>视频生成</span><input type="checkbox" aria-label={`${selectedUser.email} 视频生成`} checked={draft.canGenerateVideo} onChange={event => editDraft({ canGenerateVideo: event.target.checked })} /></label>
               </fieldset>
             </form>
-            <h5>算力账户</h5>
-            <p>按算力使用，无免费生成额度。算力由所属客户组织共享。</p>
-            {selectedUser.workspaceId && selectedUser.role !== 'platform_admin' && <CreditAllocation key={selectedUser.id} workspaceId={selectedUser.workspaceId} userId={selectedUser.id} />}
+            <h5>全功能订阅</h5>
+            <p>企业成员共用订阅有效期与企业 API Key。平台不按任务扣点，模型费用由企业向上游支付。</p>
           </section>
           <section id="admin-user-panel-workspace" role="tabpanel" aria-labelledby="admin-user-tab-workspace" hidden={tab !== 'workspace'}>
             <h5>所属工作空间</h5><div className="admin-user-workspace-heading"><Building2 size={20} aria-hidden="true" /><strong>{selectedUser.workspaceName ?? '未创建工作空间'}</strong></div>

@@ -73,8 +73,8 @@ describe('role policy', () => {
   it.each([
     ['brand_operator', PERMISSIONS.productsWrite, true],
     ['brand_operator', PERMISSIONS.financeRead, false],
-    ['creator', PERMISSIONS.contentWrite, true],
-    ['creator', PERMISSIONS.campaignsWrite, false],
+    ['brand_operator', PERMISSIONS.contentWrite, true],
+    ['brand_operator', PERMISSIONS.campaignsWrite, true],
     ['agency_operator', PERMISSIONS.financeRead, true],
     ['agency_operator', PERMISSIONS.settingsManage, false],
     ['platform_admin', PERMISSIONS.settingsManage, true],
@@ -92,6 +92,10 @@ describe('role policy', () => {
 });
 
 describe('mock api', () => {
+  it('does not list or recreate the retired creator role', async () => {
+    expect((await mockApi.rbac.roles.list()).some(role => role.code === 'creator')).toBe(false);
+    await expect(mockApi.rbac.roles.create({ code: 'creator', name: 'Legacy' })).rejects.toThrow('ROLE_RETIRED');
+  });
   it('filters products and supports empty and failure states without backend dependencies', async () => {
     await expect(mockApi.products.list({ categoryPath: [], leaderboard: 'rank', period: '7d', keyword: '腮红' }))
       .resolves.toHaveLength(1);

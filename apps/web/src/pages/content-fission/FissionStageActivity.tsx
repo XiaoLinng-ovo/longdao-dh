@@ -5,7 +5,8 @@ import './fission-stage-activity.css';
 
 export type FissionStage = 'analysis' | 'transcript' | 'storyboard' | 'generate';
 export type FissionStageTask = { id: string; status: string; progress: number; progressInfo?: unknown; error?: string; errorCode?: string; variant?: number;
-  referenceCoverage?: {mode:string;omittedSegments:number}|null };
+  referenceCoverage?: {mode:string;omittedSegments:number}|null;
+  referenceAnalysis?: {status:string;basis:string;warnings:string[]} };
 export type FissionStageState = { tasks: FissionStageTask[]; paused?: boolean };
 const names: Record<FissionStage, string> = {
   analysis: '原视频画面分析', transcript: '口播转写与镜头匹配', storyboard: 'AI 分镜生成', generate: '裂变视频生成',
@@ -21,19 +22,21 @@ export function FissionStageActivity({ stage, state, loading = false, submitting
   const running = tasks.some(t => t.status === 'running');
   const queued = tasks.some(t => t.status === 'queued');
   const failed = tasks.filter(t => t.status === 'failed');
+  const processingOnly = stage === 'generate' && failed.length > 0 && failed.every(t => t.errorCode?.startsWith('ORIGINAL_NATIVE_'));
   const blocked = tasks.filter(t => t.errorCode === 'REFERENCE_DEPENDENCY_FAILED');
   const waiting = tasks.some(t => t.status === 'awaiting-confirmation');
-  const completed = tasks.filter(t => t.status === 'succeeded').length;
+  const degraded = tasks.some(t => t.status === 'degraded' || t.referenceAnalysis?.status === 'unavailable');
+  const completed = tasks.filter(t => t.status === 'succeeded' || t.status === 'degraded').length;
   const done = tasks.length > 0 && completed === tasks.length;
   const phase = running ? 'running' : queued ? 'queued' : waiting ? 'awaiting-confirmation' : failed.length ? 'failed' : blocked.length ? 'blocked' : done ? 'succeeded' : tasks.length ? 'cancelled' : 'submitting';
-  const readings = tasks.map(t => taskProgress(t, true));
+  const readings = tasks.map(t => t.status === 'degraded' ? { value: 100, label: '参考分析已降级' } : taskProgress(t, true));
   const uncertain = tasks.length > 1 && readings.some(r => r.value === null);
   const measured = tasks.length === 1 ? readings[0] :
     { value: tasks.length ? Math.floor(readings.reduce((sum, r) => sum + (r.value ?? 0), 0) / tasks.length) : null, label: '任务完成进度' };
   const progress = measured.value;
   const label = phase === 'running' ? name + '中' : phase === 'queued' ? (state?.paused ? '已暂停，等待恢复派发' : '已排队，等待处理') :
-    phase === 'submitting' ? '正在提交' + name : phase === 'failed' ? (completed ? '部分完成，存在失败任务' : name + '失败') :
-    phase === 'succeeded' ? name + '已完成' : phase === 'awaiting-confirmation' ? '待确认必写卖点' : phase === 'blocked' ? name + '未执行' : '已停止';
+    phase === 'submitting' ? '正在提交' + name : phase === 'failed' ? (processingOnly ? '镜头已生成，后期处理待完成' : completed ? '部分完成，存在失败任务' : name + '失败') :
+    phase === 'succeeded' ? degraded ? '参考资料不足，已按商品资料继续创作' : name + '已完成' : phase === 'awaiting-confirmation' ? '待确认必写卖点' : phase === 'blocked' ? name + '未执行' : '已停止';
   const Icon = phase === 'running' || phase === 'submitting' ? LoaderCircle : phase === 'succeeded' ? CheckCircle2 : phase === 'failed' ? XCircle : Clock3;
   const showProgress = running || queued || done || phase === 'submitting' || progress !== null;
   const animating = !stale && (running || phase === 'submitting' || (queued && !state?.paused));

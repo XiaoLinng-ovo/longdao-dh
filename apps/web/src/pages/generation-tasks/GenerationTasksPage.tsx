@@ -1,10 +1,16 @@
+import { useFailureState } from '../../app/useFailureFeedback';
+import { ShotRetrySummary } from '../../components/ShotRetrySummary';
+import { generationShotRetry, type ShotRetryPlan } from '../../services/generation-shot-retry';
 import { OperationProgress } from '../../components/OperationProgress';
-import { Fragment, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Check, Copy, Headphones } from 'lucide-react';
+import {NativeSpeechReviewDialog} from './NativeSpeechReviewDialog';
+import {AppealEntry} from '../appeals/AppealEntry';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataQueryKeys } from '../../services/data/query-hooks';
 import { usePlatformDataContext } from '../../services/data/platform-data-provider';
-import type { GenerationVersion } from '../../features/workspace/types';
+import type { GenerationVersion,GenerationTask } from '../../features/workspace/types';
 import { GenerationProgress, GenerationStatus } from '../../components/GenerationStatus';
 import { fissionBatchApi, type BatchPlan } from '../../services/fission-batch-api';
 import '../content-fission/fission-batch.css';
@@ -134,12 +140,40 @@ function TaskIdentifier({ id }: { id: string }) {
 export function GenerationTasksPage() {
   const { client } = usePlatformDataContext();
   const queryClient = useQueryClient();
-  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
+  const [searchParams] = useSearchParams();
+  const linkedTaskId = searchParams.get('taskId');
+  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(linkedTaskId);
+  const linkedTask = useQuery({queryKey:[...generationTasksKey,'linked',linkedTaskId],
+    queryFn:()=>client.generationTasks.get(linkedTaskId!),enabled:Boolean(linkedTaskId),
+    refetchInterval:query=>['queued','running'].includes(query.state.data?.status??'')?3000:false});
+  useEffect(()=>{setExpandedTaskId(linkedTaskId);},[linkedTaskId]);
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [page, setPage] = useState(1);
   const [retryPlan, setRetryPlan] = useState<{ batchId: string; plan: BatchPlan } | null>(null);
-  const [retryError, setRetryError] = useState('');
+  const [shotRetryPlan,setShotRetryPlan]=useState<{taskId:string;plan:ShotRetryPlan & {operationId:string}}|null>(null);
+  const shotRetryDialog=useRef<HTMLElement>(null);
+  const shotRetryPending=useRef(false);
+  useEffect(()=>{
+    if(!shotRetryPlan)return;
+    const previous=document.activeElement as HTMLElement|null;
+    const dialog=shotRetryDialog.current;
+    const controls=()=>Array.from(dialog?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')??[]);
+    controls()[0]?.focus();
+    const onKey=(event:KeyboardEvent)=>{
+      if(event.key==='Escape'&&!shotRetryPending.current){event.preventDefault();setShotRetryPlan(null);}
+      if(event.key==='Tab'){
+        const buttons=controls(),first=buttons[0],last=buttons.at(-1);
+        if(!first){event.preventDefault();return;}
+        if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
+        else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
+      }
+    };
+    document.addEventListener('keydown',onKey);
+    return()=>{document.removeEventListener('keydown',onKey);previous?.focus();};
+  },[shotRetryPlan]);
+  const [nativeReviewTask,setNativeReviewTask]=useState<GenerationTask|null>(null);
+  const [retryError, setRetryError] = useFailureState('任务操作', true);
 
   const listInput = {
     page,
@@ -152,6 +186,7 @@ export function GenerationTasksPage() {
     queryKey: dataQueryKeys.generationTasks(listInput),
     queryFn: () => client.generationTasks.list(listInput),
     placeholderData: (previous) => previous,
+    enabled:!linkedTaskId,
   });
 
   const invalidate = () => {
@@ -164,9 +199,23 @@ export function GenerationTasksPage() {
   });
 
   const retryMutation = useMutation({
-    mutationFn: (id: string) => client.generationTasks.retry(id),
+    mutationFn: async (id: string) => {
+      const task=(linkedTaskId?linkedTask.data?[linkedTask.data]:[]:listQuery.data??[]).find(t=>t.id===id);
+      if(task?.parameters?.renderMode==='ai-original'&&task.type!=='storyboard'){
+        const plan=await generationShotRetry.plan(id);setShotRetryPlan({taskId:id,plan});return;
+      }
+      return client.generationTasks.retry(id);
+    },
     onSuccess: invalidate,
   });
+
+  const shotRetryCommitMutation=useMutation({
+    mutationFn:({taskId,plan}:{taskId:string;plan:ShotRetryPlan & {operationId:string}})=>generationShotRetry.commit(taskId,plan.operationId),
+    onSuccess:()=>{setShotRetryPlan(null);setRetryError('');invalidate();},
+    onError:error=>setRetryError(error instanceof Error?error.message:'片段重试提交失败'),
+  });
+
+  shotRetryPending.current=shotRetryCommitMutation.isPending;
 
   const batchRetryMutation = useMutation({
     mutationFn: async ({ batchId, itemId }: { batchId: string; itemId: string }) => {
@@ -185,9 +234,10 @@ export function GenerationTasksPage() {
     onError: (error) => setRetryError(error instanceof Error ? error.message : '批次重试提交失败'),
   });
 
-  const tasks = listQuery.data ?? [];
-  const hasNextPage = tasks.length >= PAGE_SIZE;
-  const hasPreviousPage = page > 1;
+  const tasks = linkedTaskId ? linkedTask.data ? [linkedTask.data] : [] : listQuery.data ?? [];
+  const hasNextPage = !linkedTaskId && tasks.length >= PAGE_SIZE;
+  const hasPreviousPage = !linkedTaskId && page > 1;
+  const displayedQuery=linkedTaskId?linkedTask:listQuery;
   const resetToFirstPage = () => setPage(1);
 
   return (
@@ -223,9 +273,9 @@ export function GenerationTasksPage() {
         </div>
       </div>
 
-      {listQuery.isLoading && <OperationProgress title="正在加载生成任务..." />}
-      {listQuery.isError && !listQuery.isLoading && <div className="state-page error" role="alert">生成任务暂时无法加载，请稍后重试。</div>}
-      {!listQuery.isLoading && !listQuery.isError && tasks.length === 0 && <div className="state-page">暂无生成任务。</div>}
+      {displayedQuery.isLoading && <OperationProgress title="正在加载生成任务..." />}
+      {displayedQuery.isError && !displayedQuery.isLoading && <div className="state-page error" role="alert">生成任务暂时无法加载，请稍后重试。</div>}
+      {!displayedQuery.isLoading && !displayedQuery.isError && tasks.length === 0 && <div className="state-page">暂无生成任务。</div>}
 
       {tasks.length > 0 && (
         <div className="table-panel">
@@ -261,10 +311,12 @@ export function GenerationTasksPage() {
                     <td>{task.outputAssetId || '—'}</td>
                     <td>{new Date(task.updatedAt).toLocaleString('zh-CN')}</td>
                     <td><div className="run-actions">
+                      <AppealEntry taskId={task.id}/>
                       <button className="btn ghost small" type="button" aria-expanded={expandedTaskId === task.id} onClick={() => setExpandedTaskId(expandedTaskId === task.id ? null : task.id)}>
                         {expandedTaskId === task.id ? '收起版本' : '查看版本'}
                       </button>
                       <button className="btn ghost small" type="button" onClick={() => cancelMutation.mutate(task.id)} disabled={!['queued', 'running'].includes(task.status)}>撤销</button>
+                      {task.nativeShotsAvailable&&<button className="btn ghost small" type="button" onClick={()=>setNativeReviewTask(task)}><Headphones size={16}/>查看已生成镜头</button>}
                       <button className="btn ghost small" type="button" onClick={() => task.batchId && task.batchItemId
                         ? batchRetryMutation.mutate({ batchId: task.batchId, itemId: task.batchItemId })
                         : retryMutation.mutate(task.id)} disabled={task.status !== 'failed' || task.batchDeleted || batchRetryMutation.isPending || retryMutation.isPending} title={task.batchDeleted ? '创作记录已删除，无法重试' : undefined}>重试</button>
@@ -309,6 +361,7 @@ export function GenerationTasksPage() {
                   <span className="generation-error-code">{task.errorCode || 'TASK_FAILED'}</span>
                 </div>
                 <p>{task.errorMessage}</p>
+                {['ORIGINAL_NATIVE_SCRIPT_MISMATCH','ORIGINAL_NATIVE_RECOGNITION_UNCERTAIN'].includes(task.errorCode??'')&&task.status==='failed'&&!task.batchDeleted&&<button className="btn outline small" type="button" onClick={()=>setNativeReviewTask(task)}><Headphones size={16}/>核听原声</button>}
                 {task.videoAttempt ? <p>视频模型：{task.videoAttempt.model}{task.videoAttempt.sourceName ? ` · ${task.videoAttempt.sourceName}` : ''}{task.videoAttempt.sourceRevision ? ` · v${task.videoAttempt.sourceRevision}` : ''} · 阶段：{({ submit: '提交', poll: '查询进度', download: '下载' } as Record<string, string>)[task.videoAttempt.stage] ?? task.videoAttempt.stage}{task.videoAttempt.httpStatus ? ` · HTTP ${task.videoAttempt.httpStatus}` : ''}{task.videoAttempt.upstreamCode ? ` · ${task.videoAttempt.upstreamCode}` : ''}{task.videoAttempt.upstreamRequestId ? ` · 请求号 ${task.videoAttempt.upstreamRequestId}` : ''}</p> : null}
                 {task.videoConfigurationUpdated ? <p>此错误发生后视频配置已有更新，历史失败不代表新配置的执行结果。</p> : null}
               </article>
@@ -318,9 +371,18 @@ export function GenerationTasksPage() {
       )}
 
       {(cancelMutation.isError || retryMutation.isError || retryError) && <div className="toast error" role="status">{retryError || (retryMutation.error instanceof Error ? retryMutation.error.message : cancelMutation.error instanceof Error ? cancelMutation.error.message : '操作失败，请稍后重试')}</div>}
+      {nativeReviewTask&&<NativeSpeechReviewDialog key={nativeReviewTask.id} taskId={nativeReviewTask.id} onClose={()=>{setNativeReviewTask(null);invalidate();}} onResume={()=>{
+        const task=nativeReviewTask;setNativeReviewTask(null);invalidate();
+        if(task.batchId&&task.batchItemId)batchRetryMutation.mutate({batchId:task.batchId,itemId:task.batchItemId});else retryMutation.mutate(task.id);
+      }}/>}
+      {shotRetryPlan&&<div className="batch-modal-backdrop"><section ref={shotRetryDialog} role="dialog" aria-modal="true" aria-labelledby="shot-retry-title" className="batch-plan-dialog">
+        <h3 id="shot-retry-title">确认重试失败片段</h3><ShotRetrySummary plans={[shotRetryPlan.plan]}/>
+        <footer><button type="button" className="btn outline" disabled={shotRetryCommitMutation.isPending} onClick={()=>setShotRetryPlan(null)}>取消</button><button type="button" className="btn primary" disabled={shotRetryCommitMutation.isPending} onClick={()=>shotRetryCommitMutation.mutate(shotRetryPlan)}>确认并开始</button></footer>
+      </section></div>}
       {retryPlan && <div className="batch-modal-backdrop"><section role="dialog" aria-modal="true" aria-labelledby="generation-retry-title" className="batch-plan-dialog">
         <h3 id="generation-retry-title">确认恢复失败任务</h3>
         <p>该素材下符合条件的失败阶段任务将一起恢复，共 {retryPlan.plan.specs.length} 项。</p>
+        <ShotRetrySummary plans={retryPlan.plan.specs.flatMap(s=>s.shotRetry?[s.shotRetry]:[])}/>
         {retryPlan.plan.specs.length > 0 && <ul>{retryPlan.plan.specs.map((spec, index) => <li key={`${spec.itemId}-${spec.stage}-${spec.variant}-${index}`}>{spec.stage}{spec.variant ? ` · 第 ${spec.variant} 版` : ''}</li>)}</ul>}
         {retryPlan.plan.skipped.length > 0 && <div className="batch-plan-skipped"><strong>未恢复</strong>{retryPlan.plan.skipped.map((item, index) => <p key={`${item.itemId}-${index}`}>{item.reason}</p>)}</div>}
         <footer><button className="btn outline" type="button" disabled={batchRetryCommitMutation.isPending} onClick={() => setRetryPlan(null)}>取消</button>

@@ -18,6 +18,7 @@ test('shot checkpoints submit exact five seconds and resume verified legacy-dura
   let creates = 0, wrongMedia = false;
   let handlerError: unknown;
   const submittedSeconds: string[] = [];
+  const submittedPrompts: Record<string, unknown>[] = [];
   const server = createServer(async (req, res) => {
     try {
       if (req.method === 'POST') {
@@ -27,6 +28,7 @@ test('shot checkpoints submit exact five seconds and resume verified legacy-dura
         const form = await new Request('http://fixture', { method: 'POST', headers: { 'content-type': req.headers['content-type']! }, body: Buffer.concat(chunks) }).formData();
         const seconds = String(form.get('seconds'));
         submittedSeconds.push(seconds);
+        submittedPrompts.push(JSON.parse(String(form.get('prompt'))));
         const id = 'exact-' + creates;
         jobs.set(id, Number(seconds));
         res.end(JSON.stringify({ id, status: 'completed', seconds }));
@@ -45,7 +47,7 @@ test('shot checkpoints submit exact five seconds and resume verified legacy-dura
     await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspaceId, organizationId, 'Duration fixture']);
     await query("INSERT INTO generation_tasks(id,workspace_id,task_type,status,idempotency_key) VALUES($1,$2,'product-video','running',$3)", [taskId, workspaceId, randomUUID()]);
     await storage.ensureBucket();
-    const shot = { index: 1, durationSeconds: 5, visual: 'A white cup', videoPrompt: 'A cup on a desk', voiceover: 'A cup', sellingPoint: '500ml', factIds: [1] };
+    const shot = { index: 1, durationSeconds: 5, visual: 'A white cup', videoPrompt: 'A cup on a desk', camera: 'Slow push toward the cup', transition: 'Match the product position at the next cut', voiceover: 'A cup', sellingPoint: '500ml', factIds: [1] };
     const brief = { name: 'Cup', facts: ['500ml'], appearance: 'White cup', prohibitedClaims: '', imageAssetIds: [randomUUID()] };
     const config = { configId: randomUUID(), model: 'minimax-h3', size: '720x1280' as const, durationSeconds: 5,
       baseUrl: 'http://127.0.0.1:' + (server.address() as { port: number }).port, apiKey: 'fixture-secret' };
@@ -53,6 +55,11 @@ test('shot checkpoints submit exact five seconds and resume verified legacy-dura
     const first = await originalShot(input);
     assert.equal(first.generatedSeconds, 5);
     assert.deepEqual(submittedSeconds, ['5']);
+    assert.equal(submittedPrompts[0].scene, shot.videoPrompt);
+    assert.equal(submittedPrompts[0].visual, shot.visual);
+    assert.equal(submittedPrompts[0].camera, shot.camera);
+    assert.equal(submittedPrompts[0].transition, shot.transition);
+    assert.match(String(submittedPrompts[0].instruction), /does not prohibit a new model wearing that same product/);
     assert.equal((await originalShot(input)).generatedAssetId, first.generatedAssetId);
     assert.equal(creates, 1, 'cached exact shot must not be submitted again');
     const metadata = (await query<{ metadata: Record<string, unknown> }>('SELECT metadata FROM assets WHERE id=$1', [first.generatedAssetId]))!.rows[0].metadata;

@@ -28,15 +28,15 @@ export function CreditConfirmation() {
   }, [pending]);
   if (!pending) return null;
   const { quote } = pending;
-  const insufficient = quote.available < quote.maxCredits;
   return createPortal(<div className="billing-modal-backdrop"><section ref={dialog} className="billing-dialog" role="dialog" aria-modal="true" aria-labelledby="credit-confirm-title">
-    <header><h2 id="credit-confirm-title"><Wallet size={20} />确认算力消耗</h2><button className="billing-icon" aria-label="关闭报价" title="关闭报价" onClick={() => quoteConfirmationStore.finish(false)}><X size={18} /></button></header>
+    <header><h2 id="credit-confirm-title"><Wallet size={20} />确认生成任务</h2><button className="billing-icon" aria-label="关闭确认" title="关闭确认" onClick={() => quoteConfirmationStore.finish(false)}><X size={18} /></button></header>
     <dl className="billing-quote"><div><dt>服务</dt><dd>{quote.serviceName}</dd></div><div><dt>数量</dt><dd>{quote.units}</dd></div>
-      <div><dt>本次最多预占</dt><dd><strong>{quote.maxCredits.toLocaleString()} 点</strong></dd></div><div><dt>当前可用</dt><dd>{quote.available.toLocaleString()} 点</dd></div>
-      <div><dt>报价有效至</dt><dd>{new Date(quote.expiresAt).toLocaleTimeString()}</dd></div></dl>
-    <p className="billing-note">成功交付后结算；明确失败释放预占，结果未知进入待核对。</p>
-    {insufficient && <p role="alert" className="billing-error">算力不足，请到费用中心购买用量包。</p>}
+      <div><dt>平台任务费</dt><dd><strong>不收费</strong></dd></div>
+      <div><dt>上游模型费用</dt><dd>企业 API Key 单独结算</dd></div><div><dt>内部语音</dt><dd>包含在订阅内，使用企业月度配额</dd></div>
+      {quote.subscriptionUntil && <div><dt>企业订阅到期</dt><dd>{new Date(quote.subscriptionUntil).toLocaleString('zh-CN')}</dd></div>}
+      <div><dt>本次确认有效至</dt><dd>{new Date(quote.expiresAt).toLocaleTimeString()}</dd></div></dl>
+    <p className="billing-note">提交后可能产生上游模型费用，具体以企业 API 服务商账单为准。</p>
     <footer><button ref={cancel} className="btn outline" onClick={() => quoteConfirmationStore.finish(false)}>取消</button>
-      <button className="btn primary" disabled={insufficient} onClick={() => quoteConfirmationStore.finish(true)}>确认并开始</button></footer>
+      <button className="btn primary" onClick={() => quoteConfirmationStore.finish(true)}>确认并开始</button></footer>
   </section></div>, document.body);
 }

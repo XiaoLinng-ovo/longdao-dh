@@ -27,20 +27,25 @@ test('pricing units count each clip and round original duration up to five secon
   for (const count of [-1, 0, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => pricingUnits({ type: 'batch-fission', parameters: { count, renderMode: 'ai-original' } }));
 });
 
-test('custom original quote charges every version and rejects integer overflow before insertion', async () => {
+test('subscription confirmation counts every version without fees and rejects integer overflow', async () => {
   const inserts: unknown[][] = [];
   const client = { query: async (sql: string, args: unknown[]) => {
+    assert.doesNotMatch(sql,/byok_pricing_approved|byok_service_rates|billing_grants|billing_ledger/);
+    if (sql.includes('enterprise_ai_settings')) return { rows: [{ organizationStatus: 'active', enabled: false }] };
+    if (sql.includes('FROM platform_administrators') || sql.includes('JOIN platform_administrators')) return { rows: [] };
     if (sql.includes('FROM workspaces')) return { rows: [{ organizationId: 'org', status: 'active', subscriptionUntil: new Date(Date.now() + 86400000).toISOString(), taskTypes: ['batch-fission'] }] };
     if (sql.includes('FROM memberships')) return { rows: [{ role: 'platform_admin' }] };
-    if (sql.includes('FROM billing_rates')) return { rows: [{ credits: 2, version: 1, name: 'Original' }] };
-    if (sql.includes('INSERT INTO billing_quotes')) { inserts.push(args); return { rows: [{ maxCredits: args[9], units: args[8] }] }; }
+    if (sql.includes('INSERT INTO billing_quotes')) { inserts.push(args); return { rows: [{ maxCredits: 0, unitCredits:0, units: args[7],costBreakdown:JSON.parse(String(args[6])) }] }; }
     return { rows: [{ available: 1000 }] };
   } } as unknown as Parameters<typeof createQuote>[0];
   const user = { id: 'user', workspaceId: 'workspace' };
   const input = { type: 'batch-fission', parameters: { count: 21, renderMode: 'ai-original', durationSeconds: 15 } };
   const quote = await createQuote(client, user, input);
   assert.equal(quote.required, true);
-  assert.equal(inserts[0][9], 126);
+  assert.equal(quote.maxCredits, 0);
+  assert.equal(quote.units,21);
+  assert.equal(quote.costBreakdown.platformCharge,0);
+  assert.equal(inserts[0][7],21);
   await assert.rejects(() => createQuote(client, user, { ...input, parameters: { ...input.parameters, count: Number.MAX_SAFE_INTEGER } }), { code: 'BILLING_AMOUNT_TOO_LARGE' });
   assert.equal(inserts.length, 1);
 });

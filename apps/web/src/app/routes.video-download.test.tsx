@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { defaultPersistedWorkflow } from './types';
@@ -11,7 +11,7 @@ import type { ProductSelectionPage } from '../pages/product-selection/ProductSel
 import type { VideoDownloadBatch } from '../services/video-download-api';
 import type { VideoMaterial } from '../features/workspace/types';
 
-const mocks=vi.hoisted(()=>({session:{id:'user-a',workspaceId:'workspace-a'},active:vi.fn(),get:vi.fn(),create:vi.fn(),acknowledge:vi.fn(),listVideos:vi.fn(),selectedVideos:undefined as VideoMaterial[]|undefined}));
+const mocks=vi.hoisted(()=>({session:{id:'user-a',workspaceId:'workspace-a'},active:vi.fn(),get:vi.fn(),create:vi.fn(),resume:vi.fn(),acknowledge:vi.fn(),listVideos:vi.fn(),selectedVideos:undefined as VideoMaterial[]|undefined}));
 vi.mock('../services/video-download-api',()=>({videoDownloadApi:mocks}));
 vi.mock('../services/api-client',async importOriginal=>{
  const actual=await importOriginal<typeof import('../services/api-client')>();
@@ -28,6 +28,7 @@ vi.mock('../pages/video-materials/VideoMaterialsPage',()=>({VideoMaterialsPage:(
 const {ProductRoute,VideoRoute}=await import('./routes');
 vi.mock('../features/auth/auth-session',()=>({useOptionalAuthSession:()=>({session:mocks.session})}));
 
+function CreationIntent(){const location=useLocation();return <output aria-label="新建意图">{String(location.state?.newCreation===true)}</output>;}
 function renderWithQueryClient(ui:ReactNode){
  const client=new QueryClient({defaultOptions:{queries:{retry:false}}});
  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
@@ -95,9 +96,9 @@ describe('素材下载按钮反馈',()=>{
   const old=bulkBatch(['old-source'],false);old.jobs[0].status='failed';mocks.active.mockResolvedValue(old);
   mocks.selectedVideos=[{id:'ready-source',productId:'p1',assetId:'asset-a',title:'已入库',creatorName:'test',platform:'抖音',views:1,conversionRate:1,durationSeconds:10,ingestState:'workspace_ready'}];
   const patch=vi.fn();
-  renderWithQueryClient(<MemoryRouter initialEntries={['/video-materials']}><Routes><Route path="/video-materials" element={<VideoRoute state={{...defaultPersistedWorkflow,selectedVideoIds:['ready-source']}} patch={patch} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()}/>}/><Route path="/content-fission" element={<div>当前选择已进入裂变</div>}/></Routes></MemoryRouter>);
+  renderWithQueryClient(<MemoryRouter initialEntries={['/video-materials']}><Routes><Route path="/video-materials" element={<VideoRoute state={{...defaultPersistedWorkflow,selectedVideoIds:['ready-source']}} patch={patch} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()}/>}/><Route path="/content-fission" element={<div>当前选择已进入裂变<CreationIntent/></div>}/></Routes></MemoryRouter>);
   await waitFor(()=>expect(screen.getByTestId('video.confirm')).toBeEnabled());fireEvent.click(screen.getByTestId('video.confirm'));
-  expect(await screen.findByText('当前选择已进入裂变')).toBeInTheDocument();expect(mocks.create).not.toHaveBeenCalled();
+  expect(await screen.findByText('当前选择已进入裂变')).toBeInTheDocument();expect(screen.getByLabelText('新建意图')).toHaveTextContent('true');expect(mocks.create).not.toHaveBeenCalled();
   expect(patch).toHaveBeenCalledWith({currentStep:'fission',approved:false});
  });
  it('不完整的当前选择元数据不能被当成全部就绪',async()=>{
@@ -110,13 +111,16 @@ describe('素材下载按钮反馈',()=>{
   mocks.active.mockResolvedValue({...bulkBatch(['old-source'],true),purpose:'selection'});mocks.acknowledge.mockResolvedValue({id:'bulk-a'});
   const patch=vi.fn(),notify=vi.fn();
   renderWithQueryClient(<MemoryRouter><VideoRoute state={{...defaultPersistedWorkflow,selectedVideoIds:['new-source']}} patch={patch} notify={notify} startAction={vi.fn()} finishAction={vi.fn()}/></MemoryRouter>);
-  await waitFor(()=>expect(notify).toHaveBeenCalledWith('下载已完成，可在素材库查看；当前选择未改变'));
+  await screen.findByRole('button',{name:'查看下载任务 1 / 1'});
+  expect(notify).not.toHaveBeenCalled();expect(mocks.acknowledge).not.toHaveBeenCalled();
   expect(patch).not.toHaveBeenCalled();
  });
  it('规范化选择相同时保留混合选择中所有素材回执',async()=>{
   const batch={...bulkBatch(['source-a','source-b'],true),purpose:'selection' as const,selection:{sourceIds:['source-b','source-a'],productIds:['p1']}};
-  mocks.active.mockResolvedValue(batch);mocks.acknowledge.mockResolvedValue({id:batch.id});const patch=vi.fn();
-  renderWithQueryClient(<MemoryRouter initialEntries={['/video-materials']}><Routes><Route path="/video-materials" element={<VideoRoute state={{...defaultPersistedWorkflow,selectedVideoIds:['source-a','source-b'],selectedProductIds:['p1']}} patch={patch} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()}/>}/><Route path="/content-fission" element={<div>完整选择进入裂变</div>}/></Routes></MemoryRouter>);
+  mocks.active.mockResolvedValue(batch);mocks.resume.mockResolvedValue(batch);mocks.acknowledge.mockResolvedValue({id:batch.id});const patch=vi.fn();
+  renderWithQueryClient(<MemoryRouter initialEntries={['/video-materials']}><Routes><Route path="/video-materials" element={<VideoRoute state={{...defaultPersistedWorkflow,selectedVideoIds:['source-a','source-b'],selectedProductIds:['p1']}} patch={patch} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()}/>}/><Route path="/content-fission" element={<div>完整选择进入裂变<CreationIntent/></div>}/></Routes></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button',{name:'查看下载任务 2 / 2'}));
+  expect(patch).not.toHaveBeenCalled();fireEvent.click(screen.getByText('使用已就绪素材'));
   await screen.findByText('完整选择进入裂变');expect(patch).toHaveBeenCalledWith(expect.objectContaining({selectedVideoIds:batch.jobs.map(job=>job.materialId)}));
  });
  it.each(['确认选品','应用快照','相同快照'])('%s 后直接进入关联素材，只有更换商品才清空视频',async(button)=>{
@@ -163,10 +167,10 @@ describe('素材下载按钮反馈',()=>{
    jobs:[{id:'job-a',title:'原视频',mode:'resolve',status:'queued'}]});
   renderWithQueryClient(<MemoryRouter><VideoRoute state={{...defaultPersistedWorkflow,selectedVideoIds:[]}}
    patch={vi.fn()} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()}/></MemoryRouter>);
-  await screen.findByText(/等待后台领取任务/);
-  fireEvent.click(screen.getByLabelText('收起下载任务'));
+  await screen.findByRole('button',{name:'查看下载任务 0 / 1'});
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   const confirm=screen.getByTestId('video.confirm');
-  expect(confirm).toHaveTextContent('查看下载进度');
+  expect(confirm).toHaveTextContent('查看素材准备进度');
   expect(confirm).toBeEnabled();
   fireEvent.click(confirm);
   expect(screen.getByRole('dialog',{name:'原视频下载任务'})).toBeVisible();

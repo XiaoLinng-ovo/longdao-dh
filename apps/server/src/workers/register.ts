@@ -1,4 +1,7 @@
 import { Worker } from 'bullmq';
+import { retryResourceGenerationIndexes } from '../modules/resource-center-recovery.js';
+import { sweepResourceRetention } from '../modules/resource-retention.js';
+import { sweepSnapshotImageArchives } from '../modules/selection-snapshot-archive.js';
 import { runWithTaskFailureLogging } from './task-failure-logging.js';
 import { recordTaskFailure } from '../infrastructure/task-failure-logs.js';
 import { getRedisClient, isRedisConfigured } from '../infrastructure/redis.js';
@@ -10,11 +13,15 @@ import { processOrderSyncJob } from './order-sync.js';
 import { processOutboxDispatchJob } from './outbox-dispatch.js';
 import { sweepOutboxEvents } from '../infrastructure/jobs/outbox.js';
 import { retryTimedOutGenerationTasks } from '../modules/generation-timeout.js';
+import { recoverInterruptedGenerations } from '../modules/generation-recovery.js';
 import { refreshExpiringPlatformCredentials } from '../modules/platform-credential-refresh.js';
 import { cleanupExpiredAuditLogs } from '../modules/settings/security.js';
 import { isDatabaseConfigured, query } from '../infrastructure/postgres.js';
 import { dispatchFissionBatches } from '../modules/fission-batches.js';
+import {scanGenerationAnomalies} from '../modules/generation-anomalies.js';
 import { dispatchDueBuyinCollectionSchedules, recoverInterruptedBuyinCollectionRuns, stopBuyinCollectionProcesses } from '../modules/buyin-collection.js';
+import { PaymentService } from '../modules/billing/payments.js';
+import { recoverReconciliations } from '../modules/billing/reconciliation.js';
 
 const workers: Worker[] = [];
 let outboxSweepTimer: NodeJS.Timeout | undefined;
@@ -24,6 +31,12 @@ let batchTimer: NodeJS.Timeout | undefined;
 let auditRetentionBoot: NodeJS.Timeout | undefined;
 let buyinCollectionTimer: NodeJS.Timeout | undefined;
 let buyinCollectionSweepWorking = false;
+let paymentTimer: NodeJS.Timeout | undefined;
+let resourceIndexTimer: NodeJS.Timeout | undefined;
+let resourceRetentionTimer: NodeJS.Timeout | undefined;
+let snapshotArchiveTimer: NodeJS.Timeout | undefined;
+let paymentWorking = false;
+let nextReconciliation = 0;
 const scheduledWork = new Set<Promise<unknown>>();
 function trackScheduledWork(work: Promise<unknown>) {
   scheduledWork.add(work);
@@ -45,12 +58,15 @@ async function logScheduledFailure(stage: string, error: unknown) {
  */
 function scheduleGenerationTimeoutSweep() {
   if (!isDatabaseConfigured()) return;
+  let working = false;
   const timeoutSweep = () => {
-    trackScheduledWork(retryTimedOutGenerationTasks().then((result) => {
+    if (working) return;
+    working = true;
+    trackScheduledWork(recoverInterruptedGenerations().then(() => retryTimedOutGenerationTasks()).then((result) => {
       if (result.scanned > 0) {
         console.info(`[generation-timeout] scanned ${result.scanned}, retried ${result.retried}, failed ${result.failed}, requeued ${result.requeued + result.inlineProcessed}`);
       }
-    }).catch(error => logScheduledFailure('generation-timeout', error)));
+    }).catch(error => logScheduledFailure('generation-timeout', error)).finally(() => { working = false; }));
   };
   timeoutSweep();
   generationTimeoutTimer = setInterval(timeoutSweep, 15_000);
@@ -98,6 +114,7 @@ function scheduleOutboxSweep() {
   const sweep = () => {
     trackScheduledWork(sweepOutboxEvents().then((result) => {
       if (result.queued > 0) console.info(`[outbox] swept ${result.scanned} events, queued ${result.queued}`);
+      return scanGenerationAnomalies();
     }).catch(error => logScheduledFailure('outbox-sweep', error)));
   };
   sweep();
@@ -128,6 +145,51 @@ function scheduleBuyinCollectionRuns() {
 }
 
 export function registerWorkers() {
+  if (isDatabaseConfigured() && !resourceRetentionTimer) {
+    let working=false;
+    const sweep=()=>{
+      if(working)return;working=true;
+      trackScheduledWork(sweepResourceRetention().then(result=>{
+        if(result.expired || result.deleted || result.failed) console.info('[resource-retention]',result);
+      }).catch(error=>logScheduledFailure('resource-retention',error)).finally(()=>{working=false;}));
+    };
+    sweep();resourceRetentionTimer=setInterval(sweep,60_000);resourceRetentionTimer.unref?.();
+  }
+  if (isDatabaseConfigured()) {
+    let working=false;
+    const sweep=()=>{
+      if (working) return;
+      working=true;
+      trackScheduledWork(sweepSnapshotImageArchives().catch(error=>logScheduledFailure('snapshot-image-archive',error))
+        .finally(()=>{working=false;}));
+    };
+    sweep(); snapshotArchiveTimer=setInterval(sweep,5000); snapshotArchiveTimer.unref?.();
+  }
+  if (isDatabaseConfigured()) {
+    let working=false;
+    const sweep=()=>{
+      if(working)return;working=true;
+      trackScheduledWork(retryResourceGenerationIndexes()
+        .catch(error=>logScheduledFailure('resource-index-recovery',error))
+        .finally(()=>{working=false;}));
+    };
+    sweep();resourceIndexTimer=setInterval(sweep,30_000);resourceIndexTimer.unref?.();
+  }
+  if (isDatabaseConfigured()) {
+    const service = new PaymentService();
+    const sweep = () => {
+      if (paymentWorking) return;
+      paymentWorking = true;
+      trackScheduledWork((async () => {
+        await service.recover();
+        if (Date.now() >= nextReconciliation) {
+          nextReconciliation = Date.now() + 60 * 60_000;
+          await recoverReconciliations();
+        }
+      })().catch(error => logScheduledFailure('payment-recovery', error)).finally(() => { paymentWorking = false; }));
+    };
+    sweep(); paymentTimer = setInterval(sweep, 30_000); paymentTimer.unref?.();
+  }
   if (isDatabaseConfigured()) {
     let working=false;
     const dispatch = () => {
@@ -136,7 +198,8 @@ export function registerWorkers() {
         await dispatchFissionBatches();
         if(!isRedisConfigured()) {
           const tasks=(await query<{id:string;workspaceId:string;type:string}>(`SELECT g.id,g.workspace_id AS "workspaceId",g.task_type AS type FROM generation_tasks g
-            JOIN fission_batch_tasks bt ON bt.task_id=g.id WHERE bt.dispatched AND g.status='queued' ORDER BY g.created_at LIMIT 1`))?.rows??[];
+            LEFT JOIN fission_batch_tasks bt ON bt.task_id=g.id WHERE g.status='queued'
+              AND (bt.dispatched OR (bt.task_id IS NULL AND g.execution_recoveries>0)) ORDER BY g.created_at LIMIT 1`))?.rows??[];
           for(const t of tasks)await processGenerationJob({data:{taskId:t.id,workspaceId:t.workspaceId,jobType:t.type},log:async()=>undefined,updateProgress:async()=>undefined} as never);
         }
       })().catch(error => logScheduledFailure('fission-batch-dispatch', error)).finally(()=>{working=false;}));
@@ -211,6 +274,10 @@ export function registerWorkers() {
 }
 
 export function stopWorkers() {
+  if (resourceRetentionTimer) { clearInterval(resourceRetentionTimer); resourceRetentionTimer=undefined; }
+  if (snapshotArchiveTimer) { clearInterval(snapshotArchiveTimer); snapshotArchiveTimer=undefined; }
+  if (resourceIndexTimer) { clearInterval(resourceIndexTimer); resourceIndexTimer=undefined; }
+  if (paymentTimer) { clearInterval(paymentTimer); paymentTimer = undefined; }
   stopBuyinCollectionProcesses();
   if (auditRetentionBoot) { clearTimeout(auditRetentionBoot); auditRetentionBoot = undefined; }
   if (batchTimer) { clearInterval(batchTimer); batchTimer = undefined; }

@@ -1,15 +1,15 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { projectPath } from '../infrastructure/project-root.js';
 import { query } from '../infrastructure/postgres.js';
 
-const projectRoot=fileURLToPath(new URL('../../../../',import.meta.url));
+const projectRoot=projectPath();
 const activeAgents=new Map<string,ChildProcess>();
 
 function startAgent(workspaceId:string,args:string[]){
  const existing=activeAgents.get(workspaceId);
  if(existing&&existing.exitCode===null)return false;
  const child=spawn(process.execPath,['--env-file=.env','--import','tsx','scripts/video-download-agent.mts','--workspace',workspaceId,...args],{
-  cwd:projectRoot,windowsHide:false,stdio:'ignore',
+  cwd:projectRoot,windowsHide:true,stdio:'ignore',
  });
  activeAgents.set(workspaceId,child);
  child.once('exit',()=>{if(activeAgents.get(workspaceId)===child)activeAgents.delete(workspaceId);});

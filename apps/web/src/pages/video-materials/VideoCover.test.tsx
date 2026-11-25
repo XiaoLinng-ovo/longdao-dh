@@ -61,6 +61,20 @@ describe('persistent video covers', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith('/api/v1/video-materials/source/cover', expect.objectContaining({ credentials: 'include' }));
   });
+  it('reloads a stable route after an original video is uploaded and replaces an expired source cover', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'COVER_SOURCE_EXPIRED' } }), { status: 409, headers: { 'content-type': 'application/json' } })));
+    const src = '/api/v1/video-materials/source/cover';
+    const { container, rerender } = render(<VideoCover src={src} />);
+    fireEvent.error(container.querySelector('img')!);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole('status')).toHaveTextContent('封面链接已过期');
+    expect(container.querySelector('img')).toBeNull();
+    rerender(<VideoCover src={src} revision="uploaded-asset" />);
+    expect(screen.getByRole('status')).toHaveTextContent('封面加载中');
+    expect(container.querySelector('img')).toHaveAttribute('src', src);
+    fireEvent.load(container.querySelector('img')!);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
   it('aborts the diagnostic when the source changes and ignores its late result', async () => {
     let complete!: (response: Response) => void;
     const fetcher = vi.fn().mockImplementation(() => new Promise<Response>(resolve => { complete = resolve; }));

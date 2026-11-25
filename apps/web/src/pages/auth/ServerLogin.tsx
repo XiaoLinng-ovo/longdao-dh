@@ -1,17 +1,17 @@
 import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import { Eye, EyeOff, Send } from 'lucide-react';
+import { AuthEntryLayout } from './AuthEntryLayout';
 import { useAuthSession } from '../../features/auth/auth-session';
+import { failureMessage } from '../../app/failure-message';
 
 type AuthMode = 'login' | 'register';
 
-export function ServerLogin() {
+export function ServerLogin({ initialMode = 'login' }: { initialMode?: AuthMode }) {
   const { status, session, error, clearError, login, sendRegistrationEmailCode, register } = useAuthSession();
-  const [mode, setMode] = useState<AuthMode>('login');
+  const mode = initialMode;
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [workspaceName, setWorkspaceName] = useState('');
-  const [invitationCode, setInvitationCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [verificationCode, setVerificationCode] = useState('');
@@ -21,36 +21,20 @@ export function ServerLogin() {
   const [codeCountdown, setCodeCountdown] = useState(0);
   const [codeNotice, setCodeNotice] = useState('');
   const [formError, setFormError] = useState('');
+  const [failureToast, setFailureToast] = useState('');
+  const visibleError = formError || error;
+  useEffect(() => {
+    if (!visibleError) { setFailureToast(''); return; }
+    setFailureToast(failureMessage(visibleError, mode === 'register' ? '注册' : '登录'));
+    const timer = window.setTimeout(() => setFailureToast(''), 3500);
+    return () => window.clearTimeout(timer);
+  }, [visibleError, mode]);
 
   useEffect(() => {
     if (codeCountdown <= 0) return;
     const timer = window.setTimeout(() => setCodeCountdown((seconds) => Math.max(0, seconds - 1)), 1000);
     return () => window.clearTimeout(timer);
   }, [codeCountdown]);
-
-  const switchMode = (nextMode: AuthMode) => {
-    setMode(nextMode);
-    setFormError('');
-    clearError();
-    if (nextMode === 'login') {
-      setDisplayName('');
-      setWorkspaceName('');
-      setInvitationCode('');
-      setConfirmPassword('');
-      setVerificationCode('');
-      setCodeCountdown(0);
-      setCodeNotice('');
-      setEmail('');
-      setPassword('');
-    } else {
-      setEmail('');
-      setPassword('');
-      setConfirmPassword('');
-      setVerificationCode('');
-      setCodeCountdown(0);
-      setCodeNotice('');
-    }
-  };
 
   const changeEmail = (value: string) => {
     setEmail(value);
@@ -72,7 +56,7 @@ export function ServerLogin() {
 
     setSendingCode(true);
     try {
-      const result = await sendRegistrationEmailCode(normalizedEmail, invitationCode.trim() || undefined);
+      const result = await sendRegistrationEmailCode(normalizedEmail);
       setCodeCountdown(result.retryAfterSeconds);
       setCodeNotice(`验证码已发送，${Math.ceil(result.expiresInSeconds / 60)} 分钟内有效。`);
     } catch {
@@ -97,8 +81,8 @@ export function ServerLogin() {
     }
 
     if (mode === 'register') {
-      if (password.length < 8) {
-        setFormError('密码至少需要 8 位');
+      if (password.length < 12) {
+        setFormError('密码至少需要 12 位');
         return;
       }
       if (password !== confirmPassword) {
@@ -118,9 +102,7 @@ export function ServerLogin() {
           email: email.trim(),
           password,
           verificationCode,
-          invitationCode: invitationCode.trim() || undefined,
           displayName: displayName.trim() || undefined,
-          workspaceName: workspaceName.trim() || undefined,
         });
       } else {
         await login(email.trim(), password);
@@ -149,52 +131,20 @@ export function ServerLogin() {
   }
 
   const isRegister = mode === 'register';
-  const visibleError = formError || error;
 
   return (
-    <main className="login-page">
-      <section className="login-intro" aria-label="龙道智能带货平台">
-        <span className="login-intro-eyebrow">SMART COMMERCE PLATFORM</span>
-        <h1>龙道智能带货平台</h1>
-        <p>商品选品、短视频素材筛选与裂变创作工作台。</p>
-      </section>
-
-      <section className="login-card" aria-labelledby="login-title">
-        <div className="login-brand-mark" aria-hidden="true">龙</div>
-        <div className="login-heading">
-          <span>LONGDAO COMMERCE</span>
-          <h2 id="login-title">{isRegister ? '创建账户' : '欢迎回来'}</h2>
-          <p>{isRegister ? '填写信息以创建工作账户' : '使用工作邮箱登录'}</p>
-        </div>
-
-        <div className="login-mode-switch" role="tablist" aria-label="登录方式">
-          <button type="button" className={!isRegister ? 'active' : ''} role="tab" aria-selected={!isRegister} onClick={() => switchMode('login')}>登录</button>
-          <button type="button" className={isRegister ? 'active' : ''} role="tab" aria-selected={isRegister} onClick={() => switchMode('register')}>注册</button>
-        </div>
-
+    <AuthEntryLayout
+      active={isRegister ? 'register' : 'login'}
+      title={isRegister ? '创建账户' : '欢迎回来'}
+      description={isRegister ? '填写信息以创建工作账户' : '使用工作邮箱登录'}
+      notice={failureToast && <div className="toast" role="status" aria-live="assertive" style={{ maxWidth: 'calc(100vw - 32px)', overflowWrap: 'anywhere' }}>{failureToast}</div>}
+    >
         <form className="login-form" noValidate onSubmit={submit} onChange={() => { setFormError(''); clearError(); }}>
           <OperationProgress active={submitting} title={isRegister ? '正在创建账号' : '正在登录'} />
           {isRegister && (
             <>
               <label>
-                <span>邀请码 <em>（如已启用）</em></span>
-                <input
-                  type="text"
-                  value={invitationCode}
-                  onChange={(event) => {
-                    setInvitationCode(event.target.value);
-                    setVerificationCode('');
-                    setCodeCountdown(0);
-                    setCodeNotice('');
-                  }}
-                  placeholder="请输入注册邀请码"
-                  autoComplete="off"
-                  maxLength={200}
-                  data-testid="register.invitationCode"
-                />
-              </label>
-              <label>
-                <span>显示名称</span>
+                <span>昵称</span>
                 <input
                   type="text"
                   value={displayName}
@@ -203,18 +153,6 @@ export function ServerLogin() {
                   autoComplete="name"
                   maxLength={80}
                   data-testid="register.displayName"
-                />
-              </label>
-              <label>
-                <span>工作空间名称 <em>（可选）</em></span>
-                <input
-                  type="text"
-                  value={workspaceName}
-                  onChange={(event) => setWorkspaceName(event.target.value)}
-                  placeholder="例如：我的带货团队"
-                  autoComplete="organization"
-                  maxLength={120}
-                  data-testid="register.workspaceName"
                 />
               </label>
             </>
@@ -270,7 +208,7 @@ export function ServerLogin() {
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                placeholder={isRegister ? '至少 8 位密码' : '请输入登录密码'}
+                placeholder={isRegister ? '至少 12 位密码' : '请输入登录密码'}
                 autoComplete={isRegister ? 'new-password' : 'current-password'}
                 required
                 data-testid={isRegister ? 'register.password' : 'login.password'}
@@ -286,6 +224,7 @@ export function ServerLogin() {
               </button>
             </span>
           </label>
+          {!isRegister && <a className="login-forgot-password" href="/forgot-password">忘记密码？</a>}
           {isRegister && (
             <label>
               <span>确认密码</span>
@@ -302,13 +241,11 @@ export function ServerLogin() {
           )}
           {visibleError && <div className="login-error" role="alert">{visibleError}</div>}
           <button className="btn primary login-submit" type="submit" disabled={submitting} data-testid={isRegister ? 'register.submit' : 'login.submit'}>
-            {submitting ? (isRegister ? '注册中…' : '登录中…') : (isRegister ? '注册并进入平台' : '登录')}
+            {submitting ? (isRegister ? '注册中…' : '登录中…') : (isRegister ? '验证并注册' : '登录')}
           </button>
         </form>
 
-        <p className="login-footer">龙道智能带货平台</p>
         {session && <p className="muted">当前已登录：{session.displayName}（{session.email}）</p>}
-      </section>
-    </main>
+    </AuthEntryLayout>
   );
 }

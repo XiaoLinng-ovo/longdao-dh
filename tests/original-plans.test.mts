@@ -4,12 +4,60 @@ import { generateOriginalPlans } from '../apps/server/src/workers/original-plans
 import { originalPlanValues, validateDistinctOriginalPlans, validateOriginalPlan, type OriginalPlan } from '../apps/server/src/infrastructure/original-plan.ts';
 import type { AiGenerateInput, AiGenerateResult, AiProvider } from '../apps/server/src/infrastructure/ai-providers/types.ts';
 import { extractStructuredOutput } from '../apps/server/src/workers/generation-output.ts';
+import { ContentAdaptationError } from '../apps/server/src/infrastructure/original-adaptation.ts';
+import { auditFissionFacts, fissionImageEvidence } from '../apps/server/src/infrastructure/fission-facts.ts';
 const brief = { name: '水杯', facts: ['容量500ml'], appearance: '白色杯身', prohibitedClaims: '', imageAssetIds: ['10000000-0000-0000-0000-000000000001'] };
 const method = { hookPattern: '提问', pacing: '简短', demonstration: '特写', conversion: '查看', reusableTechniques: ['提问'], avoidCopying: ['不用原场景'] };
 const plan = (index: number): OriginalPlan => ({ title: `创意${index}`, creativeConcept: `全新场景${index}`, adaptationNotes: '重新设计场景', publishCopy: '查看规格', shots: [{ index: 1, durationSeconds: 5, visual: `白杯场景${index}`, videoPrompt: '白杯在自然光下转动', voiceover: `看看杯子${index}`, sellingPoint: '容量500ml', factIds: [1] }] });
 const input: AiGenerateInput = { workspaceId: 'workspace', taskId: 'task', taskType: 'storyboard', provider: 'fixture', model: 'fixture', inputReferences: {}, parameters: { productBrief: brief, creativeMethod: method, durationSeconds: 5, count: 3 } };
 function fixture(generate: AiProvider['generate']): AiProvider { return { name: 'fixture', capabilities: { taskTypes: ['storyboard', 'batch-fission'] }, generate }; }
 const success = (structured: unknown): AiGenerateResult => ({ status: 'succeeded', outputReferences: { structured } });
+
+test('general-benefit reminders persist through generation checkpoints without regeneration or rewriting',async()=>{
+  let creations=0,reviews=0;
+  const candidate={...plan(1),shots:[{...plan(1).shots[0],voiceover:'保暖又好看'}]};
+  const warning='第1镜头口播“保暖”缺少资料，可补充商品说明核实';
+  const saved:unknown[][]=[];
+  const creator=fixture(async request=>{
+    creations++;
+    const prompt=JSON.parse(String(request.parameters.userPrompt));
+    assert.match(prompt.requiredFactsInstruction,/按三级营销表达标准允许主观赞美和修辞/);
+    return success(candidate);
+  });
+  const reviewer=fixture(async()=>{reviews++;return success({approved:true,issues:[],warnings:[warning]});});
+  const evidence=fissionImageEvidence([{bytes:Buffer.from('fixture'),mimeType:'image/jpeg'}]);
+  const result=await generateOriginalPlans(creator,{...input,parameters:{...input.parameters,requiredFacts:['容量500ml']}},1,[],undefined,async variants=>{saved.push(variants);},async value=>{
+    return validateOriginalPlan(await auditFissionFacts(reviewer,input,brief,validateOriginalPlan(value,brief),[],evidence),brief);
+  });
+  assert.equal(creations,1);assert.equal(reviews,1);
+  const output=extractStructuredOutput(result)!;
+  assert.deepEqual(output.claimWarnings,[warning]);
+  assert.deepEqual((saved[0][0] as OriginalPlan).claimWarnings,[warning]);
+  assert.deepEqual(output.shots,candidate.shots);
+});
+
+test('adaptation rejection rewrites once with structured feedback and never loses confirmed versions', async () => {
+  let calls = 0, reviews = 0;
+  const provider = fixture(async request => {
+    const data = JSON.parse(String(request.parameters.userPrompt));
+    assert.equal(data.variantIndex, 2);
+    assert.equal(data.existingStoryboards.length, 1);
+    if (calls++) assert.equal(data.validationFeedback, '精简动作或延长时长');
+    else assert.equal(data.validationFeedback, undefined);
+    return success(plan(2));
+  });
+  const result = await generateOriginalPlans(provider, input, 2, [plan(1)], undefined, undefined, async candidate => {
+    if (!reviews++) throw new ContentAdaptationError('精简动作或延长时长');
+    return candidate as OriginalPlan;
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(extractStructuredOutput(result)?.variants, [plan(1), plan(2)]);
+  calls = 0; reviews = 0;
+  await assert.rejects(() => generateOriginalPlans(provider, input, 2, [plan(1)], undefined, undefined, async () => {
+    throw new ContentAdaptationError('精简动作或延长时长');
+  }), { code: 'ORIGINAL_ADAPTATION_INVALID' });
+  assert.equal(calls, 2);
+});
 
 test('storyboards generate the requested versions individually and include existing creative context', async () => {
   const calls: AiGenerateInput[] = [];
@@ -37,6 +85,24 @@ test('adding versions preserves script one and makes only missing model calls', 
   assert.deepEqual(existing, [plan(1)]);
   assert.equal(calls, 1);
   assert.equal(result.metadata?.reusedStoryboardCount, 1);
+});
+
+test('recreation strategy sends a different constrained direction for each requested version', async () => {
+  const directions: Array<{ label: string; instruction: string }> = [];
+  const parameters = { ...input.parameters, count: 4, recreationPolicy: { version: 1, variants: ['structure', 'scene', 'opening', 'expression'] } };
+  const provider = fixture(async request => {
+    const prompt = JSON.parse(String(request.parameters.userPrompt));
+    assert.equal(prompt.requestedVariantCount, 1);
+    assert.equal(prompt.variantIndex, directions.length + 1);
+    assert.deepEqual(prompt.product.facts, [{ id: 1, fact: brief.facts[0] }]);
+    directions.push(prompt.recreationDirection);
+    return success(plan(prompt.variantIndex));
+  });
+  await assert.rejects(() => generateOriginalPlans(provider, { ...input, parameters }, 3), /版本策略/);
+  assert.equal(directions.length, 0);
+  await generateOriginalPlans(provider, { ...input, parameters }, 4);
+  assert.deepEqual(directions.map(direction => direction.label), ['结构借鉴', '场景变化', '开头变化', '表达变化']);
+  assert.ok(directions.every(direction => /不得突破主体一致性、已确认事实/.test(direction.instruction)));
 });
 
 test('matching and reduced batch counts reuse saved scripts without creative-model calls', async () => {

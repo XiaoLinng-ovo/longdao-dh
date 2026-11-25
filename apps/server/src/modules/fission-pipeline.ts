@@ -100,12 +100,11 @@ export async function registerFissionPipelineRoutes(app: FastifyInstance) {
   });
   app.get('/api/v1/fission-pipeline/config', async request => {
     const user = await workspaceUser(request);
-    const connections = await query(`SELECT id,name,base_url AS "baseUrl" FROM ai_model_configs WHERE workspace_id=$1 AND enabled=true AND deleted_at IS NULL ORDER BY is_default DESC,updated_at DESC`, [user.workspaceId]);
     const settings=await speechSettings(user.workspaceId);
     const transcription=await getPlatformCapabilityConfig('transcription');
     const speech=await getPlatformCapabilityConfig('speech');
     const platformManaged=Boolean(transcription||speech);
-    return ok(request, { ...settings, transcriptionModel:transcription?.model??settings.transcriptionModel, speechModel:speech?.model??settings.speechModel, voice:speech?.voice??settings.voice, platformManaged, canTest:user.role==='platform_admin', connections:connections?.rows??[], canEdit:user.role==='platform_admin'&&!platformManaged });
+    return ok(request, { ...settings,configId:'',transcriptionModel:transcription?.model??'', speechModel:speech?.model??'', voice:speech?.voice??'', platformManaged:true, canTest:user.role==='platform_admin', connections:[], canEdit:false });
   });
   app.put<{ Body: SpeechSettings }>('/api/v1/fission-pipeline/config', { schema: { body: {
     type: 'object', additionalProperties: false, required: Object.keys(defaultSpeechSettings), properties: {

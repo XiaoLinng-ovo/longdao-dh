@@ -6,6 +6,11 @@ import { resolveRegistrationInvitation } from './registration-invitation.js';
 import { getPlatformSmtpConfig } from '../settings/smtp.js';
 
 export const REGISTRATION_CODE_PURPOSE = 'registration';
+export type AccountCodePurpose = 'email_change' | 'password_change' | 'password_reset';
+type AccountCodeContext = { purpose: AccountCodePurpose; userId: string | null; currentEmail: string };
+const accountCodeLabels: Record<AccountCodePurpose, string> = {
+  email_change: '绑定新邮箱', password_change: '修改密码', password_reset: '重置密码',
+};
 
 const CODE_DIGITS = 6;
 const DEFAULT_CODE_TTL_SECONDS = 10 * 60;
@@ -71,7 +76,7 @@ function registrationCodeIpLimit() {
 }
 
 function verificationSecret() {
-  return process.env.EMAIL_VERIFICATION_SECRET?.trim() || process.env.SMTP_PASS?.trim() || process.env.SETTINGS_ENCRYPTION_KEY?.trim() || 'longdao-local-email-verification-key';
+  return process.env.EMAIL_VERIFICATION_SECRET?.trim() || process.env.SMTP_PASS?.trim() || process.env.SETTINGS_ENCRYPTION_KEY?.trim() || (process.env.NODE_ENV !== 'production' ? 'longdao-local-email-verification-key' : '');
 }
 
 async function smtpConfig(): Promise<SmtpConfig | null> {
@@ -108,6 +113,70 @@ function generatedRegistrationCode() {
   return randomInt(0, 10 ** CODE_DIGITS).toString().padStart(CODE_DIGITS, '0');
 }
 
+export function hashAccountVerificationCode(email: string, code: string, context: AccountCodeContext) {
+  const secret = verificationSecret();
+  if (!secret) throw new Error('EMAIL_VERIFICATION_SECRET_NOT_CONFIGURED');
+  return createHmac('sha256', secret)
+    .update(JSON.stringify([context.purpose, context.userId, normalizeRegistrationEmail(context.currentEmail), normalizeRegistrationEmail(email), code]))
+    .digest('hex');
+}
+
+export async function issueAccountEmailCode(email: string, requestIp: string | null, context: AccountCodeContext) {
+  const config = await smtpConfig();
+  if (!config || !hasRegistrationVerificationSecret()) return { kind: 'not_configured' as const };
+  const normalizedEmail = normalizeRegistrationEmail(email);
+  const code = generatedRegistrationCode();
+  const ttlSeconds = registrationCodeTtlSeconds();
+  const retryAfterSeconds = registrationCodeResendSeconds();
+  const issuance = await withTransaction(async client => {
+    if (context.userId) {
+      // Serialize issuance with security changes before locking any code rows.
+      const user = await client.query<{email:string}>('SELECT email FROM users WHERE id=$1 FOR UPDATE', [context.userId]);
+      if (!user.rows[0] || normalizeRegistrationEmail(user.rows[0].email) !== normalizeRegistrationEmail(context.currentEmail)) return { kind: 'account_changed' as const };
+    }
+    if (requestIp) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`registration-email-ip:${requestIp}`]);
+      const usage = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM registration_email_verification_codes
+        WHERE request_ip=$1 AND sent_at>now()-make_interval(secs=>$2)`, [requestIp, registrationCodeIpWindowSeconds()]);
+      if (usage.rows[0].count >= registrationCodeIpLimit()) return { kind: 'rate_limited' as const, retryAfterSeconds: registrationCodeIpWindowSeconds() };
+    }
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`account-email:${normalizedEmail}`]);
+    if (context.userId) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`account-email-user:${context.userId}`]);
+    const previous = await client.query<{ sentAt: Date }>(`SELECT max(sent_at) AS "sentAt" FROM registration_email_verification_codes
+      WHERE (email=$1 AND purpose=$2) OR (subject_user_id=$3 AND purpose=$2)`, [normalizedEmail, context.purpose, context.userId]);
+    const elapsed = previous.rows[0].sentAt ? Date.now()-new Date(previous.rows[0].sentAt).getTime() : Infinity;
+    if (elapsed < retryAfterSeconds*1000) return { kind: 'rate_limited' as const, retryAfterSeconds: Math.max(1, Math.ceil(retryAfterSeconds-elapsed/1000)) };
+    await client.query(`UPDATE registration_email_verification_codes SET consumed_at=now()
+      WHERE purpose=$2 AND consumed_at IS NULL AND ((subject_user_id=$3) OR (email=$1 AND subject_user_id IS NOT DISTINCT FROM $3::uuid))`, [normalizedEmail, context.purpose, context.userId]);
+    const inserted = await client.query<{id:string}>(`INSERT INTO registration_email_verification_codes
+      (email,purpose,code_hash,expires_at,request_ip,subject_user_id,source_email) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+    [normalizedEmail, context.purpose, hashAccountVerificationCode(normalizedEmail, code, context), new Date(Date.now()+ttlSeconds*1000), requestIp, context.userId, normalizeRegistrationEmail(context.currentEmail)]);
+    return { kind: 'ready' as const, id: inserted.rows[0].id };
+  });
+  if (issuance.kind !== 'ready') return issuance;
+  // Unknown recipients receive the same throttling and response, but no email.
+  if (context.userId) {
+    try {
+      const transport = nodemailer.createTransport({ ...config, connectionTimeout: 15_000, greetingTimeout: 15_000, socketTimeout: 20_000 });
+      await transport.sendMail({ from: config.from, replyTo: config.replyTo, to: normalizedEmail,
+        subject: `龙道智能带货平台${accountCodeLabels[context.purpose]}验证码`,
+        text: `你正在${accountCodeLabels[context.purpose]}，验证码是 ${code}，${Math.ceil(ttlSeconds/60)} 分钟内有效。请勿将验证码告知他人。如非本人操作，请忽略此邮件。` });
+    } catch {
+      await query('UPDATE registration_email_verification_codes SET consumed_at=now() WHERE id=$1', [issuance.id]);
+      throw new RegistrationEmailDeliveryError();
+    }
+  }
+  return { kind: 'sent' as const, expiresInSeconds: ttlSeconds, retryAfterSeconds };
+}
+
+export async function notifyEmailChanged(oldEmail: string) {
+  const config = await smtpConfig();
+  if (!config) throw new Error('EMAIL_SERVICE_NOT_CONFIGURED');
+  const transport = nodemailer.createTransport({ ...config, connectionTimeout: 15_000, greetingTimeout: 15_000, socketTimeout: 20_000 });
+  await transport.sendMail({ from: config.from, replyTo: config.replyTo, to: oldEmail,
+    subject: '龙道智能带货平台账户邮箱已变更', text: '你的账户绑定邮箱刚刚发生变更。如非本人操作，请立即联系平台管理员处理。' });
+}
+
 function hashesMatch(expectedHex: string, actualHex: string) {
   const expected = Buffer.from(expectedHex, 'hex');
   const actual = Buffer.from(actualHex, 'hex');
@@ -139,6 +208,7 @@ export async function issueRegistrationEmailCode(
   email: string,
   requestIp: string | null,
   invitationCode: string,
+  allowPasswordlessAccount = false,
 ): Promise<IssueRegistrationEmailCodeResult> {
   const config = await smtpConfig();
   if (!config || !hasRegistrationVerificationSecret()) return { kind: 'not_configured' };
@@ -155,8 +225,8 @@ export async function issueRegistrationEmailCode(
   const issuance = await withTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`registration-email:${normalizedEmail}`]);
 
-    const existingUser = await client.query('SELECT 1 FROM users WHERE lower(email) = lower($1) LIMIT 1', [normalizedEmail]);
-    if (existingUser.rowCount) return { kind: 'already_registered' as const };
+    const existingUser = await client.query<{passwordHash:string|null}>('SELECT password_hash AS "passwordHash" FROM users WHERE lower(email) = lower($1) LIMIT 1', [normalizedEmail]);
+    if (existingUser.rowCount && (!allowPasswordlessAccount || existingUser.rows[0].passwordHash)) return { kind: 'already_registered' as const };
 
     const invitation = await resolveRegistrationInvitation(client, normalizedEmail, invitationCode);
     if (invitation.kind === 'required') return { kind: 'invitation_required' as const };
@@ -238,6 +308,7 @@ export async function verifyRegistrationEmailCode(
   client: PoolClient,
   email: string,
   code: string,
+  context?: AccountCodeContext,
 ): Promise<RegistrationCodeVerificationResult> {
   const normalizedEmail = normalizeRegistrationEmail(email);
   const selected = await client.query<{
@@ -250,10 +321,12 @@ export async function verifyRegistrationEmailCode(
     `SELECT id, code_hash AS "codeHash", expires_at AS "expiresAt", attempts, invitation_id AS "invitationId"
        FROM registration_email_verification_codes
       WHERE email = $1 AND purpose = $2 AND consumed_at IS NULL
+        AND subject_user_id IS NOT DISTINCT FROM $3::uuid
+        AND source_email IS NOT DISTINCT FROM $4::text
       ORDER BY created_at DESC
       LIMIT 1
       FOR UPDATE`,
-    [normalizedEmail, REGISTRATION_CODE_PURPOSE],
+    [normalizedEmail, context?.purpose ?? REGISTRATION_CODE_PURPOSE, context?.userId ?? null, context ? normalizeRegistrationEmail(context.currentEmail) : null],
   );
   const record = selected.rows[0];
   if (!record) return { kind: 'missing' };
@@ -268,7 +341,7 @@ export async function verifyRegistrationEmailCode(
     return { kind: 'expired' };
   }
 
-  const actualHash = hashRegistrationVerificationCode(normalizedEmail, code);
+  const actualHash = context ? hashAccountVerificationCode(normalizedEmail, code, context) : hashRegistrationVerificationCode(normalizedEmail, code);
   if (!hashesMatch(record.codeHash, actualHash)) {
     const attempts = record.attempts + 1;
     await client.query(

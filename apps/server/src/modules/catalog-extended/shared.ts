@@ -14,7 +14,7 @@ export async function requireWorkspaceUser(request: FastifyRequest) {
 }
 
 export async function requireWriter(request: FastifyRequest) {
-  return workspaceUser(request, ['brand_operator', 'creator', 'agency_operator', 'platform_admin']);
+  return workspaceUser(request, ['brand_operator', 'creator', 'agency_operator', 'tenant_admin', 'platform_admin']);
 }
 
 export function asDateString(value: string | undefined, field: string) {

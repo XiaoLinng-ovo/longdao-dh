@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useMemo, useState } from 'react';
 import { logOperation } from '../../services/operation-log';
@@ -135,7 +136,7 @@ export function AnalyticsPage({ state, notify, startAction, finishAction, Card, 
   const [viewResultId, setViewResultId] = useState('');
   const [loadingViewResult, setLoadingViewResult] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('分析数据加载', true);
 
   const query = useMemo<AnalyticsQuery>(() => ({
     period: period === '近30天' ? '30d' : '7d',

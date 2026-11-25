@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Card } from '../../components/ui';
@@ -17,7 +18,7 @@ export function FissionPipelinePanel({ transcript, matches, busy, disabled, onAn
 }) {
   const [config, setConfig] = useState<SpeechConfiguration | null>(null);
   const [draft, setDraft] = useState<SpeechSettings | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('裂变流程操作', true);
   const [saved, setSaved] = useState('');
   const [saving, setSaving] = useState(false);
   const [gateway, setGateway] = useState<SpeechGatewayStatus | null>(null);

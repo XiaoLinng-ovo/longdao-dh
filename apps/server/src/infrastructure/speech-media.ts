@@ -6,23 +6,31 @@ import { parseSync } from 'subtitle';
 
 export const localVideoFormats = 'mov,matroska,webm,avi,mpegts,mpeg,m4v,flv,ogg';
 
-export function mediaTool(binary: string, args: string[], cwd?: string, timeoutMs = 120_000): Promise<Buffer> {
+export function mediaTool(binary: string, args: string[], cwd?: string, timeoutMs = 120_000, signal?: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
     const child = spawn(binary, args, { cwd, windowsHide: true });
-    const chunks: Buffer[] = []; let size = 0, stderr = '', failure: Error | undefined;
-    const timer = setTimeout(() => { failure = new Error('音视频处理超时'); child.kill(); }, timeoutMs);
-    child.stdout.on('data', (chunk: Buffer) => { size += chunk.length; if (size > 8 * 1024 * 1024) { failure = new Error('音视频处理输出过大'); child.kill(); } else chunks.push(chunk); });
+    const chunks: Buffer[] = []; let size = 0, stderr = '', failed = false, failure: unknown;
+    const stop = (error: unknown) => {
+      if (failed) return;
+      failed = true; failure = error; child.kill('SIGKILL');
+    };
+    const abort = () => stop(signal!.reason);
+    const timer = setTimeout(() => stop(new Error('音视频处理超时')), timeoutMs);
+    const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); };
+    signal?.addEventListener('abort', abort, { once: true });
+    child.stdout.on('data', (chunk: Buffer) => { size += chunk.length; if (size > 8 * 1024 * 1024) stop(new Error('音视频处理输出过大')); else chunks.push(chunk); });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-2000); });
-    child.on('error', () => { clearTimeout(timer); reject(new Error('音视频处理需要 FFmpeg 和 FFprobe')); });
-    child.on('close', code => { clearTimeout(timer); if (failure) reject(failure); else if (code !== 0) reject(new Error(`音视频处理失败：${stderr.slice(-600)}`)); else resolve(Buffer.concat(chunks)); });
+    child.on('error', () => { cleanup(); reject(failed ? failure : new Error('音视频处理需要 FFmpeg 和 FFprobe')); });
+    child.on('close', code => { cleanup(); if (failed) reject(failure); else if (code !== 0) reject(new Error(`音视频处理失败：${stderr.slice(-600)}`)); else resolve(Buffer.concat(chunks)); });
   });
 }
 
-export async function inspectMedia(path: string, video = false) {
+export async function inspectMedia(path: string, video = false, signal?: AbortSignal) {
   const result = JSON.parse((await mediaTool(process.env.FFPROBE_PATH || 'ffprobe', [
     '-v', 'error', '-protocol_whitelist', 'file,pipe', ...(video ? ['-format_whitelist', localVideoFormats] : []),
     '-show_streams', '-show_format', '-of', 'json', path,
-  ], undefined, 30_000)).toString());
+  ], undefined, 30_000, signal)).toString());
   const duration = Number(result.format?.duration);
   if (!Number.isFinite(duration) || duration <= 0 || duration > 601) throw new Error('音视频时长无效或超过 10 分钟');
   if (!Array.isArray(result.streams) || !result.streams.length) throw new Error('音视频没有可解码轨道');

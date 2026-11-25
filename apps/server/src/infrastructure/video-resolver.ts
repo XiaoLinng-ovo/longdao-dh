@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { projectPath } from './project-root.js';
 import { downloadPublicVideo } from './video-ingest.js';
 
 const fallback='请补充可下载的视频直链，或上传已获授权的原视频文件。';
@@ -14,7 +14,7 @@ export function normalizeVideoPage(value:string) {
  return 'https://www.douyin.com'+url.pathname.replace(/\/$/,'');
 }
 export function videoResolverBinary() {
- const bundled=fileURLToPath(new URL('../../../../.local/tools/'+(process.platform==='win32'?'yt-dlp.exe':'yt-dlp'),import.meta.url));
+ const bundled=projectPath('.local/tools',process.platform==='win32'?'yt-dlp.exe':'yt-dlp');
  return process.env.YT_DLP_PATH?.trim()||(existsSync(bundled)?bundled:'yt-dlp');
 }
 export function extractVideoUrl(info:unknown):string {

@@ -23,6 +23,8 @@ STATE = Path(__file__).resolve().parents[2] / '.local' / 'speech-gateway'
 ASR_ID = 'faster-whisper-large-v3-turbo'
 ASR_FALLBACK_ID = 'faster-whisper-small'
 TTS_ID = 'kokoro-zh'
+RECOGNITION_POLICY = 'blind-beam8-word-evidence-v1'
+GATEWAY_REVISION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 # Speaker IDs are pinned to sherpa's kokoro-int8-multi-lang-v1_1 package.
 VOICES = {'zf_001': 3, 'zf_002': 4, 'zf_003': 5, 'zm_009': 58, 'zm_010': 59}
 MAX_UPLOAD = 32 * 1024 * 1024
@@ -71,9 +73,10 @@ def load_models():
     if not config.validate():
         raise RuntimeError('Kokoro model configuration is invalid')
     tts = sherpa_onnx.OfflineTts(config)
-    # Warm both engines without a network call.
-    list(asr.transcribe(np.zeros(16000, dtype=np.float32), language='zh', beam_size=1, vad_filter=True)[0])
-    tts.generate(text='语音服务已就绪。', sid=3, speed=1.0)
+    # Inference warmup is opt-in; restarting the service must not execute model tests.
+    if os.environ.get('SPEECH_WARMUP') == 'true':
+        list(asr.transcribe(np.zeros(16000, dtype=np.float32), language='zh', beam_size=1, vad_filter=True)[0])
+        tts.generate(text='语音服务已就绪。', sid=3, speed=1.0)
 
 
 @asynccontextmanager
@@ -140,14 +143,14 @@ def health():
 @app.get('/ready', dependencies=[Depends(authenticate)])
 def ready():
     valid = asr is not None and tts is not None
-    return JSONResponse({'ready': valid, 'transcription': asr is not None, 'speech': tts is not None, 'ocr': ocr is not None, 'transcription_model': asr_model_id, 'busy': lock.locked(), 'device': 'cpu', 'compute_type': 'int8'}, status_code=200 if valid else 503)
+    return JSONResponse({'ready': valid, 'recognition_policy': RECOGNITION_POLICY, 'revision': GATEWAY_REVISION, 'transcription': asr is not None, 'speech': tts is not None, 'ocr': ocr is not None, 'transcription_model': asr_model_id, 'busy': lock.locked(), 'device': 'cpu', 'compute_type': 'int8'}, status_code=200 if valid else 503)
 
 
 @app.get('/v1/models', dependencies=[Depends(authenticate)])
 def models():
     data = []
     for name in [ASR_ID, ASR_FALLBACK_ID]:
-        if (STATE / 'models' / name / 'model.bin').is_file():
+        if name == asr_model_id and asr is not None:
             data.append({'id': name, 'object': 'model', 'owned_by': 'local', 'capability': 'transcription'})
     data.append({'id': TTS_ID, 'object': 'model', 'owned_by': 'local', 'capability': 'speech'})
     if ocr is not None:
@@ -181,8 +184,9 @@ def transcribe(file: UploadFile = File(...), model: str = Form(...), response_fo
         duration = len(samples) / 16000
         if duration <= 0 or duration > 600:
             raise HTTPException(422, '本地转写支持不超过 10 分钟的音频')
+        # Verification must decode the audio, not complete the expected script.
         segments, info = asr.transcribe(samples, language=None if language == 'auto' else language, initial_prompt=prompt or None,
-            beam_size=5, vad_filter=True, condition_on_previous_text=False)
+            beam_size=8, temperature=0.0, word_timestamps=True, vad_filter=True, condition_on_previous_text=False)
         result = []
         previous_end = 0.0
         for segment in segments:
@@ -190,7 +194,11 @@ def transcribe(file: UploadFile = File(...), model: str = Form(...), response_fo
             start = max(previous_end, float(segment.start))
             end = min(duration, float(segment.end))
             if text and end > start:
-                result.append({'id': len(result), 'start': round(start, 3), 'end': round(end, 3), 'text': text})
+                result.append({'id': len(result), 'start': round(start, 3), 'end': round(end, 3), 'text': text,
+                    'avg_logprob': segment.avg_logprob, 'no_speech_prob': segment.no_speech_prob,
+                    'compression_ratio': segment.compression_ratio,
+                    'words': [{'word': w.word, 'start': max(start, min(end, float(w.start))),
+                        'end': max(start, min(end, float(w.end))), 'probability': float(w.probability)} for w in segment.words or []]})
                 previous_end = end
             if len(result) > 500:
                 raise HTTPException(422, '转写分段超过平台上限，请缩短音频')
@@ -198,7 +206,9 @@ def transcribe(file: UploadFile = File(...), model: str = Form(...), response_fo
             raise HTTPException(422, '未检测到可识别口播，请确认原片有清晰人声')
         elapsed = round(time.perf_counter() - started, 3)
         log.info('ASR duration=%.2fs elapsed=%.2fs segments=%d', duration, elapsed, len(result))
-        return {'task': 'transcribe', 'language': info.language, 'duration': duration, 'text': ''.join(s['text'] for s in result), 'segments': result, 'inference_seconds': elapsed}
+        return {'task': 'transcribe', 'model': asr_model_id, 'language': info.language, 'language_probability': info.language_probability,
+            'recognition_policy': 'blind-beam8-word-evidence-v1', 'duration': duration,
+            'text': ''.join(s['text'] for s in result), 'segments': result, 'inference_seconds': elapsed}
 
 
 def _normalize_ocr_text(value: str):

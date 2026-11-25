@@ -2,7 +2,16 @@ import type { WorkflowStep } from '@longdao/contracts';
 import { restoreProductSelectionDraft, restoreVideoMaterialsDraft, type ProductSelectionDraft, type VideoMaterialsDraft } from './workflow-drafts';
 
 export type AnalysisDraft = { scene: string; person: string; product: string; mood: string; hook: string; audience: string; direction: string; reason: string };
+export type RecreationStrategy = 'structure' | 'scene' | 'opening' | 'expression';
+export type RecreationPolicy = { version: 1; variants: RecreationStrategy[] };
+export type RecreationOptions = {
+  version:1; durationSeconds:number; aspectRatio:'9:16'|'16:9'|'1:1'|'3:4'|'4:3'; resolution:'480p'|'720p'|'1080p';
+  targetPlatform:'general'|'douyin'|'kuaishou'|'xiaohongshu'|'tiktok'|'youtube'; language:'zh-CN'|'en-US'|'ja-JP';
+  voiceover:boolean; soundEffects:boolean; preserveBrand:boolean; brandAssetId?:string; transitionMode:'cut'|'tail-reference';
+  timingMode?:'preserve-native'|'strict';
+};
 export type PersistedFission = {
+  productBrief?: import('../services/fission-pipeline-api').ProductBrief;
   sourceVideoId?: string;
   sourceProductId?: string;
   analysisTaskId?: string;
@@ -14,6 +23,8 @@ export type PersistedFission = {
   batchTaskId?: string;
   storyboardOutput?: Record<string, unknown>;
   requiredFacts?: string[];
+  recreationPolicy?: RecreationPolicy;
+  recreationOptions?: RecreationOptions;
   frameIndex: number;
   analysisByFrame: Record<string, AnalysisDraft>;
   storyboard: boolean;
@@ -168,22 +179,27 @@ function migrateWorkflow(input: unknown): PersistedWorkflow | null {
   };
 }
 
-export function loadPersistedWorkflow(): PersistedWorkflow {
+export function workflowStorageKey(scope?: string): string {
+  return scope ? 'longdao.workflow.v2:' + encodeURIComponent(scope) : WORKFLOW_STORAGE_KEY;
+}
+
+export function loadPersistedWorkflow(scope?: string): PersistedWorkflow {
+  const key=workflowStorageKey(scope);
   try {
-    const raw = window.localStorage.getItem(WORKFLOW_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return defaultPersistedWorkflow;
     const migrated = migrateWorkflow(JSON.parse(raw));
     if (!migrated) throw new Error('invalid workflow');
     return migrated;
   } catch {
-    try { window.localStorage.removeItem(WORKFLOW_STORAGE_KEY); } catch { /* Storage may be disabled. */ }
+    try { window.localStorage.removeItem(key); } catch { /* Storage may be disabled. */ }
     return defaultPersistedWorkflow;
   }
 }
 
-export function savePersistedWorkflow(state: PersistedWorkflow): void {
+export function savePersistedWorkflow(state: PersistedWorkflow, scope?: string): void {
   try {
-    window.localStorage.setItem(WORKFLOW_STORAGE_KEY, JSON.stringify(migrateWorkflow(state) ?? defaultPersistedWorkflow));
+    window.localStorage.setItem(workflowStorageKey(scope), JSON.stringify(migrateWorkflow(state) ?? defaultPersistedWorkflow));
   } catch {
     // Keep in-memory navigation usable when browser storage is unavailable.
   }

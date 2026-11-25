@@ -13,6 +13,31 @@ const material: VideoMaterial = {
 const props = { results: [], serverMode: true, onExportJson: vi.fn(), onPush: vi.fn() };
 
 describe('FissionResults playback', () => {
+  it('labels human approval without claiming automatic transcript agreement', () => {
+    render(<FissionResults {...props} generatedMaterials={[{...material,generationBasis:{audioSource:'model-native',scriptValidation:'human-approved',visualValidation:'not-assessed'}}]}/>);
+    fireEvent.click(screen.getByText('制作依据'));
+    expect(screen.getByText('人工核听确认')).toBeVisible();
+    expect(screen.queryByText('原声转写与确认口播一致')).not.toBeInTheDocument();
+  });
+  it('shows advisory warnings without hiding a completed video',()=>{
+    const {container}=render(<FissionResults {...props} generatedMaterials={[{...material,generationBasis:{audioSource:'model-native',scriptValidation:'warning',visualValidation:'not-assessed',checkWarnings:[{code:'SPEECH_TIMEOUT',stage:'transcription',shotIndex:1}]}}]}/>);
+    expect(container.querySelector('video')).not.toBeNull();
+    expect(screen.getByText('视频已完成，内容检查有提示')).toBeVisible();
+    fireEvent.click(screen.getByText('制作依据'));
+    expect(screen.getByText('存在识别差异或检查不可用，原声已保留')).toBeVisible();
+    expect(screen.queryByText('原声转写与确认口播一致')).not.toBeInTheDocument();
+  });
+  it('shows native audio and saved storyboard provenance without claiming visual validation', () => {
+    render(<FissionResults {...props} generatedMaterials={[{ ...material, generationBasis: { audioSource: 'model-native', storyboardRevision: 7, confirmedAt: '2026-11-21T01:02:03Z', scriptValidation: 'passed', visualValidation: 'not-assessed' } }]} />);
+    const summary = screen.getByText('制作依据');
+    expect(screen.getByText('模型原生音频')).not.toBeVisible();
+    fireEvent.click(summary);
+    expect(screen.getByText('模型原生音频')).toBeVisible();
+    expect(screen.getByText('第 7 版')).toBeVisible();
+    expect(screen.getByText('原声转写与确认口播一致')).toBeVisible();
+    expect(screen.getByText('尚未自动核验')).toBeVisible();
+  });
+
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   it('keeps the player, signed source and playback position stable across list refreshes', () => {
     const { container, rerender } = render(<FissionResults {...props} generatedMaterials={[material]} />);
@@ -112,7 +137,7 @@ describe('FissionResults exports', () => {
     const notify = vi.fn();
     render(<FissionResults {...props} onNotify={notify} generatedMaterials={[material]} />);
     fireEvent.click(screen.getByRole('button', { name: '保存到资源中心' }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith('asset-1', 'Generated video'));
+    await waitFor(() => expect(save).toHaveBeenCalledWith('asset-1', 'Generated video',expect.any(AbortSignal)));
     expect(screen.getByRole('button', { name: '已保存到资源中心' })).toBeDisabled();
     expect(notify).toHaveBeenCalledWith('视频已保存到资源中心');
   });

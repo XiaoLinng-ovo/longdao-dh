@@ -313,7 +313,7 @@ test('database import is repeatable, workspace-scoped and prevents approving lin
   }
 });
 
-test('replacement deletes orphaned snapshots and media, while preserving shared and referenced records', { skip: !process.env.DATABASE_URL }, async (t) => {
+test('replacement prunes orphaned records and defers physical cleanup for shared safety', { skip: !process.env.DATABASE_URL }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'buyin-csv-prune-'));
   const organizationId = randomUUID(), workspaceId = randomUUID(), userId = randomUUID();
   const productsFile = join(directory, 'products.csv'), videosFile = join(directory, 'videos.csv');
@@ -359,7 +359,9 @@ test('replacement deletes orphaned snapshots and media, while preserving shared 
     assert.equal(replaced.cleanup.products, 1);
     assert.equal(replaced.cleanup.videos, 1);
     assert.equal(replaced.cleanup.assets, 2);
-    assert.equal(deletedObjects.length, 2);
+    assert.equal(deletedObjects.length, 0);
+    assert.equal(replaced.cleanup.objectFilesDeleted, 0);
+    assert.equal(replaced.cleanup.objectFilesPending, 2);
     assert.equal((await query('SELECT count(*)::int AS count FROM products WHERE workspace_id=$1 AND external_id=$2', [workspaceId, `doubao-baiying:csv:${deleted.商品ID}`]))!.rows[0].count, 0);
     assert.equal((await query('SELECT count(*)::int AS count FROM video_materials WHERE workspace_id=$1 AND metadata->>\'sourceProductId\'=$2', [workspaceId, deleted.商品ID]))!.rows[0].count, 0);
     assert.equal((await query('SELECT count(*)::int AS count FROM assets WHERE workspace_id=$1 AND id=ANY($2::uuid[])', [workspaceId, [staleAssetId, staleCoverId]]))!.rows[0].count, 0);

@@ -43,8 +43,8 @@ describe('SettingsPage', () => {
     renderSettings();
     expect(await screen.findByRole('heading', { name: '账号与平台设置' })).toBeInTheDocument();
     expect(screen.getAllByText('设置总览').length).toBeGreaterThan(0);
-    expect(screen.getByText('数据源设置')).toBeInTheDocument();
-    expect(screen.getByText('接口凭证')).toBeInTheDocument();
+    expect(screen.queryByText('数据源设置')).not.toBeInTheDocument();
+    expect(screen.queryByText('接口凭证')).not.toBeInTheDocument();
     expect(screen.getByText('业务规则')).toBeInTheDocument();
     expect(screen.queryByText('平台连接')).not.toBeInTheDocument();
     expect(screen.queryByText('账号与配置状态')).not.toBeInTheDocument();
@@ -59,11 +59,24 @@ describe('SettingsPage', () => {
     expect(screen.queryByText('例如 Asia/Shanghai')).not.toBeInTheDocument();
   });
 
-  it('retains collection credentials without showing advertising credentials', async () => {
-    renderSettings('/settings/api-credentials');
-    expect(await screen.findByRole('heading', { name: '巨量百应接口凭证' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '豆包联网采集接口凭证' })).toBeInTheDocument();
-    expect(screen.queryByText(/千川/)).not.toBeInTheDocument();
+  it.each(['/settings/data-sources', '/settings/api-credentials'])('shows the overview for retired route %s', async (path) => {
+    renderSettings(path);
+    expect(await screen.findByRole('heading', { name: '当前登录账号' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '设置总览' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /设置总览/ })).toHaveClass('active');
+    expect(screen.queryByText('数据源设置')).not.toBeInTheDocument();
+    expect(screen.queryByText('接口凭证')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('选品数据源')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /接口凭证/ })).not.toBeInTheDocument();
+  });
+
+  it('loads settings without requesting retired API credentials', async () => {
+    const credentials = vi.spyOn(settingsClient, 'getApiCredentials').mockRejectedValue(new Error('Credentials unavailable'));
+    renderSettings();
+    expect(await screen.findByRole('heading', { name: '当前登录账号' })).toBeInTheDocument();
+    expect(credentials).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText('选品数据源')).not.toBeInTheDocument();
   });
 
   it('preserves hidden advertising rules when saving the fission limit', async () => {

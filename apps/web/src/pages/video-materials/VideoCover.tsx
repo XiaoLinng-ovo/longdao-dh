@@ -56,6 +56,6 @@ function RetryingCover({ src }: { src: string }) {
     onLoad={() => setLoaded(true)} onError={() => { setLoaded(false); setFailed(true); }} />}</>;
 }
 
-export function VideoCover({ src }: { src?: string }) {
-  return src ? <RetryingCover key={src} src={src} /> : <span className="video-cover-status">暂无封面</span>;
+export function VideoCover({ src, revision }: { src?: string; revision?: string }) {
+  return src ? <RetryingCover key={JSON.stringify([src, revision])} src={src} /> : <span className="video-cover-status">暂无封面</span>;
 }

@@ -126,7 +126,7 @@ export interface Workspace {
 export type ActiveWorkspace = Workspace | null;
 // Frontend workflow primitives are kept alongside the shared API contracts.
 // AppRole is distinct from the persisted organization Role entity.
-export type AppRole = 'brand_operator' | 'creator' | 'agency_operator' | 'platform_admin';
+export type AppRole = 'brand_operator' | 'agency_operator' | 'tenant_admin' | 'platform_admin';
 export type WorkflowStep = 'product' | 'video' | 'fission' | 'adflow' | 'analysis';
 export type AsyncTaskStatus = 'idle' | 'running' | 'succeeded' | 'failed';
 

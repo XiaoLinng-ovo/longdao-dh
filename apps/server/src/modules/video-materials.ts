@@ -2,6 +2,8 @@ import { loadSelectionVideoContext } from './video-selection-context.js';
 import { resolveSharedVideo, sharedCatalogueEnabled, sharedCatalogueWorkspaceId } from './product-selection/shared-catalogue.js';
 import { compareVideoMaterials, scoreVideoMaterial, scoreVideoPool } from './video-scoring.js';
 import type { FastifyInstance } from 'fastify';
+import { archiveMaterial } from './resource-center-service.js';
+import { commitUploadAttempt,uploadAttemptId,type UploadAttempt } from './resource-upload-attempt.js';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError, workspaceUser, writerRoles, reviewerRoles, uuidSchema, idParams, pageProperties, pageResult, audit } from '../infrastructure/http.js';
 import { getObjectStorage } from '../infrastructure/storage.js';
@@ -67,6 +69,7 @@ type PreviewAssetRow = {
   bucket?: string | null;
   objectKey?: string | null;
   mimeType?: string | null;
+  metadata?: Record<string, unknown>;
 };
 
 type CoverMaterialRow = {
@@ -89,7 +92,7 @@ async function attachPreviewUrls<T extends { id: string; workspaceId?: string; a
   if (!assetIds.length) return rows;
   try {
     const assets = await query<PreviewAssetRow>(
-      "SELECT id, workspace_id AS \"workspaceId\", bucket, object_key AS \"objectKey\", mime_type AS \"mimeType\" FROM assets WHERE id = ANY($1::uuid[]) AND status='ready' AND deleted_at IS NULL AND byte_size>0",
+      "SELECT id, workspace_id AS \"workspaceId\", bucket, object_key AS \"objectKey\", mime_type AS \"mimeType\", metadata FROM assets WHERE id = ANY($1::uuid[]) AND status='ready' AND deleted_at IS NULL AND byte_size>0",
       [assetIds],
     );
     const candidates = (assets?.rows ?? []).filter(asset => asset.bucket && asset.objectKey && (asset.mimeType?.startsWith('video/') || asset.mimeType?.startsWith('image/')));
@@ -98,9 +101,10 @@ async function attachPreviewUrls<T extends { id: string; workspaceId?: string; a
     const coversById = new Map(candidates.filter(asset => asset.mimeType?.startsWith('image/')).map(asset => [asset.id, asset]));
     await Promise.all(rows.map(async row => {
       const asset = row.assetId ? byId.get(row.assetId) : undefined;
-      if (asset?.mimeType?.startsWith('video/') && asset.workspaceId === row.workspaceId && metadataOf(row).requiresIngest !== true) {
+      if (asset?.mimeType?.startsWith('video/') && asset.workspaceId === row.workspaceId && metadataOf(row).requiresIngest !== true && asset.metadata?.requiresIngest !== true) {
         const url = '/api/v1/video-materials/' + encodeURIComponent(row.id) + '/media';
-        Object.assign(row, { sourceUrl: url, previewUrl: url });
+        Object.assign(row, { sourceUrl: url, previewUrl: url,
+          metadata: { ...metadataOf(row), mediaValidated: metadataOf(row).mediaValidated === true || asset.metadata?.mediaValidated === true } });
       }
       const coverId = coverIdOf(row);
       const cover = coverId ? coversById.get(coverId) : undefined;
@@ -296,7 +300,10 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
   app.post<{ Body: CreateMaterial }>('/api/v1/video-materials', { schema: { body: createSchema } }, async (request, reply) => {
     const user = await workspaceUser(request, writerRoles);
     const body = request.body;
+    const id=uploadAttemptId(request.headers['x-upload-attempt-id']);
+    const attempt:UploadAttempt|undefined=id?{workspaceId:user.workspaceId,userId:user.id,operation:'material-register',id,body}:undefined;
     const outcome = await withTransaction(async (client) => {
+      const commit=async()=>{
       await assertVideoAssetAvailable(client, user.workspaceId, body.assetId);
       if (body.productId) {
         const product = await client.query("SELECT 1 FROM products WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, body.productId]);
@@ -307,7 +314,10 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
         [user.workspaceId, body.assetId, body.productId ?? null, body.title.trim(), body.sourcePlatform ?? null, body.creatorName ?? null, body.views ?? 0, body.conversionRate ?? 0, body.durationSeconds ?? 0, JSON.stringify(body.metadata ?? {})]);
       const material = result.rows[0];
       await audit(client, user.workspaceId, user.id, 'video_material.create', 'video_material', material.id, request.requestId);
-      return material;
+      const resourceId = await archiveMaterial(client, { workspaceId: user.workspaceId, userId: user.id, type: 'upload', sourceId: body.assetId, restore: true }, material.id);
+      return { ...material, resourceCenter: { saved: true, itemId: resourceId } };
+      };
+      return attempt?commitUploadAttempt(client,attempt,commit):commit();
     });
     reply.code(201);
     return ok(request, outcome);
@@ -339,7 +349,7 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
       const sharedWorkspaceId = sharedCatalogueWorkspaceId();
       const sharing = sharedWorkspaceId && sharedWorkspaceId !== user.workspaceId && await sharedCatalogueEnabled(user.workspaceId, client);
       if (sharing) {
-        // Only imported public materials are readable. Never expose a foreign asset as a generation input.
+        // Public source IDs are selectable, but generation always uses workspace-owned references.
         const shared = await client.query<ListMaterial>(`SELECT ${fields} FROM video_materials
           WHERE workspace_id=$1 AND metadata->>'archivedAt' IS NULL
             AND metadata->>'collectionFormat' IN ('buyin-creator-v1','buyin-csv-v1')
@@ -354,7 +364,12 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
           [user.workspaceId, sharedWorkspaceId],
         );
         const productIds = new Map(mappings.rows.map(row => [row.sharedProductId, row.id]));
-        pool.rows.push(...shared.rows.map(row => ({ ...row, productId: productIds.get(row.productId ?? '') ?? null,
+        const references = await client.query<{ sourceId: string }>(`SELECT v.metadata->>'sharedMaterialId' AS "sourceId"
+          FROM video_materials v JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id
+          WHERE v.workspace_id=$1 AND v.metadata->>'storageReuse'='shared_reference'
+            AND v.metadata->>'archivedAt' IS NULL AND a.status='ready' AND a.deleted_at IS NULL`, [user.workspaceId]);
+        const associated = new Set(references.rows.map(row => row.sourceId));
+        pool.rows.push(...shared.rows.filter(row => !associated.has(row.id)).map(row => ({ ...row, productId: productIds.get(row.productId ?? '') ?? null,
           metadata: { ...row.metadata, sharedCatalogue: true } })));
       }
       // CSV periods describe the collection's statistics, independent of publication eligibility.
@@ -384,9 +399,9 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
         .sort((a, b) => compareVideoMaterials(a, b, sort));
       const itemsWithPreview = (await attachPreviewUrls(sorted.slice((page - 1) * pageSize, page * pageSize), false))
         .map(row => row.workspaceId === user.workspaceId
-          ? { ...row, ingestState: row.assetId && row.previewUrl ? 'workspace_ready' : 'not_ready' }
-          : { ...row, assetId: null, ingestState: row.previewUrl ? 'shared_preview' : 'not_ready',
-            metadata: { ...row.metadata, downloadStatus: 'link_only' } });
+          ? { ...row, ingestState: row.assetId && row.previewUrl ? (row.metadata.storageReuse === 'shared_reference' ? 'workspace_linked' : 'workspace_ready') : 'not_ready' }
+          : { ...row, assetId: null, ingestState: row.previewUrl ? (row.metadata.mediaValidated === true ? 'shared_ready' : 'shared_preview') : 'not_ready',
+            metadata: { ...row.metadata, downloadStatus: row.previewUrl ? 'downloaded' : 'link_only' } });
       const settings = await client.query<{ enabled: boolean }>(
         `SELECT COALESCE((values->>'legacyVideoCatalogueEnabled')::boolean, true) AS enabled
            FROM workspace_settings WHERE workspace_id=ANY($1::uuid[]) AND section='data-sources'`,

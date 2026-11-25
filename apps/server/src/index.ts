@@ -5,6 +5,7 @@ import { closeDatabase } from './infrastructure/postgres.js';
 import { closeRedis } from './infrastructure/redis.js';
 import { closeQueues } from './infrastructure/jobs/queues.js';
 import { startTaskFailureLogging } from './infrastructure/task-failure-logs.js';
+import { createGracefulShutdown } from './infrastructure/graceful-shutdown.js';
 
 loadRootEnv();
 
@@ -23,19 +24,25 @@ if (process.env.ENABLE_WORKERS === 'true') {
 }
 
 let stopVideoDownloads: (() => void | Promise<void>) | undefined;
+let workerDrain: Promise<unknown> | undefined;
+function drainWorkers() {
+  return workerDrain ??= Promise.all([stopVideoDownloads?.(), closeWorkers?.()]);
+}
 app.addHook('onClose', async () => {
-  await Promise.all([stopVideoDownloads?.(), closeWorkers?.()]);
+  await drainWorkers();
   await closeQueues();
   await closeRedis();
   await stopTaskFailureLogging();
   await closeDatabase();
 });
 
-let closing = false;
+// Keep HTTP available while long-running jobs finish; do not close it first.
+const finishShutdown = createGracefulShutdown(drainWorkers, () => app.close());
 async function shutdown() {
-  if (closing) return;
-  closing = true;
-  try { await app.close(); process.exit(0); }
+  try {
+    await finishShutdown();
+    process.exit(0);
+  }
   catch (error) { app.log.error(error, 'Graceful shutdown failed'); process.exit(1); }
 }
 process.on('message', message => {

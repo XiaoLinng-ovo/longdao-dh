@@ -8,7 +8,8 @@ export async function registerWorkspaceRoutes(app: FastifyInstance) {
   app.get('/api/v1/workspaces', async (request, reply) => {
     const user = await getSessionUser(request);
     if (!user) return fail(request, reply, 401, 'UNAUTHENTICATED', 'Authentication required');
-    const result = await query(`SELECT w.id, w.name, w.timezone, m.role FROM workspaces w JOIN memberships m ON m.workspace_id = w.id WHERE m.user_id = $1 ORDER BY w.created_at`, [user.id]);
+    const result = await query(`SELECT w.id,w.name,w.timezone,m.role FROM workspaces w JOIN memberships m ON m.workspace_id=w.id
+      JOIN organizations o ON o.id=w.organization_id WHERE m.user_id=$1 AND m.status='active' AND o.status='active' ORDER BY w.created_at`, [user.id]);
     return ok(request, result?.rows ?? []);
   });
 

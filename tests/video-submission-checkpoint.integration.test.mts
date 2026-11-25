@@ -71,6 +71,10 @@ test('Seedance checkpoint lifecycle keeps quotes, paid jobs and local billing in
     if (req.url === '/v1/sub2api/videos/pricing') {
       quotes++;
       if (mode === 'quote-http-error') { res.statusCode = 503; res.end('{}'); }
+      else if (mode === 'quote-invalid-parameter') {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ type: 'invalid_request_error', message: 'Decode video pricing request (maximum 4096 bytes): json: unknown field "generate_audio"' }));
+      }
       else if (mode === 'invalid-quote') res.end('{}');
       else res.end(JSON.stringify({ pricing_version: 'private-quote-token', amount_usd: 999 }));
     } else if (req.method === 'POST') {
@@ -95,11 +99,11 @@ test('Seedance checkpoint lifecycle keeps quotes, paid jobs and local billing in
     const organizationId = randomUUID(), workspaceId = randomUUID();
     await query('INSERT INTO organizations(id,name) VALUES($1,$2)', [organizationId, 'Seedance fixture']);
     await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspaceId, organizationId, 'Seedance fixture']);
-    for (const scenario of ['quote-http-error', 'invalid-quote', 'invalid-reference', 'stopped-before-submit', 'rejected', 'uncertain', 'duration-mismatch', 'cancelled', 'failed']) {
+    for (const scenario of ['quote-http-error', 'quote-invalid-parameter', 'invalid-quote', 'invalid-reference', 'stopped-before-submit', 'rejected', 'uncertain', 'duration-mismatch', 'cancelled', 'failed']) {
       mode = scenario; quotes = 0; creates = 0; polls = 0;
       const taskId = randomUUID();
       await query("INSERT INTO generation_tasks(id,workspace_id,task_type,status,idempotency_key) VALUES($1,$2,'product-video','running',$3)", [taskId, workspaceId, randomUUID()]);
-      let checks = 0;
+      let readyToSubmit = false;
       const input = {
         workspaceId, taskId, variantIndex: 1,
         shot: { index: 1, durationSeconds: 5, visual: 'Cup', videoPrompt: 'Cup on a desk', voiceover: 'Cup', sellingPoint: '500ml', factIds: [1] },
@@ -107,11 +111,17 @@ test('Seedance checkpoint lifecycle keeps quotes, paid jobs and local billing in
         config: { configId: randomUUID(), model: 'seedance-2.0-mini', size: '720x1280' as const, durationSeconds: 5,
           baseUrl: 'https://ai.longdaoec.com/v1', apiKey: 'fixture-secret' },
         reference: scenario === 'invalid-reference' ? Buffer.from('not-png') : Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j4ZkAAAAASUVORK5CYII=', 'base64'),
-        onProgress: async () => { if (scenario === 'stopped-before-submit' && ++checks % 2 === 0) throw new Error('TASK_STOPPED'); },
+        onStage: async (stage: string) => { readyToSubmit = stage === '提交视频镜头'; },
+        onProgress: async () => {
+          if (scenario === 'stopped-before-submit' && readyToSubmit) {
+            readyToSubmit = false;
+            throw new Error('TASK_STOPPED');
+          }
+        },
       };
       await assert.rejects(() => originalShot(input));
       const state = (await query<{job:string|null}>("SELECT provider_job_id AS job FROM fission_original_shots WHERE task_id=$1", [taskId]))!.rows;
-      const safe = ['quote-http-error', 'invalid-quote', 'invalid-reference', 'stopped-before-submit', 'rejected'].includes(scenario);
+      const safe = ['quote-http-error', 'quote-invalid-parameter', 'invalid-quote', 'invalid-reference', 'stopped-before-submit', 'rejected'].includes(scenario);
       assert.equal(state.length, safe ? 0 : 1, scenario);
       const before = { quotes, creates, polls };
       if (safe) {

@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { VideoMaterial } from '../../features/workspace/types';
@@ -5,6 +6,7 @@ import { apiMode } from '../../services/api-config';
 import type { DownloadStatus } from '../../services/video-download-api';
 import { videoReadiness } from '../../services/video-readiness';
 import { videoPreviewApi, type VideoPreviewApi, type VideoPreviewDownloadProgress, type VideoUploadPhase } from '../../services/video-preview-api';
+import { ResourcePickerButton } from '../../components/ResourcePickerButton';
 
 const defaultApi = apiMode === 'server' ? videoPreviewApi : null;
 const directMediaPattern = /\.(mp4|webm|ogg|mov|m4v)(?:[?#].*)?$/i;
@@ -52,7 +54,7 @@ export function VideoPreviewModal({ video, onClose, previewApi = defaultApi }: P
   const [ingestedSourceId, setIngestedSourceId] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState(0);
   const [coverUrl, setCoverUrl] = useState(video.coverUrl);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('视频素材操作', true);
   const [downloadProgress, setDownloadProgress] = useState<VideoPreviewDownloadProgress | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginMessage, setLoginMessage] = useState('');
@@ -70,17 +72,22 @@ export function VideoPreviewModal({ video, onClose, previewApi = defaultApi }: P
   const busy = state === 'downloading' || state === 'uploading' || state === 'verifying';
   const originalUrl = video.originalSourceUrl || (!video.previewUrl ? video.sourceUrl : undefined);
   const fallbackMedia = video.previewUrl || (video.sourceUrl && directMediaPattern.test(video.sourceUrl) ? video.sourceUrl : '');
-  const loginRequired = Boolean(downloadProgress && state === 'error' && (
+  const heartbeatSeconds = downloadProgress?.browserAgent?.lastHeartbeatAt
+    ? Math.max(0, Math.floor((clock - Date.parse(downloadProgress.browserAgent.lastHeartbeatAt)) / 1000))
+    : null;
+  const heartbeatStale = heartbeatSeconds !== null && Number.isFinite(heartbeatSeconds) && heartbeatSeconds > 30;
+  const browserOnline = Boolean(downloadProgress?.browserAgent?.online && !heartbeatStale);
+  const loginRequired = Boolean(browserOnline && downloadProgress && state === 'error' && (
     downloadProgress.browserAgent?.state === 'login_required'
     || /登录态已失效|需要重新登录抖音|需要登录后继续|请先登录|扫码登录|login required|sign in/i.test(`${error} ${downloadProgress.browserAgent?.detail ?? ''}`)
   ));
 
   useEffect(() => {
-    if (!busy) return;
+    if (!busy && !downloadProgress) return;
     setClock(Date.now());
     const timer = window.setInterval(() => setClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [busy]);
+  }, [busy, Boolean(downloadProgress)]);
 
   function constrainPosition(left: number, top: number): FloatingPosition {
     const bounds = preview.current?.getBoundingClientRect();
@@ -229,6 +236,23 @@ export function VideoPreviewModal({ video, onClose, previewApi = defaultApi }: P
     }
   }
 
+  async function reuse(resourceId: string, signal: AbortSignal) {
+    if (!previewApi?.reuse || uploadLock.current) throw new Error('视频正在处理中，请稍后重试');
+    signal.throwIfAborted(); uploadLock.current = true;
+    const current = ++operation.current;
+    setError(''); setMediaUrl(''); setDownloadProgress(null); setLoginMessage(''); setState('verifying');
+    try {
+      const productIds = video.matchedProductIds?.length ? video.matchedProductIds : video.productId ? [video.productId] : [];
+      const result = await previewApi.reuse(video.id, productIds, resourceId);
+      if (operation.current !== current || signal.aborted) return;
+      setMediaUrl(result.previewUrl); setIngestedSourceId(video.id); setExpiresAt(Date.parse(result.expiresAt));
+      setCoverUrl(result.coverUrl || video.coverUrl); recoveryAttempts.current = 0; setState('ready');
+    } catch (reason) {
+      if (operation.current === current && !signal.aborted) { setError(reason instanceof Error ? reason.message : '视频引用失败'); setState('error'); }
+      throw reason;
+    } finally { uploadLock.current = false; }
+  }
+
   async function download() {
     if (!previewApi || uploadLock.current) return;
     uploadLock.current = true;
@@ -314,10 +338,6 @@ export function VideoPreviewModal({ video, onClose, previewApi = defaultApi }: P
   const liveElapsedMs = downloadProgress
     ? Math.max(downloadProgress.elapsedMs, downloadStartedAt.current ? clock - downloadStartedAt.current : 0)
     : 0;
-  const heartbeatSeconds = downloadProgress?.browserAgent?.lastHeartbeatAt
-    ? Math.max(0, Math.floor((clock - Date.parse(downloadProgress.browserAgent.lastHeartbeatAt)) / 1000))
-    : null;
-  const heartbeatStale = heartbeatSeconds !== null && Number.isFinite(heartbeatSeconds) && heartbeatSeconds > 30;
   const downloadFailed = state === 'error' && downloadProgress?.status === 'failed';
   const downloadCancelled = state === 'error' && downloadProgress?.status === 'cancelled';
   const status = state === 'loading' ? '正在查找已入库视频…'
@@ -334,7 +354,7 @@ export function VideoPreviewModal({ video, onClose, previewApi = defaultApi }: P
     <aside ref={preview} className={`floating-video-preview ${minimized ? 'is-minimized' : ''}`} style={position ? { left: position.left, top: position.top, right: 'auto', bottom: 'auto' } : undefined} role="dialog" aria-modal="false" aria-label={`预览：${video.title}`}>
       <div className="floating-video-preview__header" onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} data-testid="video.preview.drag-handle">
         <div className="floating-video-preview__heading">
-          <span className="floating-video-preview__eyebrow">{state === 'ready' ? (ingestedSourceId === video.id || videoReadiness(video).readyForFission ? '平台视频 · 本空间已入库' : '可预览 · 当前空间未入库') : '视频预览'}</span>
+          <span className="floating-video-preview__eyebrow">{state === 'ready' ? (ingestedSourceId === video.id || video.ingestState === 'workspace_ready' ? '平台视频 · 本空间已入库' : videoReadiness({ ...video, previewUrl: mediaUrl }).label) : '视频预览'}</span>
           <strong title={video.title}>{video.title}</strong>
         </div>
         <div className="floating-video-preview__actions" onPointerDown={(event) => event.stopPropagation()}>
@@ -376,7 +396,7 @@ export function VideoPreviewModal({ video, onClose, previewApi = defaultApi }: P
               {downloadProgress && !loginRequired && <div className="preview-download-detail" data-testid="video.preview.download-status">
                 <div><span>当前阶段</span><strong>{downloadLabels[downloadProgress.status]}</strong></div>
                 <div><span>任务耗时</span><strong>已等待 {formatElapsed(liveElapsedMs)} · 尝试 {Math.max(1, downloadProgress.attempts)} 次</strong></div>
-                {downloadProgress.browserAgent && <div><span>专用浏览器</span><strong>{downloadProgress.browserAgent.online ? '在线' : '未连接'} · {downloadProgress.browserAgent.detail}</strong><small>{downloadProgress.browserAgent.online ? '浏览器心跳持续更新，任务可以由它领取。' : '任务会保持等待；启动专用浏览器下载服务后会自动继续。'}<br />最近心跳：{formatHeartbeat(downloadProgress.browserAgent.lastHeartbeatAt, clock)}{heartbeatStale ? '（超过 30 秒未更新，可能已离线）' : ''}</small></div>}
+                {downloadProgress.browserAgent && <div><span>专用浏览器</span><strong>{downloadProgress.browserAgent.online && !heartbeatStale ? '在线 · ' : '未连接 · 上次暂停原因：'}{downloadProgress.browserAgent.detail}</strong><small>{downloadProgress.browserAgent.online && !heartbeatStale ? '浏览器心跳持续更新，任务可以由它领取。' : '任务会保持等待；启动专用浏览器下载服务后会自动继续。'}<br />最近心跳：{formatHeartbeat(downloadProgress.browserAgent.lastHeartbeatAt, clock)}{heartbeatStale ? '（超过 30 秒未更新，已按离线显示）' : ''}</small></div>}
                 <small>任务编号：{downloadProgress.jobId.slice(0, 8)}</small>
               </div>}
               {!busy && state !== 'loading' && !loginRequired && !downloadProgress && <button className="btn outline small" type="button" onClick={() => setReload((value) => value + 1)} data-testid="video.preview.retry">↻ 刷新播放地址</button>}
@@ -398,6 +418,7 @@ export function VideoPreviewModal({ video, onClose, previewApi = defaultApi }: P
                 if (file) void upload(file);
               }} />
               <button className="btn outline small" type="button" disabled={busy || state === 'loading'} onClick={() => input.current?.click()} data-testid="video.preview.upload">↑ {busy ? '入库中…' : '上传本地视频'}</button>
+              <ResourcePickerButton purpose="original-video" contextKey={video.id} originalTitle={video.title} disabled={busy || state === 'loading'} onSelect={(items, signal) => reuse(items[0].resourceId, signal)} />
             </>}
             {state === 'ready' && <button className="icon-button" type="button" aria-label="刷新播放地址" title="刷新播放地址" data-testid="video.preview.retry" onClick={() => setReload((value) => value + 1)}>↻</button>}
           </div>

@@ -1,0 +1,30 @@
+.login-page.auth-entry-page{min-height:100vh;min-height:100dvh;align-content:center}
+.auth-entry-page .login-card{min-width:0}
+.auth-entry-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:0 0 24px;padding:4px;border:1px solid #dce5e2;border-radius:8px;background:#f1f4f3}
+.auth-entry-nav a{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;min-height:42px;padding:8px 4px;border:1px solid transparent;border-radius:5px;color:#61716d;text-decoration:none;font-size:14px;font-weight:650;line-height:1.4;letter-spacing:0}
+.auth-entry-nav a svg{flex-shrink:0}
+.auth-entry-nav a:hover{color:#0f766e;background:#e8eeeb}
+.auth-entry-nav a[aria-current=page]{border-color:#d0dcd6;background:#fff;color:#0f766e}
+.auth-entry-nav a:focus-visible,.login-forgot-password:focus-visible{outline:2px solid #0f766e;outline-offset:2px}
+.login-forgot-password{align-self:flex-end;margin-top:-8px;color:#0f766e;text-decoration:none;font-size:13px;line-height:1.5}
+.login-forgot-password:hover{text-decoration:underline}
+.auth-entry-page .enterprise-join-content{max-width:none;padding:0;gap:18px}
+.auth-entry-page .enterprise-join-content .enterprise-form{grid-template-columns:minmax(0,1fr);gap:16px}
+.auth-entry-page .enterprise-join-content .btn{min-height:42px;white-space:normal;overflow-wrap:anywhere}
+.auth-entry-page .enterprise-join-content .enterprise-message{font-size:13px;line-height:1.7}
+.auth-entry-page .enterprise-invitation-details h3{margin:0 0 16px;font-size:18px;overflow-wrap:anywhere}
+.auth-entry-page .enterprise-join-notice p,.auth-entry-page .enterprise-form>p{margin:0;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
+.auth-entry-page .enterprise-join-notice{display:grid;gap:12px}
+.auth-entry-page .enterprise-join-notice .check{align-items:flex-start;line-height:1.7}
+.auth-entry-page .enterprise-join-notice .check input{margin-top:3px}
+@media(max-width:720px){
+  .login-page.auth-entry-page{gap:24px}
+  .auth-entry-page .login-intro,.auth-entry-page .login-card{max-width:420px;justify-self:center}
+  .auth-entry-page .login-intro-eyebrow{margin-bottom:10px;font-size:11px}
+  .auth-entry-page .login-intro h1{font-size:28px}
+  .auth-entry-page .login-intro p{margin-top:10px;font-size:14px;line-height:1.6}
+  .auth-entry-page .login-brand-mark{margin-bottom:14px}
+  .auth-entry-page .login-heading p{margin-bottom:18px}
+  .auth-entry-page .auth-entry-nav{margin-bottom:20px}
+  .auth-entry-nav a{gap:4px;font-size:13px;flex-wrap:wrap}
+}

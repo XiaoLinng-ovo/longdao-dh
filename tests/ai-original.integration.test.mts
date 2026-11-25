@@ -79,7 +79,7 @@ test('isolated original pipeline: method -> factual product -> new script -> new
     await withTransaction(async c => {
       await c.query('INSERT INTO organizations(id,name) VALUES($1,$2)', [organizationId, 'Fission isolated test']);
       await c.query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspaceId, organizationId, 'Fission isolated test']);
-      for (const [id, role] of [[userId, 'platform_admin'], [readerId, 'creator']]) {
+      for (const [id, role] of [[userId, 'platform_admin'], [readerId, 'brand_operator']]) {
         await c.query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [id, id + '@verification.invalid', 'Pipeline test']);
         await c.query('INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,$3)', [id, workspaceId, role]);
       }

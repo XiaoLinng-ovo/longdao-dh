@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { defaultPersistedWorkflow } from './types';
@@ -10,7 +10,7 @@ const source = { id: 'buyin-source-video', productId: 'buyin-product-123', title
   sourceUrl: 'https://www.douyin.com/video/123', downloadStatus: 'link_only' };
 const productId = '11111111-1111-4111-8111-111111111111';
 const mocks = vi.hoisted(() => ({ getSource: vi.fn(), create: vi.fn(), get: vi.fn(), versions: vi.fn(), materials: [] as unknown[] }));
-vi.mock('../services/fission-pipeline-api', () => ({ fissionPipelineApi: { request: vi.fn(async () => ({
+vi.mock('../services/fission-pipeline-api', async importOriginal => ({ ...await importOriginal<typeof import('../services/fission-pipeline-api')>(), fissionPipelineApi: { request: vi.fn(async () => ({
   configId: '', transcriptionModel: 'whisper-fixture', speechModel: 'tts-fixture', voice: 'alloy', connections: [], canEdit: true,
 })), diagnostic: vi.fn(async () => ({ ready: true, message: '就绪', models: [], voices: [] })) }, originalFissionApi: { request: vi.fn(async (path: string) => path.includes('video-config') ? { configId: 'fixture-connection', model: 'fixture-video', size: '720x1280', connections: [], canEdit: true } : path.includes('download-url') ? { url: 'https://media.example/product.png' } : { name: '白色水杯', facts: ['容量 500ml'], appearance: '白色杯身', prohibitedClaims: '', imageAssetIds: ['image1'], revision: 'confirmed-revision' }), uploadImage: vi.fn() } }));
 
@@ -28,8 +28,24 @@ vi.mock('../pages/content-fission/FissionBatchWorkspace', () => ({ FissionBatchW
 const { FissionRoute, SingleFissionRoute } = await import('./routes');
 
 describe('素材确认到裂变分析', () => {
+  it('侧边栏返回时不根据残留选择新建创作，而是进入记录', async () => {
+    render(<MemoryRouter initialEntries={['/content-fission']}><Routes>
+      <Route path="/content-fission" element={<FissionRoute state={{...defaultPersistedWorkflow,selectedVideoIds:['old-source']}} patch={vi.fn()} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} />} />
+      <Route path="/creation-history" element={<h2>继续已有创作</h2>} />
+    </Routes></MemoryRouter>);
+    expect(await screen.findByRole('heading',{name:'继续已有创作'})).toBeInTheDocument();
+    expect(screen.queryByRole('heading',{name:'批量裂变工作台'})).not.toBeInTheDocument();
+  });
+  it('历史深链接不依赖当前选品，直接打开原任务', async () => {
+    render(<MemoryRouter initialEntries={['/content-fission/batches/saved-batch']}><Routes>
+      <Route path="/content-fission/batches/:batchId" element={<FissionRoute state={defaultPersistedWorkflow} patch={vi.fn()} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} />} />
+      <Route path="/creation-history" element={<h2>不应重新跳转记录</h2>} />
+    </Routes></MemoryRouter>);
+    expect(await screen.findByRole('heading',{name:'批量裂变工作台'})).toBeInTheDocument();
+    expect(screen.queryByRole('heading',{name:'不应重新跳转记录'})).not.toBeInTheDocument();
+  });
   it('真实服务路由使用批量工作台，保留单条兼容流程', async () => {
-    render(<FissionRoute state={defaultPersistedWorkflow} patch={vi.fn()} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} />);
+    render(<MemoryRouter initialEntries={[{pathname:'/content-fission',state:{newCreation:true}}]}><FissionRoute state={defaultPersistedWorkflow} patch={vi.fn()} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} /></MemoryRouter>);
     expect(await screen.findByRole('heading', { name: '批量裂变工作台' })).toBeInTheDocument();
   });
   it('单条成片和批量成片均可预览，排除其他任务和商品的旧结果', async () => {
@@ -43,7 +59,7 @@ describe('素材确认到裂变分析', () => {
       selectedProductIds: [productId], selectedVideoIds: [source.id], fission: { ...defaultPersistedWorkflow.fission,
         sourceVideoId: source.id, sourceProductId: productId, productVideoTaskId: 'single-task', batchTaskId: 'batch-task', renderMode: 'source-remix' } }}
       patch={vi.fn()} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} /></MemoryRouter></QueryClientProvider>);
-    await waitFor(() => expect(screen.getByText('单条真实成片')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('单条真实成片')).toBeInTheDocument(), { timeout: 5000 });
     expect(screen.getByText('批量真实成片')).toBeInTheDocument();
     expect(screen.queryByText('旧任务不展示')).not.toBeInTheDocument();
     expect(screen.queryByText('其他商品不展示')).not.toBeInTheDocument();

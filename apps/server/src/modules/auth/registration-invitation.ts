@@ -8,7 +8,7 @@ export type RegistrationInvitationResolution =
   | { kind: 'valid'; id: string };
 
 export function registrationInvitationRequired() {
-  return process.env.NODE_ENV === 'production' || process.env.BILLING_INVITE_ONLY === 'true';
+  return false;
 }
 
 export async function resolveRegistrationInvitation(

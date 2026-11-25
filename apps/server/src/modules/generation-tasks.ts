@@ -1,4 +1,7 @@
 import type { FastifyInstance } from 'fastify';
+import { isDeepStrictEqual } from 'node:util';
+import { creationAssetAccess } from './creation-privacy.js';
+import {registerNativeSpeechReviewRoutes} from './native-speech-review.js';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { createGenerationTaskInTransaction, generationTaskFields as fields, type CreateTask } from './generation-task-create.js';
 import { HttpError, workspaceUser, writerRoles, workerRoles, uuidSchema, idParams, pageProperties, pageResult, audit } from '../infrastructure/http.js';
@@ -17,17 +20,24 @@ import { presentGeneration } from './fission-presentation.js';
 import { assertOriginalVideoResume } from './original-shot-service.js';
 import { videoConfig } from './fission-original.js';
 import { isLegacyRejectedVideoSubmission } from '../infrastructure/ai-providers/video-submission.js';
+import { planOriginalShotRetry, applyOriginalShotRetry } from './original-shot-retry.js';
 
 type ListQuery = { page: number; pageSize: number; status?: string; statuses?: string; type?: string };
-const videoConfigurationUpdated = `CASE WHEN status='failed' AND (provider_result->'metadata'->'videoAttempt' IS NOT NULL
+const videoConfigurationUpdated = `(parameters->>'audioMode'='model-native' AND EXISTS(SELECT 1 FROM fission_original_shots s JOIN assets a ON a.id=s.asset_id AND a.workspace_id=s.workspace_id WHERE s.task_id=generation_tasks.id AND s.workspace_id=generation_tasks.workspace_id AND a.status='ready' AND a.deleted_at IS NULL)) AS "nativeShotsAvailable", CASE WHEN status='failed' AND (provider_result->'metadata'->'videoAttempt' IS NOT NULL
   OR error_code IN ('VIDEO_PROVIDER_HTTP_ERROR','VIDEO_SUBMISSION_UNCERTAIN')) THEN EXISTS (
-  SELECT 1 FROM platform_ai_capabilities p LEFT JOIN ai_model_configs c ON c.id=p.source_config_id
-  WHERE p.capability='video_generation' AND GREATEST(p.updated_at,c.updated_at)>generation_tasks.updated_at
+  SELECT 1 FROM workspaces w
+  LEFT JOIN enterprise_ai_settings s ON s.organization_id=w.organization_id
+  LEFT JOIN enterprise_ai_bindings b ON b.organization_id=w.organization_id AND b.capability='video_generation'
+  LEFT JOIN enterprise_ai_configs c ON c.id=b.config_id AND c.organization_id=w.organization_id
+  LEFT JOIN enterprise_ai_config_versions v ON v.config_id=c.id AND v.revision=c.runtime_revision
+  WHERE w.id=generation_tasks.workspace_id AND (s.updated_at>generation_tasks.updated_at
+    OR b.updated_at>generation_tasks.updated_at OR v.created_at>generation_tasks.updated_at)
   ) ELSE false END AS "videoConfigurationUpdated"`;
 
 const bodySchema = {
   type: 'object', additionalProperties: false,
   properties: {
+    retryOperationId: uuidSchema,
     outputAssetId: uuidSchema,
     errorCode: { type: 'string', minLength: 1, maxLength: 80 },
     errorMessage: { type: 'string', maxLength: 500 },
@@ -41,6 +51,25 @@ const roleFor = (command: TaskCommand): string[] =>
   command === 'cancel' || command === 'retry' ? writerRoles : workerRoles;
 
 export async function registerGenerationTaskRoutes(app: FastifyInstance) {
+  await registerNativeSpeechReviewRoutes(app);
+  app.post<{Params:{id:string}}>('/api/v1/generation-tasks/:id/retry-plan', {schema:{params:idParams}}, async request=>{
+    const user=await workspaceUser(request,writerRoles);
+    if(!user.canGenerateVideo)throw new HttpError(403,'VIDEO_GENERATION_DISABLED');
+    return ok(request,await withTransaction(async c=>{
+      const task=(await c.query("SELECT parameters,retry_count FROM generation_tasks WHERE id=$1 AND workspace_id=$2 AND created_by=$3 AND status='failed' FOR UPDATE",[request.params.id,user.workspaceId,user.id])).rows[0];
+      if(!task)throw new HttpError(409,'VIDEO_RETRY_NOT_FAILED','任务已不处于失败状态，请刷新');
+      if(task.parameters.renderMode!=='ai-original')throw new HttpError(409,'VIDEO_RETRY_NOT_ORIGINAL');
+      if((await c.query('SELECT 1 FROM fission_batch_tasks WHERE task_id=$1',[request.params.id])).rowCount)throw new HttpError(409,'BATCH_CONTROL_REQUIRED','请通过裂变批次确认重试计划');
+      const plan=await planOriginalShotRetry(c,user.workspaceId,request.params.id);
+      const row=(await c.query('INSERT INTO original_shot_retry_plans(workspace_id,task_id,created_by,retry_count,plan) VALUES($1,$2,$3,$4,$5::jsonb) RETURNING id',[user.workspaceId,request.params.id,user.id,task.retry_count,JSON.stringify(plan)])).rows[0];
+      return {operationId:row.id,...plan};
+    }));
+  });
+  app.get<{Params:{id:string}}>('/api/v1/generation-tasks/:id/shot-attempts',{schema:{params:idParams}},async request=>{
+    const user=await workspaceUser(request);
+    const rows=await query('SELECT s.variant_index AS "variantIndex",s.shot_index AS "shotIndex",a.attempt_number AS "attemptNumber",a.status,a.provider_job_id AS "providerJobId",a.asset_id AS "assetId",a.error_code AS "errorCode",a.error_message AS "errorMessage",a.upstream_request_id AS "upstreamRequestId",a.created_at AS "createdAt",a.updated_at AS "updatedAt" FROM fission_original_shots s JOIN original_shot_attempts a ON a.shot_id=s.id JOIN generation_tasks t ON t.id=s.task_id WHERE s.task_id=$1 AND s.workspace_id=$2 AND t.created_by=$3 ORDER BY s.variant_index,s.shot_index,a.attempt_number',[request.params.id,user.workspaceId,user.id]);
+    return ok(request,rows?.rows??[]);
+  });
   app.post<{ Body: CreateTask }>('/api/v1/generation-tasks', { schema: { body: {
     type: 'object', additionalProperties: false, required: ['type', 'idempotencyKey'], properties: {
       type: { type: 'string', enum: [...generationTaskTypes] }, idempotencyKey: { type: 'string', minLength: 1, maxLength: 128, pattern: '.*\\S.*' },
@@ -91,14 +120,14 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
           ? [status]
           : null;
       const statusFilter = normalizedStatuses?.length ? 'AND status=ANY($2::text[])' : 'AND ($2::text IS NULL OR status=$2)';
-      const values = [user.workspaceId, normalizedStatuses ?? status ?? null];
-      const count = await client.query(`SELECT count(*) FROM generation_tasks WHERE workspace_id=$1 ${statusFilter}`, values);
+      const values = [user.workspaceId, normalizedStatuses ?? status ?? null, user.id];
+      const count = await client.query(`SELECT count(*) FROM generation_tasks WHERE workspace_id=$1 AND created_by=$3 ${statusFilter}`, values);
       const rows = await client.query(`SELECT ${fields}, ${videoConfigurationUpdated},
         (SELECT batch_id FROM fission_batch_tasks WHERE task_id=generation_tasks.id) AS "batchId",
         (SELECT item_id FROM fission_batch_tasks WHERE task_id=generation_tasks.id) AS "batchItemId",
         EXISTS(SELECT 1 FROM fission_batch_tasks bt JOIN fission_batches b ON b.id=bt.batch_id
           WHERE bt.task_id=generation_tasks.id AND b.deleted_at IS NOT NULL) AS "batchDeleted"
-        FROM generation_tasks WHERE workspace_id=$1 ${statusFilter} ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4`, [...values, pageSize, (page - 1) * pageSize]);
+        FROM generation_tasks WHERE workspace_id=$1 AND created_by=$3 ${statusFilter} ORDER BY created_at DESC,id DESC LIMIT $4 OFFSET $5`, [...values, pageSize, (page - 1) * pageSize]);
       return pageResult(rows.rows.map(row => presentGeneration(row, user.role)), Number(count.rows[0].count), page, pageSize);
     });
     return ok(request, result);
@@ -155,6 +184,14 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
       const version = (versionRow.rows[0]?.nextVersion ?? 0) + 1;
       const inputAssetIds = request.body.inputAssetIds ?? (task.inputAssetId ? [task.inputAssetId] : []);
       const outputAssetIds = request.body.outputAssetIds ?? (task.outputAssetId ? [task.outputAssetId] : []);
+      for (const [references, allowShared] of [[inputAssetIds, true], [outputAssetIds, false]] as const) {
+        const assetIds = [...new Set(references)];
+        if (!assetIds.length) continue;
+        const allowed = await client.query(`SELECT a.id FROM assets a WHERE a.workspace_id=$1
+          AND a.id=ANY($2::uuid[]) AND a.deleted_at IS NULL AND ${creationAssetAccess('a', '$3', allowShared)}`,
+          [user.workspaceId, assetIds, user.id]);
+        if (allowed.rowCount !== assetIds.length) throw new HttpError(404, 'ASSET_NOT_FOUND');
+      }
       const result = await client.query(`INSERT INTO generation_versions
         (workspace_id, task_id, version, origin, provider, model, prompt_version, input_asset_ids, output_asset_ids, parameters, cost, created_by)
         VALUES($1,$2,$3,'manual-edit',$4,$5,$6,$7::uuid[],$8::uuid[],$9::jsonb,$10,$11)
@@ -196,30 +233,38 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
         const found = await client.query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2 FOR UPDATE`, [request.params.id, user.workspaceId]);
         const current = found.rows[0];
         if (!current) throw new HttpError(404, 'TASK_NOT_FOUND');
+        const retryOperation=command==='retry'&&typeof body.retryOperationId==='string'?(await client.query('SELECT * FROM original_shot_retry_plans WHERE id=$1 AND task_id=$2 AND workspace_id=$3 AND created_by=$4 FOR UPDATE',[body.retryOperationId,current.id,user.workspaceId,user.id])).rows[0]:null;
+        if(retryOperation?.committed)return current;
         if (['start','retry','cancel'].includes(command) && (await client.query('SELECT 1 FROM fission_batch_tasks WHERE task_id=$1',[current.id])).rowCount) {
           throw new HttpError(409,'BATCH_CONTROL_REQUIRED','请在裂变批次中暂停后续任务或重试失败项');
         }
         if ((command === 'retry' || command === 'start') && current.type !== 'frame-analysis' && !user.canGenerateVideo) {
           throw new HttpError(403, 'VIDEO_GENERATION_DISABLED', '管理员已关闭当前账号的视频生成权限');
         }
-        const billed = Boolean((await client.query('SELECT 1 FROM billing_reservations WHERE task_id=$1', [current.id])).rowCount);
+        const billed = Boolean((await client.query('SELECT 1 FROM billing_reservations WHERE task_id=$1 UNION ALL SELECT 1 FROM subscription_task_confirmations WHERE task_id=$1', [current.id])).rowCount);
         if (billed && command !== 'cancel') {
-          throw new HttpError(409, 'BILLING_WORKER_CONTROLLED', '收费任务由后台执行；重试需重新确认报价并创建新任务，待核对额度请联系平台处理');
+          throw new HttpError(409, 'BILLING_WORKER_CONTROLLED', '已确认任务由后台执行；请重新确认后创建任务，裂变任务可在批次中恢复');
         }
         if (command === 'retry' || command === 'start') {
           const account = await accountForWorkspace(client, user.workspaceId, true);
           if (!await freeGenerationAccess(client, user, account)) {
             if (account) requireActive(account);
-            throw new HttpError(402, 'BILLING_QUOTE_REQUIRED', '请重新确认算力报价后创建任务，旧免费任务不能直接启动或重试');
+            throw new HttpError(402, 'BILLING_QUOTE_REQUIRED', '请重新确认后创建任务，历史任务不能直接启动或重试');
           }
         }
         const spec = taskTransition(current.status as TaskStatus, command as TaskCommand);
         if (!spec) throw new HttpError(409, 'INVALID_TRANSITION', `Task cannot move from ${current.status} for ${command}`);
         if (current.status === spec.to) return current;
         if (command === 'retry' && current.parameters?.renderMode === 'ai-original' && current.type !== 'storyboard') {
+          if(!retryOperation)throw new HttpError(409,'VIDEO_RETRY_PLAN_REQUIRED','请先确认失败片段和新增生成费用');
+          if(retryOperation.retry_count!==current.retryCount||Date.now()-new Date(retryOperation.created_at).getTime()>300000)throw new HttpError(409,'VIDEO_RETRY_PLAN_EXPIRED','重试计划已过期或任务已变化，请重新确认');
+          const fresh=await planOriginalShotRetry(client,user.workspaceId,current.id);
+          if(!isDeepStrictEqual(fresh,retryOperation.plan))throw new HttpError(409,'VIDEO_RETRY_PLAN_CHANGED','片段状态已变化，请重新确认');
+          await applyOriginalShotRetry(client,user.workspaceId,current.id,fresh);
+          await client.query('UPDATE original_shot_retry_plans SET committed=true WHERE id=$1',[retryOperation.id]);
           const legacyRejection = isLegacyRejectedVideoSubmission(current.errorCode, current.errorMessage);
           if (await assertOriginalVideoResume(user.workspaceId, current.id, undefined, client, legacyRejection)) {
-            await assertOriginalVideoResume(user.workspaceId, current.id, await videoConfig(user.workspaceId, current.parameters), client, legacyRejection);
+            await assertOriginalVideoResume(user.workspaceId, current.id, await videoConfig(user.workspaceId, current.parameters,current.id), client, legacyRejection);
           }
           if (legacyRejection) await client.query(`DELETE FROM fission_original_shots WHERE workspace_id=$1 AND task_id=$2
             AND provider_job_id IS NULL AND asset_id IS NULL AND provider_config_fingerprint IS NULL`, [user.workspaceId, current.id]);

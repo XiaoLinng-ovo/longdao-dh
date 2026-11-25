@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -58,12 +59,12 @@ export function WorkflowCenterPage() {
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [actingId, setActingId] = useState<string | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('工作流操作', true);
   const [showCreate, setShowCreate] = useState(false);
   const [createType, setCreateType] = useState('core-pipeline');
   const [createProductId, setCreateProductId] = useState('');
   const [createVideoId, setCreateVideoId] = useState('');
-  const [createError, setCreateError] = useState('');
+  const [createError, setCreateError] = useFailureState('工作流操作', true);
   const workflowsQuery = useWorkflowsQuery();
   const workflows = workflowsQuery.data ?? [];
   const selectedIdResolved = selectedId ?? workflows[0]?.id ?? null;

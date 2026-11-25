@@ -19,6 +19,9 @@ const AdAccountsPage = lazy(() => import('../pages/ad-accounts/AdAccountsPage').
 const AuditLogsPage = lazy(() => import('../pages/audit/AuditLogsPage').then(module => ({ default: module.AuditLogsPage })));
 const PromptManagementPage = lazy(() => import('../pages/prompts/PromptManagementPage').then(module => ({ default: module.PromptManagementPage })));
 const GenerationTasksPage = lazy(() => import('../pages/generation-tasks/GenerationTasksPage').then(module => ({ default: module.GenerationTasksPage })));
+const AppealsPage=lazy(()=>import('../pages/appeals/AppealPages').then(m=>({default:m.AppealsPage})));
+const AppealDetailPage=lazy(()=>import('../pages/appeals/AppealPages').then(m=>({default:m.AppealDetailPage})));
+const MessageCenter=lazy(()=>import('../pages/appeals/MessageCenter').then(m=>({default:m.MessageCenter})));
 const CreationHistoryPage = lazy(() => import('../pages/creation-history/CreationHistoryPage').then(module => ({ default: module.CreationHistoryPage })));
 const CampaignPerformancePage = lazy(() => import('../pages/campaign-performance/CampaignPerformancePage').then(module => ({ default: module.CampaignPerformancePage })));
 const WorkflowCenterPage = lazy(() => import('../pages/workflow-center/WorkflowCenterPage').then(module => ({ default: module.WorkflowCenterPage })));
@@ -32,10 +35,18 @@ const ModelConfigPage = lazy(() => import('../pages/model-config/ModelConfigPage
 const AdflowPage = lazy(() => import('../pages/adflow/AdflowPage').then(module => ({ default: module.AdflowPage })));
 const AnalyticsPage = lazy(() => import('../pages/analytics/AnalyticsPage').then(module => ({ default: module.AnalyticsPage })));
 import { usePlatformState } from './usePlatformState';
+import { FailureFeedback } from './useFailureFeedback';
+import { useGlobalStore } from './providers/global-store';
+import { useSnapshotArchiveNotifications } from './useSnapshotArchiveNotifications';
+import { useGenerationArchiveNotifications } from './useGenerationArchiveNotifications';
 import { ActionProgressOverlay } from '../components/ActionProgressOverlay';
 const BillingPage = lazy(() => import('../pages/billing/BillingPage').then(module => ({ default: module.BillingPage })));
 const PlatformBillingPage = lazy(() => import('../pages/billing/PlatformBillingPage').then(module => ({ default: module.PlatformBillingPage })));
 const PlatformAdminPage = lazy(() => import('../pages/platform-admin/PlatformAdminPage').then(module => ({ default: module.PlatformAdminPage })));
+const EnterprisePage = lazy(() => import('../pages/enterprise/EnterprisePage').then(module => ({ default: module.EnterprisePage })));
+const EnterprisesPage = lazy(() => import('../pages/enterprise/EnterprisesPage').then(module => ({ default: module.EnterprisesPage })));
+const JoinEnterprisePage = lazy(() => import('../pages/enterprise/JoinEnterprisePage').then(module => ({ default: module.JoinEnterprisePage })));
+const AccountPage = lazy(() => import('../pages/enterprise/AccountPage').then(module => ({ default: module.AccountPage })));
 import { CreditConfirmation } from '../features/billing/CreditConfirmation';
 import { ForbiddenPage, FissionRoute, NotFoundPage, PermissionDeniedPage, ProductRecreationRoute, ProductRoute, RecreationFissionRoute, RecreationVideoRoute, VideoRoute } from './routes';
 
@@ -43,7 +54,10 @@ export function PlatformRouter() {
   const { role, setRole } = useRole();
   const { mode, status, session } = useAuthSession();
   const location = useLocation();
-  const { state, patch, notify, toast, reset, actionProgress, startAction, finishAction } = usePlatformState();
+  const { state, patch, notify, toast, toastTone, reset, actionProgress, startAction, finishAction } = usePlatformState();
+  const workspaceId=useGlobalStore(store=>store.currentWorkspace?.id);
+  useSnapshotArchiveNotifications(mode==='server' && status==='authenticated' && session?.workspaceId ? JSON.stringify([session?.id,session?.workspaceId,workspaceId]) : '',notify);
+  useGenerationArchiveNotifications(mode==='server' && status==='authenticated' && session?.workspaceId ? JSON.stringify([session?.id,session?.workspaceId,workspaceId]) : '',notify);
   const isServerMode = mode === 'server';
   const accountRole = isServerMode ? session?.role ?? 'brand_operator' : role;
 
@@ -58,10 +72,15 @@ export function PlatformRouter() {
     }
   }, [isServerMode, session?.role, setRole, status]);
 
+  if(location.pathname==='/join-enterprise') return <JoinEnterprisePage/>;
   if (status !== 'authenticated') {
     if (status === 'checking') return <div className="state-page"><OperationProgress title="正在连接服务" detail="正在校验登录会话…" /></div>;
     if (location.pathname !== '/') return <Navigate to="/" replace />;
     return <ServerLogin />;
+  }
+
+  if (isServerMode && !session?.workspaceId && !/^\/(appeals|messages|admin\/appeals)(\/|$)/.test(location.pathname) && !['/', '/enterprises', '/platform-billing', '/account'].includes(location.pathname)) {
+    return <AppShell role={accountRole} state={state} notify={notify} resetPlatformState={reset}><PermissionDeniedPage /></AppShell>;
   }
 
   if (isHiddenModulePath(location.pathname)) return <Navigate to="/product-selection" replace />;
@@ -71,14 +90,23 @@ export function PlatformRouter() {
   const dashboardRoute = isServerMode ? dataBoundDashboard : legacyDashboard;
 
   return <AppShell role={accountRole} state={state} notify={notify} resetPlatformState={reset}>
+    <FailureFeedback scope={JSON.stringify([session?.id, session?.workspaceId, workspaceId])} />
     <CreditConfirmation />
     <ActionProgressOverlay open={Boolean(actionProgress)} title={actionProgress?.title ?? ''} detail={actionProgress?.detail} progress={actionProgress?.progress ?? null} />
-    {toast && <div className="toast" role="status">{toast}</div>}
+    {toast && <div className="toast" role={toastTone === 'error' ? 'alert' : 'status'}>{toast}</div>}
     <Routes>
+      <Route path="/messages" element={<MessageCenter/>}/>
+      <Route path="/appeals" element={<AppealsPage/>}/>
+      <Route path="/appeals/:id" element={<AppealDetailPage/>}/>
+      <Route path="/admin/appeals" element={accountRole==='platform_admin'?<AppealsPage admin/>:<PermissionDeniedPage/>}/>
+      <Route path="/admin/appeals/:id" element={accountRole==='platform_admin'?<AppealDetailPage admin/>:<PermissionDeniedPage/>}/>
       <Route path="/billing" element={<BillingPage />} />
-      <Route path="/platform-billing" element={<PlatformBillingPage />} />
-      <Route path="/platform-admin" element={role === 'platform_admin' ? <PlatformAdminPage /> : <PermissionDeniedPage />} />
-      <Route path="/" element={!advertisingEnabled ? <Navigate to="/product-selection" replace /> : isServerMode ? dataBoundDashboard : <Navigate to="/dashboard" replace />} />
+      <Route path="/platform-billing" element={accountRole==='platform_admin'?<PlatformBillingPage />:<PermissionDeniedPage/>} />
+      <Route path="/platform-admin" element={accountRole === 'platform_admin' ? <PlatformAdminPage /> : <PermissionDeniedPage />} />
+      <Route path="/enterprises" element={accountRole==='platform_admin'?<EnterprisesPage/>:<PermissionDeniedPage/>}/>
+      <Route path="/enterprise" element={['tenant_admin','platform_admin'].includes(accountRole)?<EnterprisePage/>:<PermissionDeniedPage/>}/>
+      <Route path="/account" element={<AccountPage/>}/>
+      <Route path="/" element={isServerMode&&accountRole==='platform_admin'?<Navigate to="/enterprises" replace/>:!advertisingEnabled ? <Navigate to="/product-selection" replace /> : isServerMode ? dataBoundDashboard : <Navigate to="/dashboard" replace />} />
       <Route path="/dashboard" element={dashboardRoute} />
       <Route path="/dashboard/legacy" element={legacyDashboard} />
       <Route path="/dashboard/data" element={<DataBoundDashboard Stat={Stat} />} />
@@ -88,6 +116,7 @@ export function PlatformRouter() {
       <Route path="/recreation/sessions/:recreationSessionId" element={<ProductRecreationRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
       <Route path="/recreation/video-materials" element={<RecreationVideoRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
       <Route path="/recreation/content-fission" element={<RecreationFissionRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
+      <Route path="/recreation/content-fission/batches/:batchId" element={<FissionRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
       <Route path="/product-recreation" element={<Navigate to="/recreation" replace />} />
       <Route path="/video-materials" element={<VideoRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
       <Route path="/content-fission" element={<FissionRoute state={state} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} />} />
@@ -97,7 +126,7 @@ export function PlatformRouter() {
       <Route path="/analytics" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><AnalyticsPage state={state} notify={notify} startAction={startAction} finishAction={finishAction} Card={Card} Status={Status} TrendChart={TrendChart} Funnel={Funnel} /></PermissionGate>} />
       <Route path="/operations" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><OperationsPage state={state} Card={Card} Stat={Stat} /></PermissionGate>} />
       <Route path="/finance" element={role === 'brand_operator' ? <ForbiddenPage /> : <PermissionGate role={role} permission={PERMISSIONS.financeRead}><FinancePage state={state} Card={Card} Stat={Stat} /></PermissionGate>} />
-      <Route path="/settings/schema-demo" element={<SchemaFormTableDemo />} />
+      <Route path="/settings/schema-demo" element={accountRole==='platform_admin'?<SchemaFormTableDemo />:<PermissionDeniedPage/>} />
       <Route path="/ad-accounts" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><AdAccountsPage /></PermissionGate>} />
       <Route path="/platform-connections" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><PlatformConnectionsPage /></PermissionGate>} />
       <Route path="/prompts" element={<PermissionGate role={role} permission={PERMISSIONS.contentRead}><PromptManagementPage /></PermissionGate>} />
@@ -106,13 +135,13 @@ export function PlatformRouter() {
       <Route path="/workflow-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><WorkflowCenterPage /></PermissionGate>} />
       <Route path="/review-center" element={accountRole === 'platform_admin' ? <ReviewCenterPage /> : <PermissionDeniedPage />} />
       <Route path="/resource-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><ResourceCenterPage /></PermissionGate>} />
-      <Route path="/settings/:section?" element={<SettingsPage role={role} notify={notify} Card={Card} Status={Status} />} />
+      <Route path="/settings/:section?" element={accountRole==='platform_admin'?<SettingsPage role={accountRole} notify={notify} Card={Card} Status={Status} />:<Navigate to="/account" replace/>} />
       <Route path="/audit" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><AuditLogsPage /></PermissionGate>} />
       <Route path="/model-config" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><ModelConfigPage /></PermissionGate>} />
       <Route path="/brand-access" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><BrandAccessGrantsPage /></PermissionGate>} />
       <Route path="/brands" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><BrandsPage /></PermissionGate>} />
       {/* 兼容旧链接，但不再展示成员管理、权限管理或工作空间切换页面。 */}
-      <Route path="/workspace-members" element={<Navigate to="/settings" replace />} />
+      <Route path="/workspace-members" element={<Navigate to="/enterprise" replace />} />
       <Route path="/workspaces" element={<Navigate to="/settings" replace />} />
       <Route path="/workspace-switcher" element={<Navigate to="/settings" replace />} />
       <Route path="/rbac" element={<Navigate to="/settings" replace />} />

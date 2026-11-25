@@ -1,3 +1,4 @@
+import { generationBasis } from './generation-basis';
 import { buyinHotVideos } from './buyin-hot-videos';
 import { storageUploadError } from './storage-upload-error';
 import { fetchApiJson } from './api-json';
@@ -314,6 +315,7 @@ type ServerGenerationTask = {
     providerResult?: unknown;
     videoAttempt?: GenerationTask['videoAttempt'];
     videoConfigurationUpdated?: boolean;
+    nativeShotsAvailable?: boolean;
     costAmount?: number | string | null;
     costCurrency?: string | null;
     errorCode?: string | null;
@@ -412,6 +414,7 @@ type ServerAnalyticsOverview = {
 };
 
 type ServerSelectionSnapshot = {
+  resourceCenter?: {saved:boolean;ready:number;pending:number;missing:number;failed:number};
   id: string;
   workspaceId: string;
   name: string | null;
@@ -795,6 +798,7 @@ function mapVideo(record: ServerVideoMaterial): VideoMaterial {
       ? record.sourceUrl
       : typeof metadata.sourceUrl === 'string' && metadata.sourceUrl.trim() ? metadata.sourceUrl : undefined,
     scriptHooks,
+    generationBasis: generationBasis(metadata),
     spokenScript: typeof metadata.spokenScript === "string" && metadata.spokenScript.trim() ? metadata.spokenScript : undefined,
     publishCopy: typeof metadata.publishCopy === "string" && metadata.publishCopy.trim() ? metadata.publishCopy : undefined,
     categoryPath: typeof metadata.categoryPath === 'string' ? metadata.categoryPath : undefined,
@@ -929,6 +933,7 @@ function mapGenerationTask(record: ServerGenerationTask): GenerationTask {
     providerResult: record.providerResult,
     videoAttempt: record.videoAttempt,
     videoConfigurationUpdated: record.videoConfigurationUpdated,
+    nativeShotsAvailable: record.nativeShotsAvailable,
     costAmount: record.costAmount == null ? undefined : asNumber(record.costAmount),
     costCurrency: record.costCurrency ?? undefined,
     errorCode: record.errorCode ?? undefined,

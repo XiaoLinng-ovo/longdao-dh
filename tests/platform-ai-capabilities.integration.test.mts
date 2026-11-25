@@ -126,7 +126,7 @@ test('independent platform capability configuration and effective routing', { sk
       }
       await call(admin, 'PUT', path('storyboard'), payload('storyboard'));
       const list = await call(admin, 'GET', '/api/v1/admin/ai-capabilities');
-      assert.equal(list.items.length, 6);
+      assert.equal(list.items.length, aiCapabilities.length);
       for (const entry of list.items) { assert.equal(entry.model, entry.capability + '-model'); assert.equal(entry.hasApiKey, true); assert.ok(entry.apiKeyMasked.includes('****')); }
       assert.equal((await query("SELECT api_key FROM platform_ai_capabilities WHERE capability='storyboard'"))!.rows[0].api_key, null);
     });
@@ -140,7 +140,7 @@ test('independent platform capability configuration and effective routing', { sk
         assert.equal(saved.config.hasApiKey, true);
         assert.equal(row.enabled, enabled);
         assert.equal(row.apiKeyMasked, saved.config.apiKeyMasked);
-        assert.equal(list.items.filter((item: { enabled: boolean }) => item.enabled).length, enabled ? 6 : 5);
+        assert.equal(list.items.filter((item: { enabled: boolean }) => item.enabled).length, aiCapabilities.length - (enabled ? 0 : 1));
       }
     });
     await t.test('script, image analysis, and proofreading use separate providers', async () => {
@@ -190,12 +190,12 @@ test('independent platform capability configuration and effective routing', { sk
       assert.equal(result.bytes.toString('ascii', 4, 8), 'ftyp');
       const sent = requests.find(r => r.capability === 'video_generation')!;
       assert.equal(sent.url, '/v1/videos'); assert.equal(sent.authorization, 'Bearer private-secret-video_generation'); assert.ok(sent.body.includes('video_generation-model'));
-      await call(admin, 'PUT', '/api/v1/fission-pipeline/video-config', { configId: 'platform:video_generation', model: 'video_generation-model', size: '1280x720', durationSeconds: 45 });
+      await call(admin, 'PUT', '/api/v1/fission-pipeline/video-config', { configId: 'platform:video_generation', model: 'video_generation-model', size: '1280x720', durationSeconds: 10 });
       const saved = await call(admin, 'GET', '/api/v1/fission-pipeline/video-config');
-      assert.equal(saved.size, '1280x720'); assert.equal(saved.durationSeconds, 45);
+      assert.equal(saved.size, '1280x720'); assert.equal(saved.durationSeconds, 10);
       const stored = (await query("SELECT values->'providers'->'fission_video'->'publicConfig' AS value FROM workspace_settings WHERE workspace_id=$1", [admin.workspaceId]))!.rows[0].value;
       assert.equal(stored.configId, '', 'platform sentinel must not pollute fallback settings');
-      await call(user, 'PUT', '/api/v1/fission-pipeline/video-config', { configId: settings.configId, model: settings.model, size: settings.size }, 403);
+      await call(user, 'PUT', '/api/v1/fission-pipeline/video-config', { configId: settings.configId, model: settings.model, size: settings.size, durationSeconds: settings.durationSeconds }, 403);
     });
     await t.test('disabled dedicated text capability restores generic then workspace fallback', async () => {
       await query('INSERT INTO ai_model_configs(workspace_id,name,base_url,api_key,model,is_default) VALUES($1,$2,$3,$4,$5,true)', [user.workspaceId, 'Fallback', endpoints.get('storyboard'), 'workspace-secret', 'workspace-model']);

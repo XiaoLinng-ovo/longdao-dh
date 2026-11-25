@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlatformDataProvider } from '../../services/data/platform-data-provider';
@@ -6,6 +7,11 @@ import type { PlatformDataClient } from '../../services/data/platform-data-clien
 import { GenerationTasksPage } from './GenerationTasksPage';
 import type { GenerationVersion, GenerationTask } from '../../features/workspace/types';
 import { fissionBatchApi } from '../../services/fission-batch-api';
+import { generationShotRetry } from '../../services/generation-shot-retry';
+
+const reviewApi=vi.hoisted(()=>({get:vi.fn(),save:vi.fn()}));
+vi.mock('../appeals/AppealEntry',()=>({AppealEntry:()=>null}));
+vi.mock('../../services/native-speech-review-api',()=>({nativeSpeechReviewApi:reviewApi}));
 
 const task: GenerationTask = {
   id: 't1', type: 'batch-fission', status: 'queued', progress: 0,
@@ -45,7 +51,7 @@ function createClient(overrides: Partial<PlatformDataClient['generationTasks']> 
   return { generationTasks } as unknown as PlatformDataClient;
 }
 
-function renderPage(client: PlatformDataClient) {
+function renderPage(client: PlatformDataClient, entry = '/generation-tasks') {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -54,14 +60,64 @@ function renderPage(client: PlatformDataClient) {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <PlatformDataProvider client={client}>
+      <MemoryRouter initialEntries={[entry]}><PlatformDataProvider client={client}>
         <GenerationTasksPage />
-      </PlatformDataProvider>
+      </PlatformDataProvider></MemoryRouter>
     </QueryClientProvider>,
   );
 }
 
 describe('GenerationTasksPage', () => {
+  it('requires explicit fee confirmation before regenerating a terminal-failed standalone shot',async()=>{
+    const plan={operationId:'retry-op',reusableShots:1,regenerateShots:1,resumeShots:0,downloadShots:0,newShots:0,legacySnapshot:false,shots:[{variantIndex:1,shotIndex:2,providerJobId:'old-job',action:'regenerate' as const}]};
+    const planSpy=vi.spyOn(generationShotRetry,'plan').mockResolvedValue(plan);
+    const commitSpy=vi.spyOn(generationShotRetry,'commit').mockResolvedValue({});
+    const client=createClient({list:vi.fn().mockResolvedValue([{...task,status:'failed',parameters:{renderMode:'ai-original'}}])});
+    renderPage(client);fireEvent.click(await screen.findByRole('button',{name:'重试'}));
+    const dialog=await screen.findByRole('dialog',{name:'确认重试失败片段'});
+    expect(planSpy).toHaveBeenCalledWith('t1');expect(dialog).toHaveTextContent('可能再次产生算力费用');
+    expect(commitSpy).not.toHaveBeenCalled();expect(client.generationTasks.retry).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button',{name:'确认并开始'}));
+    await waitFor(()=>expect(commitSpy).toHaveBeenCalledWith('t1','retry-op'));
+    await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+  it('opens saved shot previews even when the task has not failed',async()=>{
+    HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
+    HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');};
+    reviewApi.get.mockResolvedValue({taskId:'t1',status:'succeeded',shots:[{assetId:'shot1',variant:1,shot:1,url:'/api/v1/assets/shot1/content',receiptKey:null,expected:'',actual:'',verdict:'not-checked',canApprove:false,approval:null}]});
+    const client=createClient({list:vi.fn().mockResolvedValue([{...task,status:'succeeded',nativeShotsAvailable:true}])});
+    const {container}=renderPage(client);
+    fireEvent.click(await screen.findByRole('button',{name:'查看已生成镜头'}));
+    await screen.findByRole('dialog');
+    await waitFor(()=>expect(container.querySelector('video')?.getAttribute('src')).toBe('/api/v1/assets/shot1/content'));
+    expect(screen.getByRole('button',{name:'恢复任务'})).toBeDisabled();
+  });
+  it.each(['ORIGINAL_NATIVE_SCRIPT_MISMATCH','ORIGINAL_NATIVE_RECOGNITION_UNCERTAIN'])('resumes %s through the batch confirmation flow after review',async errorCode=>{
+    HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
+    HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');};
+    reviewApi.get.mockResolvedValue({taskId:'t1',status:'failed',shots:[{assetId:'shot1',variant:1,shot:1,url:'/mock.mp4',receiptKey:'a'.repeat(64),expected:'保存内容',actual:'识别偏差',verdict:errorCode,canApprove:true,approval:null}]});
+    reviewApi.save.mockResolvedValue({saved:true});
+    const planSpy=vi.spyOn(fissionBatchApi,'plan').mockResolvedValue({operationId:'review-retry',stage:'retry',total:1,durationSeconds:5,maxCredits:0,available:null,committed:false,specs:[{itemId:'item1',stage:'render',variant:1}],skipped:[]});
+    const commitSpy=vi.spyOn(fissionBatchApi,'commit').mockResolvedValue({operationId:'review-retry'} as never);
+    const client=createClient({list:vi.fn().mockResolvedValue([{...task,status:'failed',errorCode,errorMessage:'需要核听',batchId:'batch1',batchItemId:'item1'}])});
+    renderPage(client);fireEvent.click(await screen.findByRole('button',{name:'核听原声'}));
+    await screen.findByText('保存内容');fireEvent.click(screen.getByRole('button',{name:'重新识别此镜头'}));await screen.findByText('复核操作已保存');
+    expect(planSpy).not.toHaveBeenCalled();fireEvent.click(screen.getByRole('button',{name:'恢复任务'}));
+    await screen.findByText('确认恢复失败任务');expect(planSpy).toHaveBeenCalledWith('batch1','retry',['item1'],expect.any(String));
+    expect(commitSpy).not.toHaveBeenCalled();expect(client.generationTasks.retry).not.toHaveBeenCalled();
+  });
+  it('opens the exact linked task without reading or mutating the first list page', async () => {
+    const client = createClient({ get: vi.fn().mockResolvedValue({ ...task, id: 'outside-first-page', status: 'succeeded' }) });
+    renderPage(client, '/generation-tasks?taskId=outside-first-page');
+    await screen.findByText('outside-first-page');
+    await screen.findByText('人工微调后的分镜');
+    expect(client.generationTasks.get).toHaveBeenCalledWith('outside-first-page');
+    expect(client.generationTasks.versions).toHaveBeenCalledWith('outside-first-page');
+    expect(client.generationTasks.list).not.toHaveBeenCalled();
+    expect(client.generationTasks.cancel).not.toHaveBeenCalled();
+    expect(client.generationTasks.retry).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
   });

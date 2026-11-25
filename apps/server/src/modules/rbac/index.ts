@@ -164,6 +164,7 @@ export async function registerRbacRoutes(app: FastifyInstance) {
   app.post<{ Body: CreateRoleBody }>('/api/v1/roles', { schema: { body: roleCreateSchema } }, async (request, reply) => {
     const user = await workspaceUser(request, ['platform_admin']);
     const body = request.body;
+    if (body.code.trim().toLowerCase() === 'creator') throw new HttpError(400, 'ROLE_RETIRED');
     const role = await withTransaction(async (client) => {
       const existing = await client.query('SELECT 1 FROM roles WHERE code = $1', [body.code.trim().toLowerCase()]);
       if (existing.rowCount) throw new HttpError(409, 'ROLE_CODE_EXISTS');
@@ -205,6 +206,7 @@ export async function registerRbacRoutes(app: FastifyInstance) {
   app.post<{ Body: CreateRoleBindingBody }>('/api/v1/role-bindings', { schema: { body: roleBindingCreateSchema } }, async (request, reply) => {
     const user = await workspaceUser(request, ['platform_admin']);
     const body = request.body;
+    if (body.workspaceId !== user.workspaceId) throw new HttpError(403, 'CROSS_ENTERPRISE_ACCESS_DENIED');
     const binding = await withTransaction(async (client) => {
       const workspace = await client.query(
         `SELECT 1 FROM workspaces WHERE id = $1 FOR SHARE`,

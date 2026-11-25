@@ -28,6 +28,7 @@ export type PutObjectRequest = {
   mimeType: string;
   bucket?: string;
   cacheControl?: string;
+  timeoutMs?: number;
 };
 
 export interface ObjectStorage {
@@ -77,6 +78,16 @@ export class S3CompatibleStorage implements ObjectStorage {
     return { url, expiresAt: new Date(Date.now() + expiresInSeconds * 1000).toISOString(), provider: this.provider, bucket, objectKey };
   }
 
+  async inspectObject(bucket: string, objectKey: string): Promise<{byteSize:number}|null> {
+    try {
+      const object = await this.getClient().send(new HeadObjectCommand({Bucket:bucket,Key:objectKey}), {abortSignal:AbortSignal.timeout(5000)});
+      return {byteSize:object.ContentLength ?? -1};
+    } catch (error) {
+      if ((error as {$metadata?:{httpStatusCode?:number}}).$metadata?.httpStatusCode===404) return null;
+      throw error;
+    }
+  }
+
   /** Stream authenticated previews without exposing private storage endpoints. */
   async openObject(bucket: string, objectKey: string, range?: string) {
     const object = await withLocalStorageRecovery(() => this.getClient().send(new GetObjectCommand({
@@ -88,7 +99,7 @@ export class S3CompatibleStorage implements ObjectStorage {
 
   /** Bounded reads for validating uploaded material; coordinates come from server-owned jobs. */
   async readObject(bucket: string, objectKey: string, maxBytes: number): Promise<Buffer> {
-    const object = await withLocalStorageRecovery(() => this.getClient().send(new GetObjectCommand({ Bucket: bucket, Key: objectKey })));
+    const object = await withLocalStorageRecovery(() => this.getClient().send(new GetObjectCommand({ Bucket: bucket, Key: objectKey }),{abortSignal:AbortSignal.timeout(15000)}));
     if (!object.Body || (object.ContentLength ?? 0) > maxBytes) throw new Error('文件为空或超过大小限制');
     const chunks: Buffer[] = []; let size = 0;
     try {
@@ -123,7 +134,7 @@ export class S3CompatibleStorage implements ObjectStorage {
       Body: body,
       ContentType: request.mimeType,
       CacheControl: request.cacheControl,
-    }))); } catch (error) { throw storageOperationError(error); }
+    }),request.timeoutMs ? {abortSignal:AbortSignal.timeout(request.timeoutMs)} : undefined)); } catch (error) { throw storageOperationError(error); }
     const byteSize = typeof body === 'string' ? Buffer.byteLength(body) : body.byteLength;
     return { bucket, objectKey: request.objectKey, byteSize };
   }

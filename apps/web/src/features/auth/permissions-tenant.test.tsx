@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { PERMISSIONS, can } from './permissions';
-import type { Role } from './roles';
+import { ROLES, ROLE_LABELS, type Role } from './roles';
 import { RoleProvider } from './useRole';
 import { AuthSessionProvider } from './auth-session';
 import { PlatformStateProvider } from '../../app/usePlatformState';
@@ -10,19 +10,22 @@ import { PlatformDataProvider } from '../../services/data/platform-data-provider
 import { PlatformRouter } from '../../app/router';
 import { AppShell } from '../../layouts/AppShell/AppShell';
 import { defaultPersistedWorkflow } from '../../app/types';
+import { QueryClientProvider } from '../../app/providers/query-provider';
 
 function renderRouterAt(role: Role, path: string) {
   return render(<PlatformRouter />, {
     wrapper: ({ children }) => (
-      <RoleProvider initialRole={role}>
-        <AuthSessionProvider>
-          <PlatformStateProvider>
-            <PlatformDataProvider>
-              <MemoryRouter initialEntries={[path]}>{children}</MemoryRouter>
-            </PlatformDataProvider>
-          </PlatformStateProvider>
-        </AuthSessionProvider>
-      </RoleProvider>
+      <QueryClientProvider>
+        <RoleProvider initialRole={role}>
+          <AuthSessionProvider>
+            <PlatformStateProvider>
+              <PlatformDataProvider>
+                <MemoryRouter initialEntries={[path]}>{children}</MemoryRouter>
+              </PlatformDataProvider>
+            </PlatformStateProvider>
+          </AuthSessionProvider>
+        </RoleProvider>
+      </QueryClientProvider>
     ),
   });
 }
@@ -33,8 +36,15 @@ describe('role permission matrix', () => {
     expect(can('brand_operator', PERMISSIONS.financeRead)).toBe(false);
   });
 
-  it('keeps creators out of campaign writes', () => {
-    expect(can('creator', PERMISSIONS.campaignsWrite)).toBe(false);
+  it('keeps creative capabilities available to ordinary users', () => {
+    expect(can('brand_operator', PERMISSIONS.videosWrite)).toBe(true);
+    expect(can('brand_operator', PERMISSIONS.contentWrite)).toBe(true);
+    expect(can('brand_operator', PERMISSIONS.campaignsWrite)).toBe(true);
+  });
+
+  it('does not expose the retired creator role', () => {
+    expect(ROLES).not.toContain('creator');
+    expect(ROLE_LABELS).not.toHaveProperty('creator');
   });
 
   it('grants agency operators finance access', () => {
@@ -49,11 +59,11 @@ describe('role permission matrix', () => {
 describe('platform state finance exposure', () => {
   function renderAppShellAt(role: Role, path: string) {
     return render(
-      <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider><MemoryRouter initialEntries={[path]}>
         <AuthSessionProvider><AppShell role={role} state={defaultPersistedWorkflow} notify={() => undefined}>
           {null}
         </AppShell></AuthSessionProvider>
-      </MemoryRouter>,
+      </MemoryRouter></QueryClientProvider>,
     );
   }
 

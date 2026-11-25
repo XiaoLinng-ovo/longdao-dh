@@ -12,6 +12,9 @@ import { registerCatalogExtendedRoutes } from './modules/catalog-extended/index.
 import { registerPlatformConnectionRoutes } from './modules/platform-connections.js';
 import { registerAdAccountRoutes } from './modules/ad-accounts.js';
 import { registerAssetRoutes } from './modules/assets.js';
+import { registerResourceCenterRoutes } from './modules/resource-center.js';
+import { registerResourceReuseRoutes } from './modules/resource-reuse.js';
+import { registerReferenceImageOptimizationRoutes } from './modules/reference-image-optimization.js';
 import { registerVideoMaterialRoutes } from './modules/video-materials.js';
 import { registerVideoFavoriteRoutes } from './modules/video-favorites.js';
 import { registerGenerationTaskRoutes } from './modules/generation-tasks.js';
@@ -36,17 +39,26 @@ import { registerProductSelectionRoutes } from './modules/product-selection/inde
 import { registerBuyinCollectionRoutes } from './modules/buyin-collections.js';
 import { registerSettingsRoutes } from './modules/settings/index.js';
 import { registerPlatformAdminRoutes } from './modules/platform-admin.js';
-import { HttpError, workspaceUser } from './infrastructure/http.js';
-import { hasSessionCookie, readCsrfCookie, CSRF_HEADER } from './infrastructure/session.js';
+import { HttpError, workspaceUser, platformUser } from './infrastructure/http.js';
+import { registerEnterpriseRoutes } from './modules/enterprise.js';
+import { hasSessionCookie, readCsrfCookie, CSRF_HEADER, getSessionUser } from './infrastructure/session.js';
+import { creationPrivacyGuard } from './modules/creation-privacy.js';
 import { idempotencyOnSend, idempotencyPreHandler } from './infrastructure/idempotency.js';
 import { fail } from './types.js';
 import { registerBillingRoutes } from './modules/billing/index.js';
-import { commercialAccessGuard } from './modules/billing/access.js';
+import { registerPaymentRoutes } from './modules/billing/payment-routes.js';
+import { registerAlipayConfigRoutes } from './modules/billing/alipay-config-routes.js';
+import type { PaymentService } from './modules/billing/payments.js';
+import { commercialAccessGuard, subscriptionAccessGuard } from './modules/billing/access.js';
 import { createWebOriginPolicy } from './infrastructure/web-origins.js';
 import { registerTaskFailureHttpLogging } from './infrastructure/task-failure-http.js';
+import {registerGenerationAppealRoutes} from './modules/generation-appeals.js';
+import {registerAppealFinanceRoutes} from './modules/appeal-finance.js';
+import {registerAppealAttachmentRoutes} from './modules/appeal-attachments.js';
+import {registerGenerationAnomalyRoutes} from './modules/generation-anomalies.js';
 
-export function buildApp({ downloadFissionProductImage }: { downloadFissionProductImage?: Parameters<typeof registerFissionBatchRoutes>[1] } = {}): FastifyInstance {
-  const app = Fastify({ logger: true });
+export function buildApp({ downloadFissionProductImage, paymentService }: { downloadFissionProductImage?: Parameters<typeof registerFissionBatchRoutes>[1]; paymentService?: PaymentService } = {}): FastifyInstance {
+  const app = Fastify({ logger: { redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body', 'res.headers["set-cookie"]'] } });
   registerTaskFailureHttpLogging(app);
 
   const configuredOrigins = (process.env.WEB_ORIGIN ?? 'http://127.0.0.1:4174')
@@ -82,7 +94,7 @@ export function buildApp({ downloadFissionProductImage }: { downloadFissionProdu
     if (!origin || isAllowedOrigin(origin)) {
       if (origin) reply.header('access-control-allow-origin', origin);
       reply.header('access-control-allow-credentials', 'true');
-      reply.header('access-control-allow-headers', 'Content-Type, X-Request-ID, Idempotency-Key, X-CSRF-Token');
+      reply.header('access-control-allow-headers', 'Content-Type, X-Request-ID, Idempotency-Key, X-CSRF-Token, X-Expected-User-ID, X-Expected-Workspace-ID');
       reply.header('access-control-allow-methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     }
     if (request.method === 'OPTIONS') return reply.code(204).send();
@@ -96,11 +108,13 @@ export function buildApp({ downloadFissionProductImage }: { downloadFissionProdu
     reply.header('x-request-id', request.requestId);
   });
 
+  app.addHook('preHandler', creationPrivacyGuard);
   app.addHook('preHandler', idempotencyPreHandler);
   app.addHook('onSend', idempotencyOnSend);
 
   app.addHook('preValidation', async (request) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return;
+    if (request.method === 'POST' && request.url.split('?')[0] === '/api/payments/alipay/notify') return;
 
     const origin = request.headers.origin;
     const referer = request.headers.referer;
@@ -123,9 +137,27 @@ export function buildApp({ downloadFissionProductImage }: { downloadFissionProdu
   });
 
   app.addHook('preHandler', async (request) => {
-    if (request.url.startsWith('/api/v1/') && request.url !== '/api/v1/openapi.json') await workspaceUser(request);
+    const path = request.url.split('?')[0];
+    if (path.startsWith('/api/v1/platform/') || path.startsWith('/api/v1/platform-billing') || /^\/api\/v1\/admin\/(users(?:\/|$)|ai-config$)/.test(path)) await platformUser(request);
+    else if (/^\/api\/v1\/my\/(appeals|notifications)(\/|$)/.test(path)) {
+      if(!await getSessionUser(request))throw new HttpError(401,'UNAUTHENTICATED');
+    } else if (path.startsWith('/api/v1/') && path !== '/api/v1/openapi.json') await workspaceUser(request);
+    // Retired configuration paths cannot bypass enterprise AI or platform-only operations.
+    if (path.startsWith('/api/v1/ai-model-configs') || path.startsWith('/api/v1/roles') || path.startsWith('/api/v1/role-bindings')) await platformUser(request);
+    if (/^\/api\/v1\/workspaces\/[^/]+\/members/.test(path)) {
+      const user=await workspaceUser(request,['tenant_admin','platform_admin']);
+      if(path.split('/')[4]!==user.workspaceId) throw new HttpError(403,'CROSS_ENTERPRISE_ACCESS_DENIED');
+      if(request.method!=='GET') throw new HttpError(410,'USE_ENTERPRISE_MEMBERS_API','请使用企业成员邀请与管理接口');
+    }
+    if(path.startsWith('/api/v1/platform-billing') || path.startsWith('/api/v1/system/')) await platformUser(request);
+    if(path.startsWith('/api/v1/brand-access-grants')) await platformUser(request);
+    if(path.startsWith('/api/v1/settings') && !['/api/v1/settings/public'].includes(path)) {
+      // Personal password changes use /api/auth/password; infrastructure stays platform-only.
+      await platformUser(request);
+    }
   });
   app.addHook('preHandler', commercialAccessGuard);
+  app.addHook('preHandler', subscriptionAccessGuard);
 
   app.setNotFoundHandler((request, reply) =>
     fail(request, reply, 404, 'NOT_FOUND'));
@@ -142,17 +174,25 @@ export function buildApp({ downloadFissionProductImage }: { downloadFissionProdu
     }
     const known = error as { validation?: unknown; statusCode?: number };
     if (known.validation) return fail(request, reply, 400, 'INVALID_REQUEST');
+    if (known.statusCode === 415) return fail(request, reply, 415, 'UNSUPPORTED_MEDIA_TYPE', '请求内容格式不受支持，请刷新页面后重试');
     if (known.statusCode === 400 || known.statusCode === 413) return fail(request, reply, known.statusCode, 'INVALID_REQUEST');
     request.log.error(error);
     return fail(request, reply, 500, 'INTERNAL_ERROR');
   });
 
   void registerHealthRoutes(app);
+  void registerGenerationAppealRoutes(app);
+  void registerAppealFinanceRoutes(app);
+  void registerAppealAttachmentRoutes(app);
+  void registerGenerationAnomalyRoutes(app);
+  void registerAlipayConfigRoutes(app);
   void registerVideoFavoriteRoutes(app);
   void registerSystemRoutes(app);
   void registerContractRoutes(app);
   void registerAuthRoutes(app);
+  void registerEnterpriseRoutes(app);
   void registerBillingRoutes(app);
+  void registerPaymentRoutes(app, paymentService);
   void registerWorkspaceRoutes(app);
   void registerOrganizationRoutes(app);
   void registerWorkspaceMemberRoutes(app);
@@ -163,6 +203,9 @@ export function buildApp({ downloadFissionProductImage }: { downloadFissionProdu
   void registerPlatformConnectionRoutes(app);
   void registerAdAccountRoutes(app);
   void registerAssetRoutes(app);
+  void registerResourceCenterRoutes(app);
+  void registerResourceReuseRoutes(app);
+  void registerReferenceImageOptimizationRoutes(app);
   void registerVideoMaterialRoutes(app);
   void registerVideoDownloadRoutes(app);
   void registerGenerationTaskRoutes(app);

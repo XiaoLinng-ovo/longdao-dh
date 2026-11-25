@@ -919,7 +919,6 @@ export function createMockApi(): MockApi {
   const mockRoles: RbacRole[] = [
     { id: 'role-platform-admin', code: 'platform_admin', name: '平台管理员', scope: 'platform', status: 'active', isSystem: true, createdAt: now(0), updatedAt: now(0) },
     { id: 'role-brand-operator', code: 'brand_operator', name: '品牌运营', scope: 'workspace', status: 'active', isSystem: true, createdAt: now(0), updatedAt: now(0) },
-    { id: 'role-creator', code: 'creator', name: '达人', scope: 'workspace', status: 'active', isSystem: true, createdAt: now(0), updatedAt: now(0) },
   ];
   const mockRoleBindings: RbacRoleBinding[] = [
     {
@@ -948,7 +947,7 @@ export function createMockApi(): MockApi {
       actorUserId: 'user-1',
       action: 'rbac.role.create',
       resourceType: 'role',
-      resourceId: 'role-creator',
+      resourceId: 'role-brand-operator',
       requestId: null,
       result: 'success',
       details: { source: 'mock' },
@@ -1905,6 +1904,7 @@ export function createMockApi(): MockApi {
       roles: {
         list: (options) => respond(options, () => options?.empty ? [] : mockRoles.map((role) => ({ ...role }))),
         create: (input) => respond(input, () => {
+          if (input.code.trim().toLowerCase() === 'creator') throw new Error('ROLE_RETIRED');
           const nowIso = new Date().toISOString();
           const role: RbacRole = {
             id: `role-${Date.now()}`,

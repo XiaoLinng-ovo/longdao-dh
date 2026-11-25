@@ -66,7 +66,8 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
               prompt_version AS "promptVersion",
               (task_type='frame-analysis' AND parameters->>'workflowVersion'='2') AS "referenceAnalysis",
               (updated_at + interval '2 minutes' <= now()) AS interrupted,
-              EXISTS(SELECT 1 FROM billing_reservations br WHERE br.task_id=generation_tasks.id) AS billed
+              (EXISTS(SELECT 1 FROM billing_reservations br WHERE br.task_id=generation_tasks.id)
+                OR EXISTS(SELECT 1 FROM subscription_task_confirmations sc WHERE sc.task_id=generation_tasks.id)) AS billed
          FROM generation_tasks
         WHERE status = 'running'
           AND started_at IS NOT NULL
@@ -94,7 +95,7 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
           : '参考分析超过执行时限（最长 10 分钟）仍未完成，已停止等待并保留检查点。请检查模型/语音服务后重试，不会自动重复提交模型'
         : canRetry
         ? `生成任务执行超时，已自动重新排队（第 ${task.retryCount + 1} 次重试，上限 ${task.maxRetries} 次）`
-        : task.billed ? '收费任务执行超时，结果待核对，未自动重复提交供应商'
+        : task.billed ? '已确认任务执行超时，结果待核对，未自动重复提交供应商'
           : `生成任务执行超时，且已达到最大重试次数 ${task.maxRetries}`;
 
       const updated = await client.query(

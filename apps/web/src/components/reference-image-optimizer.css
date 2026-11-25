@@ -1,0 +1,64 @@
+.reference-optimizer-launcher { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.recreation-prep-action > .reference-optimizer-launcher { grid-column: 1 / -1; }
+.reference-optimizer-launcher .reference-person-warning, .reference-person-warning { color: #c52b36; font-size: 13px; line-height: 1.5; margin: 0; }
+.reference-optimizer-dialog { width: min(640px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; border: 1px solid #d8e2e4; border-radius: 8px; background: #fff; color: #243334; box-shadow: 0 18px 60px #172c3038; }
+.reference-optimizer-dialog[open] { display: flex; flex-direction: column; }
+.reference-optimizer-dialog::backdrop { background: #152d3266; }
+.reference-optimizer-heading { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid #e1e8e9; flex: 0 0 auto; }
+.reference-optimizer-heading h3 { margin: 0; font-size: 16px; }
+.reference-optimizer-heading > div { display: flex; gap: 4px; }
+.reference-optimizer-icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; background: transparent; border: 0; border-radius: 4px; color: inherit; cursor: pointer; }
+.reference-optimizer-icon:hover { background: #edf3f3; }
+.reference-optimizer-log { height: 260px; min-height: 100px; flex: 1 1 auto; overflow-y: auto; padding: 16px; background: #f7f9fa; }
+.reference-optimizer-log[data-empty=true] { height: 0; min-height: 0; padding: 0; flex: 0 0 auto; }
+.reference-optimizer-greeting { color: #607174; font-size: 13px; line-height: 1.6; }
+.reference-optimizer-message { border-bottom: 1px solid #e1e8e9; padding: 10px 0 14px; font-size: 13px; }
+.reference-optimizer-message > span { color: #187c76; font-weight: 600; }
+.reference-optimizer-message.user > span { color: #657173; }
+.reference-optimizer-message p { margin: 5px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.reference-optimizer-image { width: 96px; min-height: 64px; margin-bottom: 8px; }
+.reference-optimizer-image .fission-image-preview-trigger { width: 96px; height: 80px; }
+.reference-optimizer-image img { width: 100%; height: 80px; object-fit: contain; }
+.reference-optimizer-composer { padding: 12px 16px 16px; overflow-y: auto; flex: 0 1 auto; }
+.reference-optimizer-composer fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.reference-optimizer-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.reference-optimizer-upload { position: relative; overflow: hidden; cursor: pointer; }
+.reference-optimizer-upload input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.reference-optimizer-selected { display: flex; align-items: center; gap: 12px; }
+.reference-optimizer-selected-controls { flex: 1; min-width: 0; }
+.reference-optimizer-selected-controls label { display: block; min-width: 0; font-size: 12px; }
+.reference-optimizer-selected select { display: block; width: 100%; margin: 5px 0 10px; }
+.reference-optimizer-use-image { display: inline-flex; align-items: center; gap: 5px; }
+.reference-optimizer-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.reference-optimizer-comparison figure { margin: 0; min-width: 0; }
+.reference-optimizer-comparison figcaption { font-size: 12px; color: #607174; margin-bottom: 6px; }
+.reference-optimizer-comparison .fission-image-preview-trigger { width: 100%; height: 160px; }
+.reference-optimizer-comparison img { width: 100%; height: 100%; object-fit: contain; }
+.reference-optimizer-result-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.reference-optimizer-thumbnails { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; margin-bottom: 6px; }
+.reference-optimizer-thumbnails button { flex: 0 0 88px; width: 88px; border: 1px solid #cad8db; border-radius: 4px; background: #fff; padding: 4px; cursor: pointer; color: inherit; }
+.reference-optimizer-thumbnails button[aria-pressed=true] { border-color: #187c76; outline: 1px solid #187c76; }
+.reference-optimizer-thumbnails img { display: block; width: 78px; height: 54px; object-fit: contain; }
+.reference-optimizer-thumbnails span { display: block; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.reference-optimizer-prepare-error { margin-top: 10px; }
+.reference-optimizer-text { display: block; font-size: 13px; }
+.reference-optimizer-text textarea { display: block; resize: vertical; width: 100%; box-sizing: border-box; margin-top: 5px; max-height: 140px; }
+.reference-optimizer-dialog :is(textarea, select) { border: 1px solid #cad8db; border-radius: 4px; padding: 8px 10px; background-color: #fff; font-size: 13px; color: #243334; }
+.reference-optimizer-dialog :is(button, input, select, textarea):focus-visible { outline: 2px solid #318c81; outline-offset: 2px; }
+.reference-optimizer-dialog button:disabled { opacity: .5; cursor: not-allowed; }
+.reference-optimizer-composer footer { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 10px; }
+.reference-optimizer-composer footer .btn { flex: 0 0 auto; white-space: nowrap; }
+.reference-optimizer-error { color: #b82330; font-size: 13px; overflow-wrap: anywhere; }
+.reference-optimizer-progress { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #426d68; }
+.reference-optimizer-spinner { flex: 0 0 20px; width: 20px; height: 20px; animation: reference-optimizer-spin .8s linear infinite; }
+@keyframes reference-optimizer-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .reference-optimizer-spinner { animation: none; }
+}
+@media (max-width: 480px) {
+  .reference-optimizer-comparison { grid-template-columns: minmax(0, 1fr); }
+  .reference-optimizer-dialog { max-height: calc(100dvh - 20px); }
+  .reference-optimizer-log { height: 180px; }
+  .reference-optimizer-heading, .reference-optimizer-composer { padding: 10px 12px; }
+  .reference-optimizer-composer footer { align-items: flex-start; }
+}

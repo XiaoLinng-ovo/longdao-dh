@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, X, Play } from 'lucide-react';
@@ -13,7 +14,7 @@ export function BuyinCollectionDialog({ loadCategories, busy, error, onClose, on
   const searchInput = useRef<HTMLInputElement>(null);
   const [categories, setCategories] = useState<BuyinCollectionCategory[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState('');
+  const [loadError, setLoadError] = useFailureState('选品采集', true);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState('');
   const [retry, setRetry] = useState(0);

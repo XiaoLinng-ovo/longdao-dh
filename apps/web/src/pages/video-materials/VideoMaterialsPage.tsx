@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { advertisingEnabled } from '../../app/module-visibility';
 import { useEffect, useMemo, useState } from 'react';
@@ -13,6 +14,8 @@ import { useWorkflowDraft } from '../../app/useWorkflowDraft';
 import { defaultVideoMaterialsDraft } from '../../app/workflow-drafts';
 import { hasUnlinkedFissionSource, missingFissionProductMessage, videoReadiness } from '../../services/video-readiness';
 import { useVideoFavorites } from './useVideoFavorites';
+import { useOptionalPlatformState } from '../../app/usePlatformState';
+import type { VideoMarkResult } from '../../services/video-favorites-api';
 
 type ListVideos = (filters: VideoFilters & VideoListOptions) => Promise<VideoMaterial[]>;
 const noProductIds: string[] = [];
@@ -72,7 +75,14 @@ export function VideoMaterialsPage({
     ...defaultVideoMaterialsDraft, view: initialView, period: initialView === 'selected' ? '全部周期' : '近30天',
   });
   const { platform, sort, keyword, favoriteOnly, safeOnly, highScoreOnly, period, creatorLevel, duration, favorites: localFavorites, showImportedLibrary, view } = draft;
-  const favoriteState = useVideoFavorites(localFavorites, (favorites) => updateDraft({ favorites }));
+  const platformState=useOptionalPlatformState();
+  const notifySaved=(result:VideoMarkResult)=>{
+    const video=videos.find(item=>item.id===result.id);
+    platformState?.notify('已保存到资源中心'+(video && !videoReadiness(video).readyForFission?' · 原视频待入库':''),{duration:3500});
+  };
+  const favoriteState = useVideoFavorites(localFavorites, (favorites) => updateDraft({ favorites }), notifySaved);
+  const [localLikes,setLocalLikes]=useState<string[]>([]);
+  const likeState=useVideoFavorites(localLikes,setLocalLikes,notifySaved,'like');
   const { favorites } = favoriteState;
   useEffect(() => {
     if (searchKeyword !== undefined) updateDraft({ ...defaultVideoMaterialsDraft, favorites, keyword: searchKeyword, view: 'library', period: '全部周期' });
@@ -88,7 +98,7 @@ export function VideoMaterialsPage({
   const setDuration = (duration: string) => updateDraft({ duration });
   const [videos, setVideos] = useState<VideoMaterial[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('视频素材加载', true);
   const [preview, setPreview] = useState<VideoMaterial | null>(null);
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
@@ -236,6 +246,7 @@ export function VideoMaterialsPage({
       <div className="section-heading__actions">{onBulkDownload && <button type="button" className="btn outline small" disabled={bulkDownloadDisabled || Boolean(bulkDownloadProgress?.done)} onClick={onBulkDownload} data-testid="video.bulk-download">{bulkActionLabel}</button>}<label className="library-toggle"><input type="checkbox" checked={showImportedLibrary} onChange={(event) => updateDraft({ showImportedLibrary: event.target.checked })} /> 显示百应采集素材</label><span className="status red">已选 {selectedVideoIds.length} / 50</span></div>
     </div>
     {favoriteState.error && <div className="empty error" role="alert">{favoriteState.error} <button className="btn outline small" onClick={favoriteState.retry}>重试收藏同步</button></div>}
+    {likeState.error && <div className="empty error" role="alert">{likeState.error} <button className="btn outline small" onClick={likeState.retry}>重试喜欢同步</button></div>}
     {!loading && !error && hasSelectedProducts && <div className="empty" role="status" data-testid="video.match.summary">
       已选 {selectedProductIds.length} 个商品，{matchedProductCount} 个找到关联或候选素材，{unmatchedProductCount} 个暂无可用关联。
       {candidateVideoCount > 0 && <p>待核验候选素材：{candidateVideoCount} 条</p>}
@@ -248,7 +259,7 @@ export function VideoMaterialsPage({
         {matchingSelection && !approvedOnly && <p><button type="button" className="btn outline small" onClick={() => changeView('library')}>查看全部素材库</button></p>}
     </div>}
     {!loading && !error && !visibleVideos.length && <div className="empty" role="status">{matchingSelection ? '当前选中的商品暂无匹配的视频素材' : recreationMode ? '暂无可读取的参考视频，可返回复刻准备上传 MP4 文件' : '素材库暂无符合条件且有原视频链接的素材'}</div>}
-    <div className="video-grid" aria-busy={loading}>{pageVideos.map((video) => <VideoCard key={video.id} video={video} selected={selectedVideoIds.includes(video.id)} favorite={favorites.includes(video.id)} favoriteDisabled={favoriteState.loading || favoriteState.saving} onPreview={() => setPreview(video)} onFavorite={() => toggleFavorite(video.id)} onSelect={() => toggleSelected(video.id)} />)}</div>
+    <div className="video-grid" aria-busy={loading}>{pageVideos.map((video) => <VideoCard key={video.id} video={video} selected={selectedVideoIds.includes(video.id)} favorite={favorites.includes(video.id)} liked={likeState.favorites.includes(video.id)} likeDisabled={likeState.loading || likeState.saving} onLike={() => void likeState.toggle(video.id)} favoriteDisabled={favoriteState.loading || favoriteState.saving} onPreview={() => setPreview(video)} onFavorite={() => toggleFavorite(video.id)} onSelect={() => toggleSelected(video.id)} />)}</div>
     {totalPages > 1 && <nav className="video-pagination section-heading" aria-label="素材分页">
       <span>共 {visibleVideos.length} 条 · 第 {currentPage} / {totalPages} 页</span>
       <div className="section-heading__actions">
@@ -256,7 +267,7 @@ export function VideoMaterialsPage({
         <button type="button" className="btn outline small" aria-label="下一页素材" title="下一页素材" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)}><ChevronRight size={16} aria-hidden="true" /></button>
       </div>
     </nav>}
-    <div className="sticky-confirm"><span>已勾选 <b>{selectedVideoIds.length}</b> 个{recreationMode ? '参考视频' : '爆款视频'}{selectionRequiresVideoFile ? '，其中 ' + selectedLinkOnlyCount + ' 个尚未入库' : ''}</span>
+    <div className="sticky-confirm"><span>已勾选 <b>{selectedVideoIds.length}</b> 个{recreationMode ? '参考视频' : '爆款视频'}{selectionRequiresVideoFile ? '，其中 ' + selectedLinkOnlyCount + ' 个需要准备' : ''}</span>
       {showBulkPrimary
         ? <button className="btn primary" disabled={bulkDownloadDisabled || Boolean(bulkDownloadProgress?.done)} onClick={onBulkDownload} data-testid="video.bulk-download-footer">{bulkActionLabel}</button>
         : <button className="btn primary" disabled={confirmDisabled || (recreationMode && selectionRequiresVideoFile) || (!confirmWithoutSelection && (selectionRequiresProduct || !selectedVideoIds.length || loading || Boolean(error)))} onClick={() => onConfirm(videos.filter(video => selectedVideoIds.includes(video.id)))} data-testid="video.confirm">{readyConfirmLabel && selectedVideoIds.length > 0 && !selectionRequiresVideoFile ? readyConfirmLabel : confirmLabel}</button>}

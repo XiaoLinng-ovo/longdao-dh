@@ -12,6 +12,14 @@ function jsonResponse(body: unknown, status = 200, headers?: HeadersInit): Respo
 }
 
 describe('createServerAuth', () => {
+  it('does not accept the retired creator role from a stale server response', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
+      data: { id: 'legacy', email: 'legacy@example.test', displayName: 'Legacy', workspaceId: 'ws-1', role: 'creator' },
+      error: null,
+    }));
+    const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
+    await expect(auth.me()).resolves.toMatchObject({ role: null });
+  });
   it('maps the user returned by /api/auth/login without a second /me request', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
       data: { user: { id: 'u1', email: 'admin@longdao.local', displayName: 'Admin', role: 'platform_admin' }, workspaceId: 'ws-1' },
@@ -59,14 +67,14 @@ describe('createServerAuth', () => {
 
   it('uses login workspace and role returned by the login response', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
-      data: { user: { id: 'u2', email: 'creator@longdao.local', displayName: 'Creator', role: 'creator' }, workspaceId: 'ws-9' },
+      data: { user: { id: 'u2', email: 'operator@longdao.local', displayName: 'Operator', role: 'brand_operator' }, workspaceId: 'ws-9' },
       error: null,
     }));
 
     const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
 
-    await expect(auth.login('creator@longdao.local', 'secret')).resolves.toMatchObject({
-      workspaceId: 'ws-9', role: 'creator',
+    await expect(auth.login('operator@longdao.local', 'secret')).resolves.toMatchObject({
+      workspaceId: 'ws-9', role: 'brand_operator',
     });
   });
   it('保存登录响应中的 CSRF token，并在退出请求中自动携带', async () => {
@@ -93,14 +101,14 @@ describe('createServerAuth', () => {
       }, 200, { 'x-csrf-token': 'csrf-a' }))
       .mockResolvedValueOnce(jsonResponse({ data: { loggedOut: true }, error: null }))
       .mockResolvedValueOnce(jsonResponse({
-        data: { user: { id: 'u2', email: 'creator@longdao.local', displayName: 'Creator', role: 'creator' }, workspaceId: null },
+        data: { user: { id: 'u2', email: 'operator@longdao.local', displayName: 'Operator', role: 'brand_operator' }, workspaceId: null },
         error: null,
       }, 200, { 'x-csrf-token': 'csrf-b' }));
     const auth = createServerAuth({ baseUrl: 'https://api.longdao.test', fetchImpl: fetchMock as unknown as typeof fetch });
 
     await auth.login('admin@longdao.local', 'secret');
     await auth.logout();
-    await auth.login('creator@longdao.local', 'secret');
+    await auth.login('operator@longdao.local', 'secret');
 
     const [, secondLoginInit] = fetchMock.mock.calls[2];
     expect(new Headers(secondLoginInit?.headers).get('x-csrf-token')).toBeNull();

@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { query, withTransaction } from '../infrastructure/postgres.js';
-import { HttpError, audit, workspaceUser, uuidSchema } from '../infrastructure/http.js';
+import { HttpError, audit, platformUser, workspaceUser, uuidSchema } from '../infrastructure/http.js';
 import { ok } from '../types.js';
 import { aiCapabilities, capabilitySourceStatus, readPlatformCapabilities, validAiBaseUrl, type AiCapability, type CapabilityRow } from '../infrastructure/ai-providers/platform-config.js';
 import { workspaceCapabilitySources } from './platform-ai-sources.js';
-import { accountForWorkspace, grantCredits, requireActive } from './billing/service.js';
+import { protectLastAdmin } from './enterprise.js';
 
 type UserPolicyUpdate = {
   status?: 'active' | 'suspended';
@@ -22,7 +22,15 @@ const userFields = `
   p.video_generation_limit AS "videoGenerationLimit",
   COALESCE(p.video_generation_used, 0) AS "videoGenerationUsed",
   w.id AS "workspaceId", w.name AS "workspaceName",
-  COALESCE((SELECT m.role FROM memberships m WHERE m.user_id=u.id ORDER BY m.created_at LIMIT 1), 'brand_operator') AS role`;
+  COALESCE(w.role, 'brand_operator') AS role`;
+
+const userWorkspaceJoin = `LEFT JOIN LATERAL (
+  SELECT w.id, w.name, m.role FROM memberships m
+  JOIN workspaces w ON w.id=m.workspace_id
+  JOIN organizations o ON o.id=w.organization_id
+  WHERE m.user_id=u.id AND m.status='active' AND o.status='active'
+  ORDER BY m.created_at, m.id LIMIT 1
+) w ON true`;
 
 async function platformAdmin(request: Parameters<typeof workspaceUser>[0]) {
   return workspaceUser(request, ['platform_admin']);
@@ -32,10 +40,7 @@ async function getUser(userId: string) {
   const result = await query(`SELECT ${userFields}
     FROM users u
     LEFT JOIN user_access_policies p ON p.user_id=u.id
-    LEFT JOIN LATERAL (
-      SELECT w.id, w.name FROM memberships m JOIN workspaces w ON w.id=m.workspace_id
-      WHERE m.user_id=u.id ORDER BY m.created_at LIMIT 1
-    ) w ON true
+    ${userWorkspaceJoin}
     WHERE u.id=$1`, [userId]);
   return result?.rows[0];
 }
@@ -106,14 +111,11 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/v1/admin/users', async (request) => {
-    await platformAdmin(request);
+    await platformUser(request);
     const result = await query(`SELECT ${userFields}
       FROM users u
       LEFT JOIN user_access_policies p ON p.user_id=u.id
-      LEFT JOIN LATERAL (
-        SELECT w.id, w.name FROM memberships m JOIN workspaces w ON w.id=m.workspace_id
-        WHERE m.user_id=u.id ORDER BY m.created_at LIMIT 1
-      ) w ON true
+      ${userWorkspaceJoin}
       ORDER BY u.created_at DESC, u.id DESC`);
     return ok(request, { items: result?.rows ?? [] });
   });
@@ -127,23 +129,8 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance) {
       } },
     },
   }, async request => {
-    const actor = await platformAdmin(request);
-    const { userId } = request.params;
-    const { workspaceId, credits, reason, idempotencyKey } = request.body;
-    const created = await withTransaction(async client => {
-      const recipient = await client.query("SELECT 1 FROM memberships WHERE user_id=$1 AND workspace_id=$2 AND role<>'platform_admin' FOR SHARE", [userId, workspaceId]);
-      if (!recipient.rowCount || userId === actor.id) throw new HttpError(403, 'BILLING_RECIPIENT_INVALID', '只能向该工作空间的普通用户分配算力');
-      const account = await accountForWorkspace(client, workspaceId, true);
-      if (!account) throw new HttpError(404, 'BILLING_ACCOUNT_REQUIRED', '该组织尚未开通算力账户，请先由计费管理员开户');
-      requireActive(account);
-      const key = `admin-gift:${userId}:${idempotencyKey}`;
-      const previous = (await client.query('SELECT total FROM billing_grants WHERE organization_id=$1 AND source_key=$2', [account.organizationId, key])).rows[0];
-      if (previous && previous.total !== credits) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT');
-      const added = await grantCredits(client, { organizationId: account.organizationId, workspaceId, actorId: actor.id, credits, kind: 'gift', key, note: reason.trim() });
-      if (added) await audit(client, workspaceId, actor.id, 'billing.gift.issue', 'user', userId, request.requestId);
-      return added;
-    });
-    return ok(request, { created });
+    await platformUser(request);
+    throw new HttpError(410, 'CREDIT_ALLOCATION_RETIRED', '已改为全功能时长订阅，不再分配或扣除算力点数');
   });
 
   app.patch<{ Params: { userId: string }; Body: UserPolicyUpdate }>('/api/v1/admin/users/:userId', {
@@ -162,12 +149,14 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance) {
       },
     },
   }, async (request) => {
-    const actor = await platformAdmin(request);
+    const actor = await platformUser(request);
     const body = request.body ?? {};
     if (request.params.userId === actor.id && (body.status === 'suspended' || body.canUsePlatform === false)) {
       throw new HttpError(400, 'ADMIN_SELF_DISABLE_DENIED', '不能停用当前管理员账号');
     }
     const updated = await withTransaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(86718672)');
+      if(body.status==='suspended'||body.canUsePlatform===false) await protectLastAdmin(client,request.params.userId);
       const found = await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [request.params.userId]);
       if (!found.rowCount) throw new HttpError(404, 'USER_NOT_FOUND', '用户不存在');
       await client.query(`INSERT INTO user_access_policies(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING`, [request.params.userId]);
@@ -196,7 +185,7 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/v1/admin/ai-config', async (request) => {
-    await platformAdmin(request);
+    await platformUser(request);
     const result = await query<{ baseUrl: string; apiKey: string | null; model: string | null; enabled: boolean }>(
       `SELECT base_url AS "baseUrl", api_key AS "apiKey", model, enabled FROM platform_ai_config WHERE id=true`,
     );
@@ -211,7 +200,7 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance) {
       } },
     },
   }, async (request) => {
-    const actor = await platformAdmin(request);
+    const actor = await platformUser(request);
     const baseUrl = request.body.baseUrl?.trim().replace(/\/+$/, '') ?? '';
     const model = request.body.model?.trim() ?? '';
     if (!baseUrl || !model) throw new HttpError(400, 'INVALID_AI_CONFIG', 'Base URL 和模型不能为空');

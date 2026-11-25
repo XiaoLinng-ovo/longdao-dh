@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BuyinCollectionOverview, Product, ProductFilters, ProductSelectionCategories, ProductSelectionFilterOptions, ProductSelectionPage as ProductSelectionPageResult, ProductSelectionSnapshot } from '../../features/workspace/types';
@@ -12,6 +13,12 @@ import { useWorkflowDraft } from '../../app/useWorkflowDraft';
 import { defaultProductSelectionDraft } from '../../app/workflow-drafts';
 import { BuyinCollectionDialog } from './BuyinCollectionDialog';
 import type { BuyinCollectionCategory, BuyinCollectionConfig } from '../../features/workspace/types';
+import { SelectionSnapshotReview } from './SelectionSnapshotReview';
+import { useOptionalPlatformState } from '../../app/usePlatformState';
+import { useOptionalAuthSession } from '../../features/auth/auth-session';
+import { useGlobalStore } from '../../app/providers/global-store';
+import './snapshot-review.css';
+import { watchSnapshotArchive } from '../../app/useSnapshotArchiveNotifications';
 
 type ProductSelectionListResult = ProductSelectionPageResult | Product[];
 type ProductList = (filters: ProductFilters & { page?: number; pageSize?: number }) => Promise<ProductSelectionListResult>;
@@ -60,6 +67,7 @@ function collectionProgressLabel(overview: BuyinCollectionOverview | undefined) 
 }
 
 export interface ProductSelectionPageProps {
+  snapshotId?:string;
   searchKeyword?: string;
   selectedProductIds: string[];
   listProducts?: ProductList;
@@ -119,7 +127,13 @@ function mergeCategoryOptions(
   };
 }
 
-export function ProductSelectionPage({ searchKeyword, selectedProductIds, listProducts, buyinCollections: injectedBuyinCollections, onSelectedProductIdsChange, onApplySnapshot, onConfirm }: ProductSelectionPageProps) {
+export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProductIds, listProducts, buyinCollections: injectedBuyinCollections, onSelectedProductIdsChange, onApplySnapshot, onConfirm }: ProductSelectionPageProps) {
+  const platformState=useOptionalPlatformState(),auth=useOptionalAuthSession();
+  const workspaceId=useGlobalStore(store=>store.currentWorkspace?.id);
+  const scope=JSON.stringify([auth?.session?.id,auth?.session?.workspaceId,workspaceId]);
+  const live=useRef(true),activeScope=useRef(scope);activeScope.current=scope;
+  useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
+  const [review,setReview]=useState<{id:string;scope:string;watch:boolean;ready:number}|null>(snapshotId?{id:snapshotId,scope,watch:false,ready:0}:null);
   const [draft, updateDraft] = useWorkflowDraft('productSelection', defaultProductSelectionDraft);
   const { selectionMode, industry, category, subcategory, leafCategory, keyword, period, leaderboard, priceRange, page } = draft;
   const setIndustry = (industry: string) => updateDraft({ industry, page: 1 });
@@ -140,7 +154,7 @@ export function ProductSelectionPage({ searchKeyword, selectedProductIds, listPr
   };
   const [categories, setCategories] = useState<ProductSelectionCategories>();
   const [categoriesLoading, setCategoriesLoading] = useState(true);
-  const [categoriesError, setCategoriesError] = useState('');
+  const [categoriesError, setCategoriesError] = useFailureState('选品操作', true);
   const [categoriesReloadKey, setCategoriesReloadKey] = useState(0);
   const [productsReloadKey, setProductsReloadKey] = useState(0);
   const [products, setProducts] = useState<Product[]>([]);
@@ -150,18 +164,23 @@ export function ProductSelectionPage({ searchKeyword, selectedProductIds, listPr
   const [fallbackReason, setFallbackReason] = useState('');
   const [emptyReason, setEmptyReason] = useState<ProductSelectionPageResult['emptyReason']>();
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('选品操作', true);
   const [savingSnapshot, setSavingSnapshot] = useState(false);
   const [snapshotSaved, setSnapshotSaved] = useState(false);
   const [snapshots, setSnapshots] = useState<ProductSelectionSnapshot[]>([]);
   const [snapshotsLoading, setSnapshotsLoading] = useState(false);
-  const [snapshotsError, setSnapshotsError] = useState('');
+  const [snapshotsError, setSnapshotsError] = useFailureState('选品操作', true);
+  useEffect(()=>{
+    setSnapshots([]);setSnapshotsError('');setSnapshotsLoading(false);
+    setSavingSnapshot(false);setSnapshotSaved(false);
+    setReview(snapshotId?{id:snapshotId,scope,watch:false,ready:0}:null);
+  },[scope,snapshotId]);
   const [selectAllLoading, setSelectAllLoading] = useState(false);
-  const [selectAllError, setSelectAllError] = useState('');
+  const [selectAllError, setSelectAllError] = useFailureState('选品操作', true);
   const [selectedAllScope, setSelectedAllScope] = useState<{ key: string; productIds: string[] } | null>(null);
   const [collectionOverview, setCollectionOverview] = useState<BuyinCollectionOverview>();
   const [collectionLoading, setCollectionLoading] = useState(false);
-  const [collectionError, setCollectionError] = useState('');
+  const [collectionError, setCollectionError] = useFailureState('选品操作', true);
   const [collectionReloadKey, setCollectionReloadKey] = useState(0);
   const [collectionDialogOpen, setCollectionDialogOpen] = useState(false);
   const productSelectionApi = (apiClient as typeof apiClient & { productSelection?: ProductSelectionFilterOptionsApi }).productSelection;
@@ -342,18 +361,27 @@ export function ProductSelectionPage({ searchKeyword, selectedProductIds, listPr
     setSavingSnapshot(true);
     setSnapshotSaved(false);
     try {
-      await apiClient.selectionSnapshots.create({ name: `选品快照 ${new Date().toLocaleString('zh-CN', { hour12: false })}`, productIds: selectedProductIds, filters: { ...filters }, sourcePeriod: period });
+      const saved = await apiClient.selectionSnapshots.create({ name: `选品快照 ${new Date().toLocaleString('zh-CN', { hour12: false })}`, productIds: selectedProductIds, filters: { ...filters }, sourcePeriod: period });
+      if (!live.current || activeScope.current!==scope) return;
+      if (saved.id && saved.resourceCenter) {
+        const globallyWatched=saved.resourceCenter.pending>0 && watchSnapshotArchive({id:saved.id,scope,ready:saved.resourceCenter.ready});
+        setReview({id:saved.id,scope,watch:!globallyWatched,ready:saved.resourceCenter.ready});
+        const receipt=saved.resourceCenter;
+        const parts=[receipt.ready ? receipt.ready+' 张图片已保存到资源中心' : '',receipt.pending ? receipt.pending+' 张图片正在归档到资源中心' : '',receipt.missing ? receipt.missing+' 个商品无有效主图' : ''].filter(Boolean);
+        platformState?.notify('快照已保存，'+(parts.join('，')||'暂无可归档图片'),{duration:3500});
+      }
       setSnapshotSaved(true);
       await loadSnapshots();
       logOperation('product.snapshot.save', `count=${selectedProductIds.length}`);
-    } catch { setError('选品快照保存失败，请稍后重试。'); } finally { setSavingSnapshot(false); }
+    } catch { if(live.current && activeScope.current===scope)setError('选品快照保存失败，请稍后重试。'); }
+    finally { if(live.current && activeScope.current===scope)setSavingSnapshot(false); }
   };
   const loadSnapshots = async () => {
     setSnapshotsLoading(true);
     setSnapshotsError('');
-    try { setSnapshots((await apiClient.selectionSnapshots.list()).slice(0, 5)); }
-    catch { setSnapshotsError('选品快照暂时无法加载，请稍后重试。'); }
-    finally { setSnapshotsLoading(false); }
+    try { const items=(await apiClient.selectionSnapshots.list()).slice(0,5);if(live.current && activeScope.current===scope)setSnapshots(items); }
+    catch { if(live.current && activeScope.current===scope)setSnapshotsError('选品快照暂时无法加载，请稍后重试。'); }
+    finally { if(live.current && activeScope.current===scope)setSnapshotsLoading(false); }
   };
   const resetCategory = () => {
     setIndustry('全部行业');
@@ -490,8 +518,9 @@ export function ProductSelectionPage({ searchKeyword, selectedProductIds, listPr
       : emptyReason === 'no_data' ? '当前可见商品库尚未采集或导入商品，请联系管理员补充数据。'
       : emptyReason === 'no_match' ? `当前${selectionMode === 'merchant' ? '商家' : '达人'}选品 · ${period}没有匹配商品，请清除关键词、类目或 GMV 条件。` : undefined} products={products} selectionMode={selectionMode} selectedProductIds={selectedProductIds} period={period} leaderboard={leaderboard} loading={loading} error={error} fallback={fallback} fallbackReason={fallbackReason} total={total} page={page} totalPages={totalPages} onPageChange={setPage} onToggleProduct={toggleProduct} />
     <OperationProgress active={savingSnapshot || snapshotsLoading || selectAllLoading} title={savingSnapshot ? '正在保存选品快照' : snapshotsLoading ? '正在加载选品快照' : '正在读取当前榜单全部商品'} />
-    <section className="snapshot-panel"><div className="inline-actions"><strong>选品快照</strong><button type="button" className="btn outline" onClick={loadSnapshots} disabled={snapshotsLoading}>{snapshots.length ? '刷新优选快照' : '加载优选快照'}</button></div>{snapshotsError && <div className="empty error" role="alert">{snapshotsError}</div>}{snapshots.length > 0 && <div className="tag-list">{snapshots.map((snapshot) => <button key={snapshot.id} type="button" className="tag" onClick={() => changeSelection(snapshot.productIds)}>{snapshot.name ?? snapshot.createdAt} · {snapshot.productIds.length} 个商品</button>)}{onApplySnapshot && snapshots.map((snapshot) => <button key={`apply-${snapshot.id}`} type="button" className="tag primary" onClick={() => onApplySnapshot(snapshot.productIds)} data-testid={`product.snapshot.apply.${snapshot.id}`}>进入素材推荐 · {snapshot.productIds.length} 个商品</button>)}</div>}</section>
+    <section className="snapshot-panel"><div className="inline-actions"><strong>选品快照</strong><button type="button" className="btn outline" onClick={loadSnapshots} disabled={snapshotsLoading}>{snapshots.length ? '刷新优选快照' : '加载优选快照'}</button></div>{snapshotsError && <div className="empty error" role="alert">{snapshotsError}</div>}{snapshots.length > 0 && <div className="tag-list">{snapshots.map((snapshot) => <button key={snapshot.id} type="button" className="tag" onClick={() => {changeSelection(snapshot.productIds);setReview({id:snapshot.id,scope,watch:false,ready:0});}}>{snapshot.name ?? snapshot.createdAt} · {snapshot.productIds.length} 个商品</button>)}{onApplySnapshot && snapshots.map((snapshot) => <button key={`apply-${snapshot.id}`} type="button" className="tag primary" onClick={() => onApplySnapshot(snapshot.productIds)} data-testid={`product.snapshot.apply.${snapshot.id}`}>进入素材推荐 · {snapshot.productIds.length} 个商品</button>)}</div>}</section>
     {selectAllError && <div className="empty error" role="alert">{selectAllError}</div>}
+    {review && review.scope===scope && <SelectionSnapshotReview key={scope+review.id} id={review.id} scope={scope} initialReady={review.ready} watch={review.watch} onSelect={changeSelection} onApply={onApplySnapshot}/>}
     <ProductConfirmBar selectedCount={selectedProductIds.length} saving={savingSnapshot} snapshotSaved={snapshotSaved} allSelected={allSelectedForCurrentLeaderboard} selectAllLoading={selectAllLoading} selectAllDisabled={loading || Boolean(error) || total === 0} onSelectAll={selectAllCurrentLeaderboard} onClearSelection={clearSelection} onSaveSnapshot={saveSnapshot} onConfirm={onConfirm} />
   </div>;
 }

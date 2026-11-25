@@ -1,4 +1,7 @@
 import type { Job } from 'bullmq';
+import {deliverAppealNotification} from '../modules/generation-appeals.js';
+import { repairResourceGenerationEvent } from '../modules/resource-center-recovery.js';
+import { outboxTopics, outboxEventTypes } from '../infrastructure/outbox/events.js';
 import { isDatabaseConfigured, withTransaction } from '../infrastructure/postgres.js';
 import {
   getOutboxEvent,
@@ -14,7 +17,7 @@ export type OutboxDispatchPayload = {
   workspaceId?: unknown;
 };
 
-export type OutboxHandler = (event: OutboxEvent) => Promise<void>;
+export type OutboxHandler = (event: OutboxEvent) => Promise<void | { action: 'published' | 'deferred' | 'dead' }>;
 
 /**
  * 下游处理器注册表。
@@ -23,11 +26,17 @@ export type OutboxHandler = (event: OutboxEvent) => Promise<void>;
  * 后续接入分析、通知、归因等服务时再注册对应处理器即可，不影响主链路。
  */
 const handlers = new Map<string, OutboxHandler>();
+handlers.set('appeal-notifications:appeal.updated',deliverAppealNotification);
+handlers.set(outboxTopics.resourceCenter+':'+outboxEventTypes.resourceGenerationIndexRequested,async event=>{
+  const status=await repairResourceGenerationEvent(event.workspaceId,event.id);
+  // This projection owns its retries and status transitions, including Redis-free recovery.
+  return {action:status==='repaired' || status==='skipped' ? 'published' : status==='dead' ? 'dead' : 'deferred'};
+});
 handlers.set('generation-tasks:generation.requested', async event => {
   const taskId = event.payload?.taskId;
   if (typeof taskId !== 'string') throw new Error('Generation outbox taskId required');
-  const task = (await query<{ id: string; workspaceId: string; type: string; retryCount: number; provider: string | null; model: string | null; promptVersion: string | null }>(
-    `SELECT id,workspace_id AS "workspaceId",task_type AS type,retry_count AS "retryCount",provider,model,prompt_version AS "promptVersion"
+  const task = (await query<{ id: string; workspaceId: string; type: string; retryCount: number; executionRecoveries: number; provider: string | null; model: string | null; promptVersion: string | null }>(
+    `SELECT id,workspace_id AS "workspaceId",task_type AS type,retry_count AS "retryCount",execution_recoveries AS "executionRecoveries",provider,model,prompt_version AS "promptVersion"
      FROM generation_tasks WHERE id=$1 AND workspace_id=$2 AND status='queued'
        AND NOT EXISTS(SELECT 1 FROM fission_batch_tasks bt WHERE bt.task_id=generation_tasks.id AND NOT bt.dispatched)`, [taskId, event.workspaceId]))?.rows[0];
   if (task) await enqueueGenerationTask(task);
@@ -66,8 +75,10 @@ export async function processOutboxDispatchJob(job: Job<OutboxDispatchPayload>) 
 
   try {
     const handler = handlers.get(`${event.topic}:${event.eventType}`);
-    if (handler) {
-      await handler(event);
+    const disposition = handler ? await handler(event) : undefined;
+    if (disposition) {
+      if (disposition.action === 'published') await job.updateProgress(100);
+      return {action:disposition.action,eventId:event.id,topic:event.topic,eventType:event.eventType,handled:true};
     }
     await withTransaction(async (client) => {
       await markOutboxEventPublished(client, event.id, event.workspaceId);

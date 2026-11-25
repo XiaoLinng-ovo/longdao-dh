@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 
-type VideoRequestConfig = { model: string; baseUrl: string; size: string };
+type VideoRequestConfig = { model: string; baseUrl: string; size: string; audioMode?: 'model-native' };
 
 export function isLongdaoSeedance(config: Pick<VideoRequestConfig, 'model' | 'baseUrl'>) {
   try {
@@ -9,10 +9,13 @@ export function isLongdaoSeedance(config: Pick<VideoRequestConfig, 'model' | 'ba
 }
 
 export function videoRequestSpec(config: VideoRequestConfig) {
-  if (!isLongdaoSeedance(config)) return null;
+  if (!isLongdaoSeedance(config)) {
+    if (config.audioMode === 'model-native') throw Object.assign(new Error('当前视频连接尚未验证原生音频能力，请使用受支持的 Seedance 网关配置；不会自动改用独立配音'), { code: 'VIDEO_NATIVE_AUDIO_UNSUPPORTED' });
+    return null;
+  }
   const ratio = config.size === '720x1280' ? '9:16' : config.size === '1280x720' ? '16:9' : null;
   if (!ratio) throw new Error('Seedance gateway requires a supported 720p video size');
-  return { resolution: '720p', ratio, operation: 'image-to-video', generateAudio: false } as const;
+  return { resolution: '720p', ratio, operation: 'image-to-video', generateAudio: config.audioMode === 'model-native' } as const;
 }
 
 export async function validateSeedanceReference(reference: Buffer) {

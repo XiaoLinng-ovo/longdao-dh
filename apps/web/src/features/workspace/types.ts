@@ -117,6 +117,7 @@ export interface BuyinCollectionOverview {
 }
 
 export interface ProductSelectionSnapshot {
+  resourceCenter?: {saved:boolean;ready:number;pending:number;missing:number;failed:number};
   id: string;
   workspaceId: string;
   name: string | null;
@@ -167,7 +168,7 @@ export interface VideoListOptions {
 
 export interface VideoMaterial {
   id: string;
-  ingestState?: 'workspace_ready' | 'shared_preview' | 'not_ready';
+  ingestState?: 'workspace_ready' | 'workspace_linked' | 'shared_ready' | 'shared_preview' | 'not_ready';
   assetId?: string;
   originalSourceUrl?: string;
   previewUrl?: string;
@@ -198,6 +199,7 @@ export interface VideoMaterial {
   copyrightStatus?: 'safe' | 'review' | 'risk' | 'unknown';
   copyrightHint?: string;
   scriptHooks?: string[];
+  generationBasis?: { audioSource: 'model-native' | 'tts'; storyboardRevision?: number; confirmedAt?: string; scriptValidation: 'passed' | 'human-approved' | 'not-requested' | 'warning' | 'unknown'; checkWarnings?: {code:string;shotIndex:number;stage:string}[]; visualValidation: 'not-assessed' };
   spokenScript?: string;
   publishCopy?: string;
   /** Selected platform records linked to this source material; source productId is preserved. */
@@ -504,6 +506,7 @@ export interface GenerationTask {
   providerResult?: unknown;
   videoAttempt?: { model: string; sourceName?: string | null; sourceRevision?: number | null; stage: string; httpStatus?: number; upstreamCode?: string; upstreamRequestId?: string } | null;
   videoConfigurationUpdated?: boolean;
+  nativeShotsAvailable?: boolean;
   costAmount?: number;
   costCurrency?: string;
   errorCode?: string;
@@ -671,7 +674,7 @@ export interface PlatformAiConfig {
   hasApiKey: boolean;
   apiKeyMasked: string;
 }
-export type PlatformAiCapability = 'storyboard' | 'video_analysis' | 'video_generation' | 'transcription' | 'speech' | 'transcript_proofread';
+export type PlatformAiCapability = 'storyboard' | 'video_analysis' | 'video_generation' | 'transcription' | 'speech' | 'transcript_proofread' | 'reference_image_edit';
 export interface PlatformAiModelSource {
   id: string;
   name: string;
@@ -1138,7 +1141,7 @@ export interface AiModelConnectionTestResult {
   modelCount: number;
 }
 
-export type WorkspaceRole = 'brand_operator' | 'creator' | 'reviewer' | 'agency_operator' | 'platform_admin';
+export type WorkspaceRole = 'brand_operator' | 'reviewer' | 'agency_operator' | 'platform_admin';
 
 export interface WorkspaceMember {
   id: string;

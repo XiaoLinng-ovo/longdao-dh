@@ -30,6 +30,16 @@ test('failure diagnostics redact secrets and retain only allowlisted diagnostic 
   assert.ok(!JSON.stringify(result).includes('private-'));
 });
 
+test('native diagnostics retain hashes and categories but omit private speech and OCR text from shared logs',()=>{
+  const result=taskFailureRecord({source:'generation:native-media',taskId:'fixture',error:new Error('Mismatch'),details:{
+    mismatchKind:'extra-content',reviewRequired:true,expectedTextSha256:'expected-hash',actualTextSha256:'actual-hash',
+    generatedAssetId:'cached-asset',sourceSha256:'source-hash',detectedTextCount:1,ocrModel:'rapidocr-zh',
+    expectedText:'private-script',actualText:'private-transcript',transcriptSegmentsJson:'private-segments',detectedTextJson:'private-ocr',
+  }});
+  assert.equal(result.details.mismatchKind,'extra-content');assert.equal(result.details.generatedAssetId,'cached-asset');
+  assert.equal(result.details.detectedTextCount,1);assert.ok(!JSON.stringify(result).includes('private-'));
+});
+
 test('concurrent file appends rotate without losing records', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'task-failure-files-'));
   try {

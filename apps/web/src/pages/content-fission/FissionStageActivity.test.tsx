@@ -90,6 +90,23 @@ describe('模块内任务进度', () => {
     expect(document.querySelector('.loading-progress')).toHaveAttribute('data-active','false');
   });
 
+  it('可降级的参考分析不显示为生成失败或泄露内部错误', () => {
+    render(<FissionStageActivity stage="transcript" state={{tasks:[{
+      id:'reference',status:'degraded',progress:60,error:'private diagnostic',errorCode:'SHOT_MATCH_INVALID',
+      referenceAnalysis:{status:'unavailable',basis:'product-only',warnings:['REFERENCE_OUTPUT_UNAVAILABLE']},
+    }]}} />);
+    expect(screen.getByRole('status')).toHaveTextContent('参考资料不足，已按商品资料继续创作');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText('private diagnostic')).not.toBeInTheDocument();
+    expect(document.querySelector('.stage-spinner')).toBeNull();
+  });
+  it('已回传镜头的本地处理异常不再声称视频未生成',()=>{
+    render(<FissionStageActivity stage="generate" state={{tasks:[{id:'local',status:'failed',progress:20,progressInfo:{kind:'units',stage:'校验视频',completed:1,total:5,unit:'步'},errorCode:'ORIGINAL_NATIVE_EXACT_DURATION_CONFLICT',error:'严格定长与完整原声冲突'}]}}/>);
+    expect(screen.getByRole('status')).toHaveTextContent('镜头已生成，后期处理待完成');
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow','20');
+    expect(screen.getByRole('alert')).toHaveTextContent('严格定长与完整原声冲突');
+  });
+
   it('依赖失败导致取消也立即显示原因，不伪装为排队', () => {
     render(<FissionStageActivity stage="storyboard" state={{tasks:[
       {id:'board',status:'cancelled',progress:0,errorCode:'REFERENCE_DEPENDENCY_FAILED',error:'参考理解失败，脚本未执行'},

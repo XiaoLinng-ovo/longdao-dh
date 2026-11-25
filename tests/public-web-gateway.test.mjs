@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const listen = server => new Promise(resolvePort => server.listen(0, '127.0.0.1', () => resolvePort(server.address().port)));
@@ -94,4 +96,26 @@ test('public gateway isolates assets and streams API status, cookies and ranges'
 });
 
 function processExec() { return globalThis.process.execPath; }
+
+test('explicit release serves missing old chunks only from the previous assets directory', async t => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'gateway-release-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const current = resolve(directory, 'current'), previous = resolve(directory, 'previous');
+  await mkdir(resolve(current, 'assets'), { recursive: true });
+  await mkdir(resolve(previous, 'assets'), { recursive: true });
+  await writeFile(resolve(current, 'index.html'), '<html>current</html>');
+  await writeFile(resolve(previous, 'assets/old-abcdefgh.js'), 'console.log("old");');
+  await writeFile(resolve(previous, 'private.txt'), 'must not be served');
+  const port = await freePort();
+  const child = spawn(processExec(), ['scripts/serve-public-web.mjs'], { cwd: root, windowsHide: true,
+    env: { ...globalThis.process.env, PUBLIC_WEB_PORT: String(port), PUBLIC_WEB_DIST: current, PUBLIC_WEB_PREVIOUS_DIST: previous },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  t.after(async () => { if (child.exitCode === null) { child.send({ type: 'public-test:shutdown' }); await once(child, 'exit'); } });
+  const base = 'http://127.0.0.1:' + port;
+  await ready(base);
+  assert.equal(await (await fetch(base + '/assets/old-abcdefgh.js')).text(), 'console.log("old");');
+  assert.equal((await fetch(base + '/private.txt')).status, 404);
+  assert.equal((await fetch(base + '/assets/missing.js')).status, 404);
+  assert.equal(await (await fetch(base)).text(), '<html>current</html>');
+});
 

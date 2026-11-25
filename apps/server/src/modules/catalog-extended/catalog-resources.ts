@@ -3,6 +3,7 @@ import { query, withTransaction } from '../../infrastructure/postgres.js';
 import { HttpError, workspaceUser, writerRoles, uuidSchema, idParams, pageProperties, pageResult, audit } from '../../infrastructure/http.js';
 import { ok } from '../../types.js';
 import { PageQuery } from './shared.js';
+import { freezeSnapshotProducts, snapshotArchiveItems } from '../selection-snapshot-archive.js';
 
 const categoryFields = `id, workspace_id AS "workspaceId", parent_id AS "parentId", name, slug, level,
   sort_order AS "sortOrder", status, created_at AS "createdAt", updated_at AS "updatedAt"`;
@@ -157,13 +158,14 @@ export async function registerCatalogExtendedResourceRoutes(app: FastifyInstance
     return ok(request, outcome);
   });
 
-  app.get<{ Querystring: ListQuery }>('/api/v1/selection-snapshots', { schema: { querystring: { type: 'object', additionalProperties: false, properties: { ...pageProperties } } } }, async (request) => {
+  app.get<{ Querystring: ListQuery & {mine?:boolean} }>('/api/v1/selection-snapshots', { schema: { querystring: { type: 'object', additionalProperties: false, properties: { ...pageProperties, mine:{type:'boolean'} } } } }, async (request) => {
     const user = await workspaceUser(request);
     const { page = 1, pageSize = 20 } = request.query;
     const result = await withTransaction(async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const count = await client.query('SELECT count(*) FROM selection_snapshots WHERE workspace_id=$1', [user.workspaceId]);
-      const rows = await client.query(`SELECT ${snapshotFields} FROM selection_snapshots WHERE workspace_id=$1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`, [user.workspaceId, pageSize, (page - 1) * pageSize]);
+      const owner=request.query.mine?user.id:null;
+      const count = await client.query('SELECT count(*) FROM selection_snapshots WHERE workspace_id=$1 AND ($2::uuid IS NULL OR created_by=$2)', [user.workspaceId,owner]);
+      const rows = await client.query(`SELECT ${snapshotFields} FROM selection_snapshots WHERE workspace_id=$1 AND ($4::uuid IS NULL OR created_by=$4) ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`, [user.workspaceId, pageSize, (page - 1) * pageSize,owner]);
       return pageResult(rows.rows, Number(count.rows[0].count), page, pageSize);
     });
     return ok(request, result);
@@ -172,18 +174,21 @@ export async function registerCatalogExtendedResourceRoutes(app: FastifyInstance
   app.post<{ Body: SnapshotBody }>('/api/v1/selection-snapshots', { schema: { body: snapshotCreateSchema } }, async (request, reply) => {
     const user = await workspaceUser(request, writerRoles);
     const body = request.body;
-    const productIds = body.productIds ?? [];
+    const productIds = [...new Set(body.productIds ?? [])];
     const outcome = await withTransaction(async (client) => {
+      let frozenProducts: {id:string;title:string;metadata:Record<string,unknown>}[] = [];
       if (productIds.length) {
-        const products = await client.query('SELECT id FROM products WHERE workspace_id=$1 AND id = ANY($2::uuid[]) AND status=$3 FOR SHARE', [user.workspaceId, productIds, 'active']);
+        const products = await client.query<{id:string;title:string;metadata:Record<string,unknown>}>('SELECT * FROM products WHERE workspace_id=$1 AND id = ANY($2::uuid[]) AND status=$3 FOR SHARE', [user.workspaceId, productIds, 'active']);
         if (products.rowCount !== productIds.length) throw new HttpError(400, 'INVALID_PRODUCT_IDS', 'One or more productIds do not exist in this workspace');
+        frozenProducts = products.rows;
       }
       const result = await client.query(`INSERT INTO selection_snapshots(workspace_id,name,product_ids,filters,source_period,created_by)
         VALUES($1,$2,$3::uuid[],$4::jsonb,$5,$6) RETURNING ${snapshotFields}`,
         [user.workspaceId, body.name ?? null, productIds, JSON.stringify(body.filters ?? {}), body.sourcePeriod ?? null, user.id]);
       const snapshot = result.rows[0];
+      const resourceCenter = await freezeSnapshotProducts(client,user.workspaceId,user.id,snapshot.id,frozenProducts);
       await audit(client, user.workspaceId, user.id, 'selection_snapshot.create', 'selection_snapshot', snapshot.id, request.requestId);
-      return snapshot;
+      return {...snapshot,resourceCenter};
     });
     reply.code(201);
     return ok(request, outcome);
@@ -193,6 +198,19 @@ export async function registerCatalogExtendedResourceRoutes(app: FastifyInstance
     const user = await workspaceUser(request);
     const result = await query(`SELECT ${snapshotFields} FROM selection_snapshots WHERE id=$1 AND workspace_id=$2`, [request.params.id, user.workspaceId]);
     if (!result?.rows[0]) throw new HttpError(404, 'SELECTION_SNAPSHOT_NOT_FOUND');
-    return ok(request, result.rows[0]);
+    return ok(request, {...result.rows[0],items:await snapshotArchiveItems(request.params.id,user.workspaceId)});
+  });
+
+  app.post<{ Params: {id:string} }>('/api/v1/selection-snapshots/:id/retry-images', {schema:{params:idParams}}, async request=>{
+    const user=await workspaceUser(request,writerRoles);
+    await withTransaction(async client=>{
+      const snapshot=await client.query('SELECT 1 FROM selection_snapshots WHERE id=$1 AND workspace_id=$2 AND created_by=$3 FOR SHARE',
+        [request.params.id,user.workspaceId,user.id]);
+      if (!snapshot.rowCount) throw new HttpError(404,'SELECTION_SNAPSHOT_NOT_FOUND');
+      await client.query(`UPDATE selection_snapshot_items SET archive_status='pending',archive_attempts=0,
+        archive_error=NULL,archive_next_at=now(),updated_at=now() WHERE snapshot_id=$1 AND archive_status='failed'`,[request.params.id]);
+      await audit(client,user.workspaceId,user.id,'selection_snapshot.retry_images','selection_snapshot',request.params.id,request.requestId);
+    });
+    return ok(request,{queued:true});
   });
 }

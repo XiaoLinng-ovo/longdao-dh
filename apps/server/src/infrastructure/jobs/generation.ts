@@ -1,17 +1,17 @@
 import { getQueue } from './queues.js';
 import { withTransaction } from '../postgres.js';
 
-export function generationJobId(taskId: string, retryCount = 0): string {
-  return `generation-task-${taskId}-attempt-${retryCount}`;
+export function generationJobId(taskId: string, retryCount = 0, executionRecoveries = 0): string {
+  return `generation-task-${taskId}-attempt-${retryCount}${executionRecoveries ? '-recovery-' + executionRecoveries : ''}`;
 }
 
 export async function enqueueGenerationTask(task: {
-  id: string; workspaceId: string; type: string; retryCount?: number;
+  id: string; workspaceId: string; type: string; retryCount?: number; executionRecoveries?: number;
   provider?: string | null; model?: string | null; promptVersion?: string | null;
 }) {
   const queue = getQueue('generation');
   if (!queue) throw new Error('GENERATION_QUEUE_NOT_CONFIGURED');
-  const jobId = generationJobId(task.id, task.retryCount);
+  const jobId = generationJobId(task.id, task.retryCount, task.executionRecoveries);
   const existing = await queue.getJob(jobId);
   if (existing) {
     const state = await existing.getState();

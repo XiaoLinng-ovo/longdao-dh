@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { query } from './postgres.js';
-import { HttpError } from './http.js';
+import { HttpError, workspaceUser } from './http.js';
 import { getSessionUser } from './session.js';
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -38,6 +38,7 @@ function normalizePath(url: string) {
 export async function idempotencyPreHandler(request: FastifyRequest, reply: FastifyReply) {
   const key = request.headers['idempotency-key'];
   if (!key || typeof key !== 'string' || !WRITE_METHODS.has(request.method) || !request.url.startsWith('/api/v1/')) return;
+  if(request.url.startsWith('/api/v1/fission-batches'))await workspaceUser(request);
 
   if (key.length < 1 || key.length > 128) throw new HttpError(400, 'INVALID_IDEMPOTENCY_KEY');
 

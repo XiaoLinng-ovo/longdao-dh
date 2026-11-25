@@ -2,7 +2,7 @@ import { VideoDownloadPanel, useVideoDownloadFlow } from '../pages/video-materia
 import { downloadBatchState, sameDownloadSelection } from '../services/video-download-state';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { originalFissionApi } from '../services/fission-pipeline-api';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { lazy, useEffect, useRef, useState } from 'react';
 const ContentFissionPage = lazy(() => import('../pages/content-fission/ContentFissionPage').then(module => ({ default: module.ContentFissionPage })));
 const FissionBatchWorkspace = lazy(() => import('../pages/content-fission/FissionBatchWorkspace').then(module => ({ default: module.FissionBatchWorkspace })));
@@ -57,7 +57,7 @@ export function ProductRoute({ state, patch, notify, startAction, finishAction }
     patch({ selectedProductIds: ids, ...(!unchanged || scopeChanged ? { selectedVideoIds: [], approved: false } : {}), currentStep,
       ...(currentStep === 'video' ? { videoMaterials: { ...defaultVideoMaterialsDraft, period: '全部周期', ...state.videoMaterials, view: 'selected' } } : {}) });
   };
-  return <ProductSelectionPage key={location.key} searchKeyword={new URLSearchParams(location.search).get('q') ?? undefined} selectedProductIds={state.selectedProductIds}
+  return <ProductSelectionPage key={location.key} snapshotId={new URLSearchParams(location.search).get('snapshot') ?? undefined} searchKeyword={new URLSearchParams(location.search).get('q') ?? undefined} selectedProductIds={state.selectedProductIds}
     onSelectedProductIdsChange={(ids) => { changeProducts(ids, 'product'); logOperation('product.select', String(ids.length) + ' selected'); }}
     onApplySnapshot={(ids) => {
       if (!ids.length) { notify('当前快照没有可投放商品'); return; }
@@ -75,30 +75,30 @@ export function ProductRecreationRoute({ state, patch }: RouteContext) {
   const navigate = useNavigate();
   const {recreationSessionId:routeSessionId}=useParams<{recreationSessionId:string}>();
   const sessionId=routeSessionId??state.recreationSessionId;
-  const hydratedSession=useRef<string|undefined>(undefined);
-  const saved=useQuery({queryKey:['recreation-source-selection',sessionId],enabled:apiMode==='server'&&Boolean(routeSessionId),queryFn:()=>originalFissionApi.request<{sourceVideoIds:string[]}>(`recreation-sessions/${sessionId}`)});
-  useEffect(()=>{
-    if(routeSessionId&&saved.data&&hydratedSession.current!==routeSessionId){
-      hydratedSession.current=routeSessionId;
-      patch({flowMode:'recreation',recreationSessionId:routeSessionId,recreationSelectedVideoIds:saved.data.sourceVideoIds});
-    }
-  },[routeSessionId,saved.data,patch]);
   return <ProductRecreationPage
     key={routeSessionId}
     recreationSessionId={sessionId}
-    onSessionChange={(recreationSessionId) => {
-      patch({ flowMode: 'recreation', recreationSessionId });
+    selectedVideoIds={state.recreationSessionId === sessionId ? state.recreationSelectedVideoIds : undefined}
+    onSessionChange={(recreationSessionId, savedSourceVideoIds) => {
+      patch({ flowMode: 'recreation', recreationSessionId,
+        ...(state.recreationSessionId !== recreationSessionId || state.recreationSelectedVideoIds === undefined
+          ? { recreationSelectedVideoIds: savedSourceVideoIds ?? [] } : {}),
+      });
       logOperation('recreation.session.open', recreationSessionId);
       if(!routeSessionId)navigate('/recreation/sessions/'+recreationSessionId,{replace:true});
     }}
-    onReferenceVideoUploaded={(videoId, readyForFission) => {
+    onReferenceVideoUploaded={(videoId) => {
       patch({
         flowMode: 'recreation',
         recreationSelectedVideoIds: [...new Set([...(state.recreationSelectedVideoIds ?? []), videoId])],
-        ...(readyForFission ? { currentStep: 'fission' as const } : {}),
       });
       logOperation('recreation.reference_video.upload', videoId);
-      if (readyForFission) navigate('/recreation/content-fission');
+    }}
+    onSelectedVideoIdsChange={ids => patch({ flowMode: 'recreation', recreationSelectedVideoIds: ids })}
+    onChooseLibrary={() => navigate('/recreation/video-materials')}
+    onContinue={() => {
+      patch({ flowMode: 'recreation', currentStep: 'fission' });
+      navigate('/recreation/content-fission');
     }}
   />;
 }
@@ -114,7 +114,7 @@ export function RecreationVideoRoute({ state, patch, notify }: RouteContext) {
     initialView={state.recreationVideoMaterials?.view ?? 'library'}
     selectedProductIds={[]}
     selectedVideoIds={selectedVideoIds}
-    confirmLabel="确认参考视频，开始裂变分析 ↗"
+    confirmLabel="确认选择，返回复刻准备"
     onSelectedVideoIdsChange={(ids) => {
       patch({ flowMode: 'recreation', recreationSelectedVideoIds: ids });
       logOperation('recreation.video.select', String(ids.length));
@@ -122,8 +122,8 @@ export function RecreationVideoRoute({ state, patch, notify }: RouteContext) {
     onConfirm={() => {
       if (!state.recreationSessionId) { notify('请先在复刻准备中上传至少一张参考图'); navigate('/recreation'); return; }
       if (!selectedVideoIds.length) { notify('请至少选择一个参考视频'); return; }
-      patch({ flowMode: 'recreation', currentStep: 'fission' });
-      navigate('/recreation/content-fission');
+      patch({ flowMode: 'recreation' });
+      navigate('/recreation/sessions/' + state.recreationSessionId);
     }}
   />;
 }
@@ -171,7 +171,7 @@ function ScopedVideoRoute({ state, patch, notify, queueKey }: RouteContext & { q
     if (selectedVideoIds.length !== batch.jobs.length) { notify('原视频入库回执不完整，请刷新下载任务'); return; }
     patch({ selectedProductIds: [...new Set(batch.jobs.map(job => job.productId))], selectedVideoIds, currentStep: 'fission', approved: false });
     logOperation('video.download.to.fission', batch.id);
-    navigate('/content-fission');
+    navigate('/content-fission', { state: { newCreation: true } });
   }, onCancel: (batch) => {
     if (batch.purpose !== 'bulk') return;
     bulkQueueRef.current = null;
@@ -231,7 +231,7 @@ function ScopedVideoRoute({ state, patch, notify, queueKey }: RouteContext & { q
   return <>
     {apiMode === 'server' && <VideoDownloadPanel flow={downloads} />}
     <VideoMaterialsPage key={location.key} searchKeyword={new URLSearchParams(location.search).get('q') ?? undefined} initialView={state.videoMaterials?.view ?? (location.state?.videoScope === 'selected' ? 'selected' : 'library')} selectedProductIds={state.selectedProductIds} selectedVideoIds={state.selectedVideoIds}
-      confirmLabel={apiMode === 'server' ? (downloads.restoring ? '正在恢复下载任务…' : downloads.busy ? '正在处理…' : unfinished ? '查看下载进度' : '下载原视频并进入裂变 ↗') : undefined}
+      confirmLabel={apiMode === 'server' ? (downloads.restoring ? '正在恢复素材任务…' : downloads.busy ? '正在处理…' : unfinished ? '查看素材准备进度' : '准备素材并进入裂变 ↗') : undefined}
       confirmDisabled={apiMode === 'server' && (downloads.busy || downloads.restoring)}
       readyConfirmLabel={apiMode === 'server' && !downloads.busy && !downloads.restoring ? '进入裂变 ↗' : undefined}
       confirmWithoutSelection={apiMode === 'server' && unfinished}
@@ -245,7 +245,7 @@ function ScopedVideoRoute({ state, patch, notify, queueKey }: RouteContext & { q
           && selectedVideos && sameDownloadSelection(selectedVideos.map(video => video.id), state.selectedVideoIds)
           && selectedVideos.every(video => videoReadiness(video).readyForFission)) {
           if (hasUnlinkedFissionSource(selectedVideos)) { notify(missingFissionProductMessage); return; }
-          patch({ currentStep: 'fission', approved: false }); navigate('/content-fission'); return;
+          patch({ currentStep: 'fission', approved: false }); navigate('/content-fission', { state: { newCreation: true } }); return;
         }
         if (apiMode === 'server' && unfinished) { downloads.show(); return; }
         if (!state.selectedVideoIds.length) { notify('请至少选择一个视频素材'); return; }
@@ -257,7 +257,9 @@ function ScopedVideoRoute({ state, patch, notify, queueKey }: RouteContext & { q
 }
 export function FissionRoute({ state, patch, notify, startAction, finishAction }: RouteContext) {
   const {batchId}=useParams<{batchId:string}>();
-  return apiMode==='server'?<FissionBatchWorkspace key={batchId??state.selectedVideoIds.join('|')} state={state} notify={notify} onChangeSource={batch=>{
+  const location=useLocation();
+  if (apiMode === 'server' && !batchId && location.state?.newCreation !== true) return <Navigate to="/creation-history" replace />;
+  return apiMode==='server'?<FissionBatchWorkspace key={batchId??location.key+':'+state.selectedVideoIds.join('|')} state={state} notify={notify} onChangeSource={batch=>{
     const videos=batch.items.map(item=>item.sourceVideoId);
     if(batch.recreationSessionId)patch({flowMode:'recreation',recreationSessionId:batch.recreationSessionId,recreationSelectedVideoIds:videos});
     else patch({flowMode:'product',selectedVideoIds:videos,selectedProductIds:[...new Set(batch.items.flatMap(item=>item.productId?[item.productId]:[]))]});
@@ -265,10 +267,11 @@ export function FissionRoute({ state, patch, notify, startAction, finishAction }
 }
 
 export function RecreationFissionRoute({ state, patch, notify, startAction, finishAction }: RouteContext) {
+  const location=useLocation();
   const selectedVideoIds = state.recreationSelectedVideoIds ?? [];
   if (!state.recreationSessionId) return <div className="state-page"><span className="state-icon">!</span><h2>请先准备复刻参考图</h2><p>复刻模块需要至少一张已确认的参考图，再选择需要分析的参考视频。</p><div className="inline-actions"><Link className="btn primary" to="/recreation">返回复刻准备</Link><Link className="btn outline" to="/creation-history">查看创作记录</Link></div></div>;
   return apiMode === 'server'
-    ? <FissionBatchWorkspace key={`${state.recreationSessionId}:${selectedVideoIds.join('|')}`} state={state} notify={notify} recreationMode />
+    ? <FissionBatchWorkspace key={`${location.key}:${state.recreationSessionId}:${selectedVideoIds.join('|')}`} state={state} notify={notify} recreationMode />
     : <SingleFissionRoute state={{ ...state, selectedProductIds: [], selectedVideoIds, fission: state.recreationFission ?? state.fission }} patch={patch} notify={notify} startAction={startAction} finishAction={finishAction} recreationMode />;
 }
 

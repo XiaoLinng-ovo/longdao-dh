@@ -1,21 +1,72 @@
 import { useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { FissionTasks } from './FissionTasks';
 import { FissionConfig } from './FissionConfig';
+import type { StoryboardValidation } from '../../services/storyboard-validation';
+import { BillingRequestError } from '../../services/billing-api';
 
 const base = { aiOriginal: true, storyboard: true, targetCount: 2, storyboardDetail: { title: '已保存的脚本', shots: [] }, onCountChange: vi.fn(), onStoryboard: vi.fn() };
 
 describe('分镜区裂变数量', () => {
-  it('提供分镜编辑、保存和确认入口，保存后回传修改内容', () => {
+  it('一般卖点只展示非阻断提醒，不禁用确认，不触发失败提示，编辑时隐藏旧审核',()=>{
+    const notify=vi.fn(),confirm=vi.fn();
+    const props={...base,targetCount:2,operatorMode:true,onNotify:notify,onStoryboardConfirm:confirm,onStoryboardSave:vi.fn(),
+      storyboardDetail:{variants:[{title:'保暖穿搭',shots:[],claimWarnings:['不可信的旧提醒']},{title:'日常穿搭',shots:[]}]},
+      storyboardWarnings:[{variantIndex:0,message:'第1镜头口播“保暖”缺少资料，可补充商品说明核实'},{variantIndex:1,message:'第1镜头口播“透气”待核实'}]};
+    const view=render(<FissionTasks {...props}/>);
+    expect(screen.getByLabelText('营销表达提醒')).toHaveTextContent('不影响确认');
+    expect(screen.getByLabelText('营销表达提醒')).toHaveTextContent('“保暖”');
+    expect(screen.getByLabelText('营销表达提醒')).not.toHaveTextContent('“透气”');
+    expect(screen.queryByText('不可信的旧提醒')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'确认分镜'})).toBeEnabled();
+    fireEvent.click(screen.getByRole('button',{name:'确认分镜'}));expect(confirm).toHaveBeenCalledOnce();
+    expect(notify).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('tab',{name:'脚本 2'}));
+    expect(screen.getByLabelText('营销表达提醒')).toHaveTextContent('“透气”');
+    fireEvent.click(screen.getByRole('button',{name:'编辑脚本'}));
+    expect(screen.queryByLabelText('营销表达提醒')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'取消编辑'}));
+    expect(screen.getByLabelText('营销表达提醒')).toBeInTheDocument();
+    view.rerender(<FissionTasks {...props} storyboardWarnings={[]}/>);
+    expect(screen.queryByLabelText('营销表达提醒')).not.toBeInTheDocument();
+  });
+  it('审核等待、拒绝和重试在确认按钮旁展示，不再停留在待确认状态',()=>{
+    const props={...base,operatorMode:true,targetCount:1,onStoryboardConfirm:vi.fn(),onStoryboardSave:vi.fn()};
+    const view=render(<FissionTasks {...props} storyboardConfirming/>);
+    const button=screen.getByRole('button',{name:'审核确认中…'});
+    expect(button).toBeDisabled();expect(button).toHaveAttribute('aria-busy','true');
+    expect(button.querySelector('.storyboard-saving-icon')).not.toBeNull();
+    expect(screen.getByLabelText('分镜确认状态')).toHaveTextContent('正在审核并确认分镜');
+    expect(screen.getByRole('button',{name:'编辑脚本'})).toBeDisabled();
+    view.rerender(<FissionTasks {...props} confirmationError="成稿事实检查未通过：缺少防寒效果依据"/>);
+    expect(screen.getByRole('alert',{name:'分镜确认失败原因'})).toHaveTextContent('缺少防寒效果依据');
+    expect(screen.getByRole('button',{name:'重试确认分镜'})).toBeEnabled();
+    fireEvent.click(screen.getByRole('button',{name:'重试确认分镜'}));
+    expect(props.onStoryboardConfirm).toHaveBeenCalledOnce();
+  });
+  it('确认成功后将已保存待确认同步为已保存已确认',async()=>{
+    const props={...base,operatorMode:true,targetCount:1,onStoryboardConfirm:vi.fn(),onStoryboardSave:vi.fn()};
+    const view=render(<FissionTasks {...props}/>);
+    fireEvent.click(screen.getByRole('button',{name:'编辑脚本'}));fireEvent.click(screen.getByRole('button',{name:'保存草稿'}));
+    await screen.findByText('已保存 · 待确认');
+    view.rerender(<FissionTasks {...props} storyboardConfirmed/>);
+    expect(screen.queryByText('已保存 · 待确认')).not.toBeInTheDocument();
+    expect(screen.getByText('已保存 · 已确认')).toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'该条分镜已确认'})).toBeDisabled();
+  });
+  it('提供分镜编辑、保存和确认入口，保存后回传修改内容', async () => {
     const onSave = vi.fn();
     const onConfirm = vi.fn();
-    render(<FissionTasks {...base} storyboardDetail={{ title: '待确认脚本', shots: [{ durationSeconds: 5, visual: '原画面', voiceover: '原口播' }] }} onStoryboardSave={onSave} onStoryboardConfirm={onConfirm} />);
+    render(<FissionTasks {...base} storyboardDetail={{ title: '待确认脚本', shots: [{ durationSeconds: 5, visual: '原画面', videoPrompt: '旧提示词禁止模特', voiceover: '原口播' }] }} onStoryboardSave={onSave} onStoryboardConfirm={onConfirm} />);
     fireEvent.click(screen.getByRole('button', { name: '编辑脚本' }));
     fireEvent.change(screen.getByLabelText('画面'), { target: { value: '修改后的画面' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存脚本修改' }));
-    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ shots: [expect.objectContaining({ visual: '修改后的画面' })] }));
-    fireEvent.click(screen.getByRole('button', { name: '确认并保存分镜' }));
+    fireEvent.change(screen.getByLabelText('口播'), { target: { value: '修改后的口播' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ shots: [expect.objectContaining({ visual: '修改后的画面', videoPrompt: '修改后的画面', voiceover: '修改后的口播' })] }));
+    await waitFor(()=>expect(screen.queryByTestId('content.storyboard.edit-panel')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '确认分镜' }));
     expect(onConfirm).toHaveBeenCalledOnce();
   });
 
@@ -83,5 +134,92 @@ describe('分镜区裂变数量', () => {
     expect(input).toHaveAttribute('aria-invalid', 'true');
     fireEvent.blur(input);
     expect(input).toHaveValue(2);
+  });
+});
+
+const readingValidation = (count=1):StoryboardValidation => ({constraints:Array.from({length:count},(_,variantIndex)=>({variantIndex,shotIndex:0,durationSeconds:5,policyVersion:'adaptation-v1',fields:([
+  {field:'voiceover',unit:'characters',counting:'codepoints-no-whitespace',limit:25,recommended:20},
+  {field:'subtitle',unit:'characters',counting:'codepoints-no-whitespace',limit:25,recommended:20},
+] as const).map(field=>({...field}))})),issues:[]});
+
+describe('分镜草稿即时反馈',()=>{
+  const detail={title:'测试脚本',shots:[{durationSeconds:5,voiceover:'字'.repeat(30),subtitle:'字'.repeat(30)}]};
+  it('输入即显示口播与字幕各自的预算，不截断文字；保存超限草稿后保留编辑并说明待调整',async()=>{
+    const save=vi.fn().mockResolvedValue(undefined),notify=vi.fn(),dirty=vi.fn();
+    render(<FissionTasks storyboard operatorMode storyboardDetail={detail} validation={readingValidation()} onStoryboard={vi.fn()} onStoryboardSave={save} onStoryboardConfirm={vi.fn()} onNotify={notify} onDirtyChange={dirty}/>);
+    fireEvent.click(screen.getByRole('button',{name:'编辑脚本'}));
+    const panel=screen.getByTestId('content.storyboard.edit-panel');
+    expect(within(panel).getAllByText('30 / 25 字')).toHaveLength(2);
+    expect(screen.getByLabelText('口播')).toHaveAttribute('aria-invalid','true');
+    expect(screen.getByLabelText('字幕/花字')).toHaveAttribute('aria-invalid','true');
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'保存草稿'}));
+    await waitFor(()=>expect(notify).toHaveBeenCalledWith('草稿已保存，2 处内容待调整'));
+    expect(panel).toBeInTheDocument();expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(screen.getByRole('button',{name:'结束编辑'})).toBeEnabled();
+    expect(screen.getByText('已保存 · 待调整')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('口播'),{target:{value:'较短口播'}});
+    expect(screen.getByLabelText('口播')).toHaveAttribute('aria-invalid','false');
+    expect(screen.getByLabelText('字幕/花字')).toHaveValue('字'.repeat(30));
+    expect(screen.getByRole('button',{name:'确认分镜'})).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('字幕/花字'),{target:{value:'较短字幕'}});
+    expect(screen.queryByLabelText('分镜待调整内容')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'保存草稿'}));
+    await waitFor(()=>expect(screen.queryByTestId('content.storyboard.edit-panel')).not.toBeInTheDocument());
+    expect(notify).toHaveBeenLastCalledWith('草稿已保存');
+  });
+  it('等待持久化完成才关闭编辑，保存时锁定输入并防止重复提交',async()=>{
+    let resolve!:()=>void;
+    const save=vi.fn(()=>new Promise<void>(done=>{resolve=done;}));
+    render(<FissionTasks {...base} onStoryboardSave={save}/>);
+    fireEvent.click(screen.getByRole('button',{name:'编辑脚本'}));
+    fireEvent.change(screen.getByLabelText('脚本标题'),{target:{value:'尚在保存的标题'}});
+    fireEvent.click(screen.getByRole('button',{name:'保存草稿'}));
+    expect(screen.getByRole('button',{name:'保存中…'})).toBeDisabled();
+    expect(screen.getByLabelText('脚本标题')).toBeDisabled();
+    expect(screen.getByTestId('content.storyboard.edit-panel')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'保存中…'}));expect(save).toHaveBeenCalledOnce();
+    await act(async()=>resolve());
+    expect(screen.queryByTestId('content.storyboard.edit-panel')).not.toBeInTheDocument();
+  });
+  it.each([
+    [new BillingRequestError('UNAUTHENTICATED',401),'登录已过期'],
+    [new BillingRequestError('FORBIDDEN',403),'没有执行此操作的权限'],
+    [new BillingRequestError('冲突',409,'FISSION_DRAFT_CONFLICT'),'该脚本已被其他页面更新'],
+    [new BillingRequestError('请求超时，请重试',undefined,'REQUEST_TIMEOUT'),'请求超时'],
+    [new BillingRequestError('数据库私密堆栈',500,'INTERNAL_ERROR','request-123'),'问题编号：request-123'],
+    [new Error('第 1 个镜头的时长无效'),'第 1 个镜头的时长无效'],
+  ])('失败保留编辑内容并展示原因，支持重试：%s',async(cause,expected)=>{
+    const save=vi.fn().mockRejectedValueOnce(cause).mockResolvedValue(undefined),notify=vi.fn();
+    render(<FissionTasks {...base} onStoryboardSave={save} onNotify={notify}/>);
+    fireEvent.click(screen.getByRole('button',{name:'编辑脚本'}));
+    fireEvent.change(screen.getByLabelText('脚本标题'),{target:{value:'不能丢失的编辑'}});
+    fireEvent.click(screen.getByRole('button',{name:'保存草稿'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent(expected);
+    expect(screen.getByLabelText('脚本标题')).toHaveValue('不能丢失的编辑');
+    expect(screen.queryByText('已保存 · 待确认')).not.toBeInTheDocument();
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining(expected));
+    expect(screen.getByRole('alert')).not.toHaveTextContent('数据库私密堆栈');
+    fireEvent.click(screen.getByRole('button',{name:'重试保存'}));
+    await waitFor(()=>expect(screen.queryByTestId('content.storyboard.edit-panel')).not.toBeInTheDocument());
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({title:'不能丢失的编辑'}));
+  });
+  it('检查所有版本，点击问题定位到对应版本的输入框',()=>{
+    const valid={...detail,shots:[{durationSeconds:5,voiceover:'短口播',subtitle:'短字幕'}]};
+    render(<FissionTasks storyboard operatorMode targetCount={2} storyboardDetail={{variants:[valid,detail]}} validation={readingValidation(2)} onStoryboard={vi.fn()} onStoryboardSave={vi.fn()} onStoryboardConfirm={vi.fn()}/>);
+    expect(screen.getByRole('tab',{name:'脚本 2 2 处待调整'})).toBeInTheDocument();
+    const list=screen.getByLabelText('分镜待调整内容');
+    fireEvent.click(within(list).getAllByRole('button',{name:'查看问题'})[1]);
+    expect(screen.getByRole('tab',{name:'脚本 2 2 处待调整'})).toHaveAttribute('aria-selected','true');
+    expect(screen.getByLabelText('字幕/花字')).toHaveFocus();
+    expect(screen.getByLabelText('字幕/花字')).toHaveValue('字'.repeat(30));
+  });
+  it('后端返回其他校验问题时不把已落库草稿误报为保存失败',async()=>{
+    const save=vi.fn().mockResolvedValue({readiness:'商品资料已变化，请重新创作脚本'}),notify=vi.fn();
+    render(<FissionTasks {...base} onStoryboardSave={save} onNotify={notify}/>);
+    fireEvent.click(screen.getByRole('button',{name:'编辑脚本'}));fireEvent.click(screen.getByRole('button',{name:'保存草稿'}));
+    await waitFor(()=>expect(notify).toHaveBeenCalledWith('草稿已保存，待调整：商品资料已变化，请重新创作脚本'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByTestId('content.storyboard.edit-panel')).toBeInTheDocument();
   });
 });

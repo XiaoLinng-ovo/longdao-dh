@@ -9,6 +9,7 @@ export type OpenAiCompatibleConfig = {
   model: string;
   timeoutMs?: number;
   maxRetries?: number;
+  beforeRequest?: () => Promise<void>;
 };
 
 type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
@@ -142,6 +143,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
     const timeoutMs = Math.max(5_000, Math.min(this.config.timeoutMs ?? policy?.timeoutMs ?? 120_000, policy?.timeoutMs ?? Infinity));
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      await this.config.beforeRequest?.();
       const startedAt = Date.now();
       let phase: 'request' | 'response' = 'request';
       let httpStatus: number | undefined;
@@ -149,6 +151,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
         const { response, text } = await withRequestDeadline(timeoutMs, async signal => {
           const response = await fetch(url, {
             method: 'POST',
+            redirect: 'error',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${this.config.apiKey}`,
@@ -173,10 +176,10 @@ export class OpenAiCompatibleProvider implements AiProvider {
         }
 
         if (!response.ok) {
-          const message = extractErrorMessage(json, text);
+          const message = extractErrorMessage(json, text).split(this.config.apiKey).join('[REDACTED]');
           const endpoint = safeEndpoint(url);
           const actionableMessage = response.status === 503
-            ? `AI 模型“${this.config.model}”暂时不可用（HTTP 503），已尝试 ${attempt + 1} 次。请稍后重试，或在“设置 → AI 模型”中检查默认模型。`
+            ? `AI 模型“${this.config.model}”暂时不可用（HTTP 503），已尝试 ${attempt + 1} 次。请稍后重试，或联系企业管理员检查企业 AI 配置。`
             : response.status === 404
             ? `HTTP 404: ${message}（POST ${endpoint} 未找到，请检查 Base URL 是否为聊天接口，且不要选择仅支持语音的连接）`
             : `HTTP ${response.status}: ${message}`;
@@ -195,7 +198,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
               endpoint,
               attempts: attempt + 1,
             },
-            rawResponse: json,
+            rawResponse: { error: { message }, status: response.status },
           };
         }
 

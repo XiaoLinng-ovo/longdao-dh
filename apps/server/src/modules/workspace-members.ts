@@ -4,7 +4,7 @@ import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError, workspaceUser, uuidSchema, audit } from '../infrastructure/http.js';
 import { ok } from '../types.js';
 
-const membershipRoles = ['brand_operator', 'creator', 'reviewer', 'agency_operator', 'platform_admin'] as const;
+const membershipRoles = ['brand_operator', 'reviewer', 'agency_operator', 'platform_admin'] as const;
 type MembershipRole = (typeof membershipRoles)[number];
 
 const membershipFields = `m.id,
@@ -58,7 +58,7 @@ export async function registerWorkspaceMemberRoutes(app: FastifyInstance) {
     '/api/v1/workspaces/:id/members',
     { schema: { params: idParamsSchema } },
     async (request) => {
-      await workspaceUser(request, ['platform_admin', 'agency_operator']);
+      await workspaceUser(request, ['platform_admin', 'tenant_admin']);
       const result = await query<MembershipRecord>(
         `SELECT ${membershipFields}
            FROM memberships m

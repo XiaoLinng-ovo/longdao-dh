@@ -1,7 +1,25 @@
 import type { FastifyRequest } from 'fastify';
 import { workspaceUser, HttpError } from '../../infrastructure/http.js';
-import { query } from '../../infrastructure/postgres.js';
-import { requirePlatformBillingOperator } from './service.js';
+import { query, withTransaction } from '../../infrastructure/postgres.js';
+import { accountForWorkspace, requireActive, requirePlatformBillingOperator } from './service.js';
+
+export async function subscriptionAccessGuard(request:FastifyRequest) {
+  const path=request.url.split('?')[0];
+  if(!path.startsWith('/api/v1/') || request.method==='GET' || request.method==='HEAD' || request.method==='OPTIONS')return;
+  if(/^\/api\/v1\/(billing|platform-billing|platform|enterprise)(\/|$)/.test(path))return;
+  if(/^\/api\/v1\/admin\/(users(?:\/|$)|ai-config$)/.test(path))return;
+  if(/^\/api\/v1\/my\/(appeals|notifications)(\/|$)/.test(path))return;
+  const user=await workspaceUser(request);
+  if(user.isPlatformAdmin && user.role==='platform_admin')return;
+  // Stopping work must remain available after expiry.
+  if(/\/generation-tasks\/[^/]+\/cancel$/.test(path))return;
+  if(/\/fission-batches\/[^/]+\/control$/.test(path) && ['pause','stop'].includes((request.body as {action?:string})?.action??''))return;
+  await withTransaction(async client=>{
+    const account=await accountForWorkspace(client,user.workspaceId);
+    if(!account)throw new HttpError(403,'BILLING_ACCOUNT_REQUIRED','请联系平台开通企业订阅');
+    requireActive(account);
+  });
+}
 
 // Direct upstream calls without a customer authorization are not exposed to billed tenants.
 export async function commercialAccessGuard(request: FastifyRequest) {
@@ -19,6 +37,6 @@ export async function commercialAccessGuard(request: FastifyRequest) {
   const enrolled = (await query(`SELECT 1 FROM workspaces w JOIN billing_accounts a ON a.organization_id=w.organization_id WHERE w.id=$1`, [user.workspaceId]))?.rowCount;
   if (!enrolled && user.role === 'platform_admin' && process.env.NODE_ENV !== 'production' && process.env.BILLING_REQUIRE_ACCOUNT !== 'true') return;
   if (editsVideoConnection && user.role !== 'platform_admin') throw new HttpError(403, 'VIDEO_CONFIG_MANAGED', '普通用户只能修改视频时长和画幅');
-  if (directProofread) throw new HttpError(403, 'BILLING_PROOFREAD_NOT_AVAILABLE', '商业版暂不开放重复 AI 核查；分析任务已包含首次核查，可直接人工修改并确认文字');
+  if (directProofread) return;
   await requirePlatformBillingOperator(user.id);
 }

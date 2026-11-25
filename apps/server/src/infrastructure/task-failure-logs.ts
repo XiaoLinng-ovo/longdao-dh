@@ -1,4 +1,4 @@
-import { fileURLToPath } from 'node:url';
+import { projectPath } from './project-root.js';
 import { resolve } from 'node:path';
 import { isDatabaseConfigured, query, withTransaction } from './postgres.js';
 import { TaskFailureFiles } from './task-failure-files.js';
@@ -10,7 +10,7 @@ function boundedInteger(value: string | undefined, fallback: number, min: number
 }
 
 export function createTaskFailureFiles() {
-  const root = fileURLToPath(new URL('../../../../', import.meta.url));
+  const root = projectPath();
   return new TaskFailureFiles({
     directory: process.env.TASK_FAILURE_LOG_DIR ? resolve(root, process.env.TASK_FAILURE_LOG_DIR) : resolve(root, 'logs/task-failures'),
     maxFileBytes: 5 * 1024 * 1024,

@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { loadRootEnv } from '../apps/server/src/infrastructure/load-env.js';
 import { buildApp } from '../apps/server/src/app.js';
-import { query, closeDatabase } from '../apps/server/src/infrastructure/postgres.js';
+import { query } from '../apps/server/src/infrastructure/postgres.js';
+import { billingTestDatabase } from './billing-test-database.mts';
 
 loadRootEnv();
 process.env.WEB_ORIGIN ??= 'http://127.0.0.1:5173';
-
-const origin = process.env.WEB_ORIGIN as string;
 
 const cleanup = {
   organizationIds: new Set<string>(),
@@ -19,6 +18,7 @@ const cleanup = {
 };
 
 const app = buildApp();
+let disposeDatabase: (() => Promise<void>) | undefined;
 
 function sha256(value: string) {
   return createHash('sha256').update(value).digest('hex');
@@ -48,7 +48,7 @@ async function makeAdminContext(role: string = 'platform_admin') {
 }
 
 function writeHeaders(cookie: string) {
-  return { cookie, origin };
+  return { cookie: `${cookie}; ld_csrf=membership-test`, 'x-csrf-token': 'membership-test' };
 }
 
 function readHeaders(cookie: string) {
@@ -56,7 +56,7 @@ function readHeaders(cookie: string) {
 }
 
 before(async () => {
-  // Ensure the database is reachable and required tables exist before running.
+  disposeDatabase = await billingTestDatabase();
   await query('SELECT 1');
 });
 
@@ -88,7 +88,29 @@ after(async () => {
     await query('DELETE FROM organizations WHERE id = ANY($1::uuid[])', [orgIds]);
   }
 
-  await closeDatabase();
+  await app.close();
+  await disposeDatabase?.();
+});
+
+test('retired creator roles cannot be assigned to members or recreated', async () => {
+  const { workspaceId, cookie, membershipId } = await makeAdminContext();
+  const created = await app.inject({
+    method: 'POST', url: `/api/v1/workspaces/${workspaceId}/members`,
+    headers: writeHeaders(cookie), payload: { email: 'retired-role@test.local', role: 'creator' },
+  });
+  assert.equal(created.statusCode, 400);
+  const updated = await app.inject({
+    method: 'PATCH', url: `/api/v1/workspaces/${workspaceId}/members/${membershipId}`,
+    headers: writeHeaders(cookie), payload: { role: 'creator' },
+  });
+  assert.equal(updated.statusCode, 400);
+  const role = await app.inject({
+    method: 'POST', url: '/api/v1/roles', headers: writeHeaders(cookie),
+    payload: { code: 'creator', name: 'Legacy' },
+  });
+  assert.equal(role.statusCode, 400);
+  assert.equal(role.json().error?.code, 'ROLE_RETIRED');
+  assert.equal((await query('SELECT 1 FROM users WHERE email = $1', ['retired-role@test.local']))?.rowCount, 0);
 });
 
 test('GET /api/v1/workspaces/:id/members requires authentication', async () => {
@@ -99,7 +121,7 @@ test('GET /api/v1/workspaces/:id/members requires authentication', async () => {
 });
 
 test('GET members returns 403 for non-admin roles', async () => {
-  const { workspaceId, cookie } = await makeAdminContext('creator');
+  const { workspaceId, cookie } = await makeAdminContext('brand_operator');
   const response = await app.inject({ method: 'GET', url: `/api/v1/workspaces/${workspaceId}/members`, headers: readHeaders(cookie) });
   assert.equal(response.statusCode, 403);
   assert.equal(response.json().error?.code, 'FORBIDDEN');
@@ -125,13 +147,13 @@ test('POST members creates a membership and a placeholder user', async () => {
     method: 'POST',
     url: `/api/v1/workspaces/${workspaceId}/members`,
     headers: writeHeaders(cookie),
-    payload: { email, role: 'creator' },
+    payload: { email, role: 'brand_operator' },
   });
 
   assert.equal(response.statusCode, 201);
   const member = response.json().data;
   assert.equal(member.userEmail, email);
-  assert.equal(member.role, 'creator');
+  assert.equal(member.role, 'brand_operator');
   assert.equal(member.workspaceId, workspaceId);
 });
 
@@ -144,7 +166,7 @@ test('POST members rejects a duplicate membership with 409', async () => {
     method: 'POST',
     url: `/api/v1/workspaces/${workspaceId}/members`,
     headers: writeHeaders(cookie),
-    payload: { email, role: 'creator' },
+    payload: { email, role: 'brand_operator' },
   });
   assert.equal(first.statusCode, 201);
 
@@ -167,7 +189,7 @@ test('PATCH members updates the membership role', async () => {
     method: 'POST',
     url: `/api/v1/workspaces/${workspaceId}/members`,
     headers: writeHeaders(cookie),
-    payload: { email, role: 'creator' },
+    payload: { email, role: 'brand_operator' },
   });
   const membershipId = created.json().data.id;
 
@@ -188,7 +210,7 @@ test('PATCH refuses to demote the last platform administrator', async () => {
     method: 'PATCH',
     url: `/api/v1/workspaces/${workspaceId}/members/${membershipId}`,
     headers: writeHeaders(cookie),
-    payload: { role: 'creator' },
+    payload: { role: 'brand_operator' },
   });
 
   assert.equal(response.statusCode, 409);
@@ -204,7 +226,7 @@ test('DELETE members removes a membership', async () => {
     method: 'POST',
     url: `/api/v1/workspaces/${workspaceId}/members`,
     headers: writeHeaders(cookie),
-    payload: { email, role: 'creator' },
+    payload: { email, role: 'brand_operator' },
   });
   const membershipId = created.json().data.id;
 

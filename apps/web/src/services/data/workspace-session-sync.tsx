@@ -18,7 +18,7 @@ export function WorkspaceSessionSync() {
   const setRole = useGlobalStore((state) => state.setRole);
 
   useEffect(() => {
-    if (mode !== 'server' || status !== 'authenticated' || !session || currentWorkspace) return;
+    if (mode !== 'server' || status !== 'authenticated' || !session?.workspaceId || currentWorkspace) return;
 
     let active = true;
 

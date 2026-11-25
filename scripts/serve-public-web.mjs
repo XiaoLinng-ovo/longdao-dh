@@ -10,7 +10,8 @@ const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const activeBuild = resolve(root, '.local/public-web-active.json');
 const build = existsSync(activeBuild) ? JSON.parse(readFileSync(activeBuild, 'utf8')) : null;
 const dist = resolve(process.env.PUBLIC_WEB_DIST ?? build?.dist ?? resolve(root, 'apps/web/dist'));
-const previousDist = process.env.PUBLIC_WEB_DIST ? null : build?.previous ? resolve(build.previous) : null;
+const previousDist = process.env.PUBLIC_WEB_PREVIOUS_DIST ? resolve(process.env.PUBLIC_WEB_PREVIOUS_DIST)
+  : process.env.PUBLIC_WEB_DIST ? null : build?.previous ? resolve(build.previous) : null;
 const backend = new URL(process.env.PUBLIC_API_TARGET ?? 'http://127.0.0.1:4000');
 const port = Number(process.env.PUBLIC_WEB_PORT ?? 4173);
 if (!existsSync(join(dist, 'index.html'))) throw new Error('Missing web build; run npm run build:public-web');

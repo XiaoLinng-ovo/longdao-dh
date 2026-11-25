@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
@@ -23,7 +24,7 @@ function money(value: number): string {
 export function OperationsPage({ state, Card, Stat, getDashboard = apiClient.dashboard.get }: Props) {
   const navigate = useNavigate();
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('运营数据加载', true);
 
   useEffect(() => {
     let active = true;

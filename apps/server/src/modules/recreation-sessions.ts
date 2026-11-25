@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { creationAssetAccess } from './creation-privacy.js';
 import type { FastifyInstance } from 'fastify';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError, audit, idParams, uuidSchema, workspaceUser, writerRoles } from '../infrastructure/http.js';
@@ -35,7 +36,7 @@ export async function recreationBrief(workspaceId: string, sessionId: string): P
   };
 }
 
-async function validateReferenceImages(workspaceId: string, imageAssetIds: string[]) {
+async function validateReferenceImages(workspaceId: string, imageAssetIds: string[], userId: string) {
   if (new Set(imageAssetIds).size !== imageAssetIds.length) {
     throw new HttpError(400, 'RECREATION_IMAGE_INVALID', '参考图不能重复');
   }
@@ -44,8 +45,9 @@ async function validateReferenceImages(workspaceId: string, imageAssetIds: strin
     `SELECT id FROM assets WHERE workspace_id=$1 AND id=ANY($2::uuid[]) AND asset_type='image'
        AND mime_type IN ('image/png','image/jpeg','image/webp') AND status='ready' AND deleted_at IS NULL
        AND byte_size>0 AND byte_size<=8388608 AND source_asset_id IS NULL
-       AND COALESCE(metadata->>'kind','')<>'analysis-frame'`,
-    [workspaceId, imageAssetIds],
+       AND COALESCE(metadata->>'kind','') NOT IN ('analysis-frame','appeal-private')
+       AND ${creationAssetAccess('assets', '$3')}`,
+    [workspaceId, imageAssetIds, userId],
   );
   if ((result?.rowCount ?? 0) !== imageAssetIds.length) {
     throw new HttpError(400, 'RECREATION_IMAGE_INVALID', '参考图不可用，请上传 PNG、JPEG 或 WebP 图片');
@@ -77,7 +79,7 @@ export async function registerRecreationSessionRoutes(app: FastifyInstance) {
     const user = await workspaceUser(request);
     const brief=await recreationBrief(user.workspaceId, request.params.id);
     const sources=await query<{id:string}>(`WITH latest_batch AS (
-        SELECT id FROM fission_batches WHERE workspace_id=$1 AND recreation_session_id=$2::uuid AND created_by=$3 AND deleted_at IS NULL
+        SELECT id FROM fission_batches WHERE workspace_id=$1 AND recreation_session_id=$2::uuid AND ($3::uuid IS NULL OR created_by=$3) AND deleted_at IS NULL
         ORDER BY created_at DESC,id DESC LIMIT 1
       ), selected_sources AS (
         SELECT i.source_video_id AS id,i.position FROM fission_batch_items i
@@ -95,7 +97,7 @@ export async function registerRecreationSessionRoutes(app: FastifyInstance) {
   }, async (request) => {
     const user = await workspaceUser(request, writerRoles);
     const brief = normalizeBrief(request.body);
-    await validateReferenceImages(user.workspaceId, brief.imageAssetIds);
+    await validateReferenceImages(user.workspaceId, brief.imageAssetIds, user.id);
     await withTransaction(async (client) => {
       const result = await client.query(
         `UPDATE recreation_sessions SET name=$3,appearance=$4,facts=$5::jsonb,prohibited_claims=$6,
@@ -113,7 +115,7 @@ export async function registerRecreationSessionRoutes(app: FastifyInstance) {
     schema: { params: idParams, body: { type: 'object', additionalProperties: false, required: ['imageAssetIds'], properties: { imageAssetIds: { type: 'array', maxItems: 4, items: uuidSchema } } } },
   }, async (request) => {
     const user = await workspaceUser(request, writerRoles);
-    await validateReferenceImages(user.workspaceId, request.body.imageAssetIds);
+    await validateReferenceImages(user.workspaceId, request.body.imageAssetIds, user.id);
     const current = await recreationBrief(user.workspaceId, request.params.id);
     const brief = { ...current, imageAssetIds: request.body.imageAssetIds, revision: randomUUID() };
     await withTransaction(async (client) => {

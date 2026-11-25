@@ -362,10 +362,8 @@ export async function importBuyinCsv(options: { productsFile: string; videosFile
   if ('dryRun' in result) return result;
   // Streaming callers own the commit; cover network work must not precede it.
   if (options.client) return { dryRun: false, ...result };
-  const storage = getObjectStorage();
-  const deletionResults = await Promise.all(result.cleanup.objects.map((object) => storage.deleteObject(object.bucket, object.objectKey)));
-  const deletedObjectCount = deletionResults.filter(Boolean).length;
-  if (deletedObjectCount !== result.cleanup.objects.length) throw new Error('CSV_STALE_OBJECT_DELETE_FAILED');
+  // A removed publisher record may still have workspace references. GC is deferred.
+  const deletedObjectCount = 0;
   const covers = await cacheImportedVideoCovers(options.workspaceId, result.coverTargets);
   return {
     dryRun: false,

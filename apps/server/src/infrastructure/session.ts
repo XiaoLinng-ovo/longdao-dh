@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import { query } from './postgres.js';
 
-export type SessionUser = { id: string; email: string; displayName: string; workspaceId: string | null; role: string | null; status: string; canUsePlatform: boolean; canGenerateVideo: boolean; videoGenerationLimit: number | null; videoGenerationUsed: number };
+export type SessionUser = { id: string; email: string; displayName: string; workspaceId: string | null; organizationId: string | null; organizationName: string | null; organizationStatus: string | null; membershipStatus: string | null; membershipRole: string | null; isPlatformAdmin: boolean; role: string | null; status: string; canUsePlatform: boolean; canGenerateVideo: boolean; videoGenerationLimit: number | null; videoGenerationUsed: number };
 
 function hashToken(token: string) {
   return createHash('sha256').update(token).digest('hex');
@@ -40,7 +40,10 @@ export async function getSessionUser(request: FastifyRequest): Promise<SessionUs
   const token = readSessionToken(request);
   if (!token) return null;
   const result = await query<SessionUser>(
-    `SELECT u.id, u.email, u.display_name AS "displayName", m.workspace_id AS "workspaceId", m.role,
+    `SELECT u.id, u.email, u.display_name AS "displayName", s.workspace_id AS "workspaceId",
+            CASE WHEN pa.user_id IS NOT NULL THEN 'platform_admin' WHEN m.role='platform_admin' THEN NULL ELSE m.role END AS role,
+            pa.user_id IS NOT NULL AS "isPlatformAdmin", o.id AS "organizationId", o.name AS "organizationName",
+            o.status AS "organizationStatus", m.status AS "membershipStatus", m.role AS "membershipRole",
             COALESCE(p.status, 'active') AS status,
             COALESCE(p.can_use_platform, true) AS "canUsePlatform",
             COALESCE(p.can_generate_video, true) AS "canGenerateVideo",
@@ -48,12 +51,27 @@ export async function getSessionUser(request: FastifyRequest): Promise<SessionUs
             COALESCE(p.video_generation_used, 0) AS "videoGenerationUsed"
        FROM sessions s JOIN users u ON u.id = s.user_id
        LEFT JOIN memberships m ON m.user_id = s.user_id AND m.workspace_id = s.workspace_id
+       LEFT JOIN platform_administrators pa ON pa.user_id=u.id
+       LEFT JOIN workspaces w ON w.id=s.workspace_id
+       LEFT JOIN organizations o ON o.id=w.organization_id
        LEFT JOIN user_access_policies p ON p.user_id = u.id
       WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`,
     [hashToken(token)],
   );
   const user = result?.rows[0];
-  return user && user.status === 'active' && user.canUsePlatform ? user : null;
+  if (!user || user.status !== 'active' || !user.canUsePlatform) return null;
+  const hasWorkspace = user.membershipStatus === 'active' && user.organizationStatus === 'active'
+    && Boolean(user.membershipRole) && (user.membershipRole !== 'platform_admin' || user.isPlatformAdmin);
+  if (hasWorkspace) return user;
+  if (!user.isPlatformAdmin) {
+    // Only genuinely unassigned accounts can hold an account-only session.
+    if (user.workspaceId || (await query(
+      "SELECT 1 FROM memberships WHERE user_id=$1 AND status<>'removed' LIMIT 1", [user.id],
+    ))?.rowCount) return null;
+  }
+  // Platform governance survives without a tenant context, including stale legacy sessions.
+  return { ...user, workspaceId: null, organizationId: null, organizationName: null,
+    organizationStatus: null, membershipStatus: null, membershipRole: null };
 }
 
 export async function createSession(userId: string, workspaceId: string | null) {
@@ -64,13 +82,6 @@ export async function createSession(userId: string, workspaceId: string | null) 
     [userId, workspaceId, hashToken(token), expiresAt],
   );
   return { token, expiresAt };
-}
-
-export async function updateSessionWorkspace(request: FastifyRequest, workspaceId: string) {
-  const token = readSessionToken(request);
-  if (token) {
-    await query(`UPDATE sessions SET workspace_id = $2 WHERE token_hash = $1 AND revoked_at IS NULL`, [hashToken(token), workspaceId]);
-  }
 }
 
 export async function revokeSession(request: FastifyRequest) {

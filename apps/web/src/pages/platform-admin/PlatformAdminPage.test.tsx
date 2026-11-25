@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { focusManager } from '@tanstack/react-query';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlatformAdminPage } from './PlatformAdminPage';
@@ -40,20 +41,34 @@ describe('platform administration controls', () => {
     return client;
   }
 
-  it('allocates organization credits without changing access policy', async () => {
+  it('refreshes workspace and role after returning to the administration page', async () => {
+    const first = (await api.users.list())[0];
+    api.users.list.mockResolvedValue([{ ...first, workspaceId: 'old-workspace', workspaceName: 'Old workspace', role: 'tenant_admin' }]);
+    await page();
+    expect(screen.getAllByText('Old workspace').length).toBeGreaterThan(0);
+    api.users.list.mockResolvedValue([{ ...first, workspaceId: 'new-workspace', workspaceName: 'New workspace', role: 'agency_operator' }]);
+    try {
+      act(() => focusManager.setFocused(false));
+      act(() => focusManager.setFocused(true));
+      await screen.findAllByText('New workspace');
+      await waitFor(() => expect(screen.queryByText('Old workspace')).not.toBeInTheDocument());
+      expect(screen.getAllByText('机构运营').length).toBeGreaterThan(0);
+    } finally {
+      act(() => focusManager.setFocused(undefined));
+    }
+  });
+
+  it('uses enterprise time subscriptions without offering credit allocation', async () => {
     const first = (await api.users.list())[0];
     api.users.list.mockResolvedValue([{ ...first, workspaceId: 'workspace-1' }]);
     await page();
     expect(screen.queryByText('已用 2 / 3')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: '权限与额度' }));
     expect(screen.queryByLabelText('direct@example.test 视频生成上限')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '分配算力' }));
-    const form = screen.getByRole('form', { name: '分配算力' });
-    fireEvent.change(within(form).getByLabelText('分配点数'), { target: { value: '120' } });
-    fireEvent.change(within(form).getByLabelText('分配原因'), { target: { value: '运营分配' } });
-    fireEvent.submit(form);
-    await screen.findByText('算力已分配');
-    expect(allocateCredits).toHaveBeenCalledWith('admin/users/user-1/credits', expect.objectContaining({ workspaceId: 'workspace-1', credits: 120, reason: '运营分配', idempotencyKey: expect.any(String) }));
+    expect(screen.getByText('全功能订阅')).toBeVisible();
+    expect(screen.getByText(/平台不按任务扣点/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: '分配算力' })).not.toBeInTheDocument();
+    expect(allocateCredits).not.toHaveBeenCalled();
     expect(api.users.update).not.toHaveBeenCalled();
   });
 
@@ -227,21 +242,24 @@ describe('platform administration controls', () => {
   it('combines user search, status and role filters without changing policies', async () => {
     const first = (await api.users.list())[0];
     api.users.list.mockResolvedValue([first,
-      { ...first, id: 'user-2', email: 'creator@example.test', displayName: 'Second', workspaceName: 'Video Studio', role: 'creator', status: 'suspended' },
+      { ...first, id: 'user-2', email: 'agency@example.test', displayName: 'Second', workspaceName: 'Video Studio', role: 'agency_operator', status: 'suspended' },
       { ...first, id: 'user-3', email: 'admin@example.test', displayName: 'Admin', role: 'platform_admin' },
     ]);
     await page();
+    const roleFilter = within(screen.getByLabelText('筛选用户角色'));
+    expect(roleFilter.queryByRole('option', { name: '创作者' })).not.toBeInTheDocument();
+    expect(roleFilter.getByRole('option', { name: '品牌运营' })).toBeInTheDocument();
     const table = within(screen.getByRole('region', { name: '用户权限列表' }));
     fireEvent.change(screen.getByLabelText('搜索用户'), { target: { value: 'VIDEO STUDIO' } });
     expect(table.getAllByRole('row')).toHaveLength(2);
-    expect(table.getByText('creator@example.test')).toBeVisible();
+    expect(table.getByText('agency@example.test')).toBeVisible();
     expect(table.queryByText('direct@example.test')).not.toBeInTheDocument();
     expect(table.queryByText('admin@example.test')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('筛选账号状态'), { target: { value: 'active' } });
     expect(table.getByText('没有符合条件的用户')).toBeVisible();
-    expect(table.queryByText('creator@example.test')).not.toBeInTheDocument();
+    expect(table.queryByText('agency@example.test')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('筛选账号状态'), { target: { value: 'suspended' } });
-    fireEvent.change(screen.getByLabelText('筛选用户角色'), { target: { value: 'creator' } });
+    fireEvent.change(screen.getByLabelText('筛选用户角色'), { target: { value: 'agency_operator' } });
     expect(table.getAllByRole('row')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
     expect(table.getAllByRole('row')).toHaveLength(4);
@@ -252,7 +270,7 @@ describe('platform administration controls', () => {
   it('excludes nonmatching rows from the DOM for each filter and keeps unsaved drafts', async () => {
     const first = (await api.users.list())[0];
     api.users.list.mockResolvedValue([first,
-      { ...first, id: 'user-2', email: 'creator@example.test', displayName: 'Creator', role: 'creator', status: 'suspended' },
+      { ...first, id: 'user-2', email: 'agency@example.test', displayName: 'Agency', role: 'agency_operator', status: 'suspended' },
       { ...first, id: 'user-3', email: 'admin@example.test', displayName: 'Admin', role: 'platform_admin' },
     ]);
     await page();
@@ -260,16 +278,16 @@ describe('platform administration controls', () => {
     const table = within(screen.getByRole('region', { name: '用户权限列表' }));
     fireEvent.change(screen.getByLabelText('direct@example.test 状态'), { target: { value: 'suspended' } });
     fireEvent.change(screen.getByLabelText('筛选账号状态'), { target: { value: 'active' } });
-    expect(table.queryByText('creator@example.test')).not.toBeInTheDocument();
+    expect(table.queryByText('agency@example.test')).not.toBeInTheDocument();
     expect(table.getByText('direct@example.test')).toBeVisible();
     fireEvent.change(screen.getByLabelText('筛选账号状态'), { target: { value: 'suspended' } });
     expect(table.queryByText('direct@example.test')).not.toBeInTheDocument();
     expect(table.queryByText('admin@example.test')).not.toBeInTheDocument();
-    expect(table.getByText('creator@example.test')).toBeVisible();
+    expect(table.getByText('agency@example.test')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
     fireEvent.change(screen.getByLabelText('筛选用户角色'), { target: { value: 'platform_admin' } });
     expect(table.queryByText('direct@example.test')).not.toBeInTheDocument();
-    expect(table.queryByText('creator@example.test')).not.toBeInTheDocument();
+    expect(table.queryByText('agency@example.test')).not.toBeInTheDocument();
     expect(table.getByText('admin@example.test')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
     expect(screen.getByLabelText('direct@example.test 状态')).toHaveValue('suspended');
@@ -346,7 +364,7 @@ describe('platform administration controls', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await screen.findByText('权限与额度已保存');
     expect(table.getByText('已暂停')).toBeVisible();
-    expect(table.getByText('按算力使用')).toBeVisible();
+    expect(table.getByText('企业时长订阅')).toBeVisible();
     expect(stat).toHaveTextContent('0');
     expect(screen.queryByText('未保存')).not.toBeInTheDocument();
   });

@@ -27,6 +27,7 @@ test('creation history supports archive, search, independent copies and safe del
       await c.query('INSERT INTO products(id,workspace_id,title) VALUES($1,$2,$3)',[product,workspace,'History product']);
       await c.query(`INSERT INTO video_materials(id,workspace_id,product_id,title,review_status,metadata) VALUES($1,$2,$3,$4,'pending','{"sourceUrl":"https://example.invalid/history.mp4","downloadStatus":"link_only"}'::jsonb)`,[source,workspace,product,'History source']);
     });
+    await query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'all_features',now()+interval '30 days')",[org,user]);
     token=(await createSession(user,workspace)).token;
     const originalRequestKey=randomUUID();
     const batch=await call('POST','/api/v1/fission-batches',{sourceIds:[source],requestKey:originalRequestKey});

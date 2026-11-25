@@ -8,9 +8,11 @@ export function hasUnlinkedFissionSource(videos: VideoMaterial[]) {
 
 export function videoReadiness(video: VideoMaterial) {
   const readyForFission = video.ingestState
-    ? video.ingestState === 'workspace_ready'
+    ? video.ingestState === 'workspace_ready' || video.ingestState === 'workspace_linked'
     : Boolean(video.assetId && (video.previewUrl || video.downloadStatus !== 'link_only'));
   const playable = Boolean(video.previewUrl) || readyForFission;
-  return { readyForFission, playable, label: readyForFission ? '已入库，可播放'
-    : playable ? '可预览，当前空间未入库' : '仅有原视频链接，未下载' };
+  return { readyForFission, playable, label: video.ingestState === 'workspace_linked' ? '本空间已关联，可直接使用'
+    : video.ingestState === 'shared_ready' ? '公共库已保存，可直接使用'
+      : readyForFission ? '已入库，可播放'
+        : playable ? '公共库可预览，待校验后使用' : '原视频未保存，需要下载' };
 }

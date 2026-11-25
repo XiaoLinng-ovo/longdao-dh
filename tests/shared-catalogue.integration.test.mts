@@ -150,7 +150,7 @@ test('new accounts can use the public uploaded catalogue without crossing privat
       assert.equal(list.items[0].id, publicVideoId);
       assert.equal(list.items[0].productId, localProductId);
       assert.equal(list.items[0].assetId, null, 'Foreign asset IDs must not be generation inputs');
-      assert.equal(list.items[0].metadata.downloadStatus, 'link_only');
+      assert.equal(list.items[0].metadata.downloadStatus, 'downloaded');
       assert.equal(list.items[0].ingestState, 'shared_preview');
       assert.ok(list.items[0].previewUrl);
       const preview = await call('POST', '/api/v1/video-materials/preview', { sourceId: 'shared-alias' });
@@ -226,7 +226,8 @@ test('new accounts can use the public uploaded catalogue without crossing privat
       await query('UPDATE assets SET byte_size=32 WHERE id=$1', [coverAssetId]);
     });
     let job: DownloadJob;
-    await t.test('downloads copy authorized public sources into the user workspace, never arbitrary assets', async () => {
+    await t.test('downloads associate validated public sources with workspace records, never arbitrary assets', async () => {
+      await query(`UPDATE video_materials SET metadata=metadata || '{"mediaValidated":true}'::jsonb WHERE id=$1`, [publicVideoId]);
       const batchId = await createDownloadBatch(workspaceId, userId, randomUUID(), [publicVideoId], [localProductId], randomUUID());
       const stored = (await query('SELECT source_metadata AS metadata,product_id AS "productId" FROM video_download_jobs WHERE batch_id=$1', [batchId]))!.rows[0];
       assert.equal(stored.productId, localProductId);
@@ -235,6 +236,7 @@ test('new accounts can use the public uploaded catalogue without crossing privat
       assert.deepEqual(await readExistingSource(job), bytes);
       await assert.rejects(readExistingSource({ ...job, sourceMetadata: { ...job.sourceMetadata, assetId: privateAssetId } }), /未获授权/);
       await assert.rejects(createDownloadBatch(workspaceId, userId, randomUUID(), [privateVideoId], [localProductId], randomUUID()), /唯一关联/);
+      await query(`UPDATE video_materials SET metadata=metadata || jsonb_build_object('archivedAt',now()) WHERE workspace_id=$1 AND metadata->>'storageReuse'='shared_reference'`, [workspaceId]);
     });
     await t.test('source updates refresh, source archival and disabling sharing hide materialized mirrors', async () => {
       await query('UPDATE products SET title=$2 WHERE id=$1', [publicProductId, 'Updated uploaded product']);

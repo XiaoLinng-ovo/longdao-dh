@@ -149,7 +149,7 @@ export function buildGenerationPrompt(input: GenerationPromptInput): GenerationP
 
   if (input.taskType === 'frame-analysis') {
     const shape = JSON.parse(schema) as Record<string, unknown>;
-    if (transcript) shape.shots = [{ index: 1, sourceStartSeconds: 0, sourceEndSeconds: Math.min(3, Number(evidence?.durationSeconds) || 3),
+    if (transcript || visual) shape.shots = [{ index: 1, sourceStartSeconds: 0, sourceEndSeconds: Math.min(3, Number(evidence?.durationSeconds) || 3),
       sellingPoint: '可观察的商品特征；无法确认的性能须说明不确定', visual: '仅描述实际采样帧，不臆测未观察到的画面', voiceover: '原音轨无相关口播时留空，不使用画面文字替代', subtitle: '字幕建议' }];
     else if (!visual) shape.shots = [];
     if (input.parameters.renderMode === 'ai-original') shape.creativeMethod = { hookPattern: '开头吸引方法', pacing: '节奏与证据局限', demonstration: '演示方式', conversion: '行动引导', reusableTechniques: ['抽象表现方法'], avoidCopying: ['原人物和标志性场景'] };
@@ -178,7 +178,7 @@ export function buildGenerationPrompt(input: GenerationPromptInput): GenerationP
       '6. 输入包含从原视频按时间顺序解码的关键帧图片。仅根据这些真实图片描述 scene、person、product、mood；不能从画面确认的信息请写明无法确认。',
       '7. 将画面观察与 hook、audience、direction、reason 等创作建议区分；shots 仅描述已采样画面，不得编造未看到的镜头或完整镜头节奏。',
       transcript ? '8. 提供了带时间戳的语音转写草稿，仅来自原视频音轨的语音识别，尚待人工核查。不要使用字幕或画面文字替代口播。结合采样画面匹配镜头和卖点，不得将画面文字当作口播或擅自改写参考文字。原口播主张不是已核实商品事实；不要声称分析过背景音乐、语气或完整运动。shots 每项必须含 sourceStartSeconds、sourceEndSeconds、sellingPoint、voiceover 和 visual，时间必须落在原视频范围，未采样画面须写明未确认。'
-        : '8. 未提供音频或语音转写，不得声称听到了原口播或背景音乐。',
+        : '8. 未提供音频或语音转写，不得声称听到了原口播或背景音乐。voiceover 留空。参考分析仅用于学习钩子、需求、展示、节奏和转化思路，不是复刻原片；sourceStartSeconds/sourceEndSeconds 只标注可确认的采样范围，不能确认时可以省略，不得编造时间。sellingPoint 可以为空，不要求每个展示镜头都有卖点。',
     ] : input.taskType === 'frame-analysis' ? [
       '6. 当前输入仅包含素材元数据，没有原视频、关键帧图片或原口播。不得声称看过视频或识别了画面。',
       '7. scene、person、product、mood 必须返回空字符串，shots 必须返回空数组；hook、audience、direction、reason 仅给出基于标题和商品信息的创作建议，不得把建议描述为原视频事实。',

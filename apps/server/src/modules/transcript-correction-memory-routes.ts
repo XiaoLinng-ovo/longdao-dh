@@ -23,19 +23,19 @@ export async function registerTranscriptCorrectionMemoryRoutes(app: FastifyInsta
       'WHERE other.workspace_id=m.workspace_id AND other.product_id=m.product_id AND other.original=m.original ' +
       'AND (NOT other.enabled OR other.corrected<>m.corrected)) AS "unambiguous" ' +
       'FROM fission_transcript_correction_memory m JOIN fission_transcript_reviews r ON r.id=m.review_id AND r.workspace_id=m.workspace_id ' +
-      'WHERE m.workspace_id=$1 AND m.product_id=$2 ORDER BY m.created_at DESC LIMIT 100', [user.workspaceId, request.query.productId]);
+      'WHERE m.workspace_id=$1 AND m.product_id=$2 AND r.confirmed_by=$3 ORDER BY m.created_at DESC LIMIT 100', [user.workspaceId, request.query.productId, user.id]);
     return ok(request, { items: result?.rows ?? [] });
   });
   app.delete<{ Params: { id: string } }>('/api/v1/fission-pipeline/correction-memory/:id', { schema: { params: idParams } }, async request => {
     const user = await workspaceUser(request, writerRoles);
     return ok(request, await withTransaction(async client => {
       const found = await client.query<{ productId: string; original: string }>(
-        'SELECT product_id AS "productId",original FROM fission_transcript_correction_memory WHERE workspace_id=$1 AND id=$2', [user.workspaceId, request.params.id]);
+        'SELECT m.product_id AS "productId",m.original FROM fission_transcript_correction_memory m JOIN fission_transcript_reviews r ON r.id=m.review_id AND r.workspace_id=m.workspace_id WHERE m.workspace_id=$1 AND m.id=$2 AND r.confirmed_by=$3', [user.workspaceId, request.params.id, user.id]);
       const rule = found.rows[0];
       if (!rule) throw new HttpError(404, 'CORRECTION_MEMORY_NOT_FOUND');
       await client.query('SELECT id FROM products WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [user.workspaceId, rule.productId]);
-      await client.query('UPDATE fission_transcript_correction_memory SET enabled=false WHERE workspace_id=$1 AND product_id=$2 AND original=$3',
-        [user.workspaceId, rule.productId, rule.original]);
+      await client.query('UPDATE fission_transcript_correction_memory m SET enabled=false WHERE m.workspace_id=$1 AND m.product_id=$2 AND m.original=$3 AND EXISTS(SELECT 1 FROM fission_transcript_reviews r WHERE r.id=m.review_id AND r.workspace_id=m.workspace_id AND r.confirmed_by=$4)',
+        [user.workspaceId, rule.productId, rule.original, user.id]);
       await audit(client, user.workspaceId, user.id, 'fission.transcript.memory.disable', 'transcript_correction_memory', request.params.id, request.requestId);
       return { disabled: true };
     }));

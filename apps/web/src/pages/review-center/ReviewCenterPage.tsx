@@ -246,7 +246,7 @@ export function ReviewCenterPage() {
                     <td>{task.updatedAt}</td>
                     <td className="inline-actions">
                       {task.status === 'queued' || task.status === 'running' ? <button className="btn ghost small" onClick={() => void cancelGenerationTaskMutation.mutateAsync(task.id).catch(() => undefined)}>取消</button> : null}
-                      {task.status === 'failed' ? <button className="btn ghost small" onClick={() => void retryGenerationTaskMutation.mutateAsync(task.id).catch(() => undefined)}>重试</button> : null}
+                      {task.status === 'failed' ? task.parameters?.renderMode === 'ai-original' ? <a className="btn ghost small" href={"/generation-tasks?taskId="+encodeURIComponent(task.id)}>查看并重试</a> : <button className="btn ghost small" onClick={() => void retryGenerationTaskMutation.mutateAsync(task.id).catch(() => undefined)}>重试</button> : null}
                       <a className="btn ghost small" href="/generation-tasks">去任务中心</a>
                     </td>
                   </tr>

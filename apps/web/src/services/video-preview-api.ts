@@ -70,6 +70,23 @@ export function createVideoPreviewApi(baseUrl = apiBaseUrl, fetchImpl: typeof fe
   };
   return {
     resolve,
+    async reuse(sourceId: string, productIds: string[], resourceId: string): Promise<VideoPreviewSource> {
+      const batch = await request<VideoDownloadBatch>('preview-upload', { sourceId, productIds, requestKey: crypto.randomUUID() });
+      if (!batch.jobs[0]) throw new Error('原视频补传任务未创建');
+      try {
+        if (!batch.ready) {
+          const result = await downloads.reuse(batch.id, batch.jobs[0].id, resourceId);
+          if (!result.ready) throw new Error('视频尚未完成引用校验');
+        }
+      } catch (error) {
+        await downloads.cancel(batch.id).catch(() => undefined);
+        throw error;
+      }
+      await downloads.acknowledge(batch.id).catch(() => undefined);
+      const preview = await resolve(sourceId);
+      if (!preview) throw new Error('文件已引用，但暂时无法获取播放地址，请刷新重试');
+      return preview;
+    },
     async download(sourceId: string, productIds: string[], onProgress: (progress: VideoPreviewDownloadProgress) => void): Promise<VideoPreviewSource> {
       const batch = await request<VideoDownloadBatch>('preview-download', { sourceId, productIds, requestKey: crypto.randomUUID() });
       return waitForDownload(batch, sourceId, onProgress);

@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { createVideoDownloadApi } from './video-download-api';
 const response=(data:unknown,ok=true)=>({ok,json:async()=>ok?{data}:{error:{message:String(data)}}}) as Response;
 describe('video download API upload boundary',()=>{
+ it('explicitly resumes the existing scoped batch without creating another',async()=>{
+  const fetcher=vi.fn().mockResolvedValue(response({id:'batch-a',pausedAt:null}));
+  await createVideoDownloadApi('',fetcher).resume('batch-a');
+  expect(fetcher).toHaveBeenCalledWith('/api/v1/video-downloads/batch-a/resume',expect.objectContaining({method:'POST',credentials:'include'}));
+ });
  it('loads history through the scoped authenticated API',async()=>{
   const fetcher=vi.fn().mockResolvedValue(response([{id:'history-a',total:2,failed:1}]));
   expect(await createVideoDownloadApi('',fetcher).history()).toEqual([{id:'history-a',total:2,failed:1}]);

@@ -1,13 +1,13 @@
 import type { VideoMaterial } from '../../features/workspace/types';
-import { Heart, Play } from 'lucide-react';
+import { Heart, Play, Star } from 'lucide-react';
 import { formatDuration } from './video-materials-constants';
 import { VideoCover } from './VideoCover';
 import { videoReadiness } from '../../services/video-readiness';
 
 const copyrightLabel = (status?: VideoMaterial['copyrightStatus']) => status === 'safe' ? '安全' : status === 'review' ? '需确认' : status === 'risk' ? '版权风险' : '未检测';
 
-interface Props { video: VideoMaterial; selected: boolean; favorite: boolean; favoriteDisabled?: boolean; onPreview(): void; onFavorite(): void; onSelect(): void; }
-export function VideoCard({ video, selected, favorite, favoriteDisabled = false, onPreview, onFavorite, onSelect }: Props) {
+interface Props { video: VideoMaterial; selected: boolean; favorite: boolean; favoriteDisabled?: boolean; liked?:boolean; likeDisabled?:boolean; onLike?():void; onPreview(): void; onFavorite(): void; onSelect(): void; }
+export function VideoCard({ video, selected, favorite, favoriteDisabled = false, liked=false, likeDisabled=false, onLike, onPreview, onFavorite, onSelect }: Props) {
   const originalUrl = video.originalSourceUrl || video.sourceUrl;
   const { playable: uploaded, readyForFission, label: ingestLabel } = videoReadiness(video);
   const fieldLabels: Record<string, string> = {
@@ -22,11 +22,11 @@ export function VideoCard({ video, selected, favorite, favoriteDisabled = false,
   ].join('\n');
   return <article className={`video-card ${selected ? 'checked' : ''}`} data-testid={`video.card.${video.id}`}>
     <button className="video-preview" onClick={onPreview} data-testid={`video.preview.open.${video.id}`} aria-label={uploaded ? `播放${video.title}` : `查看${video.title}入库状态`}>
-      <VideoCover src={video.coverUrl} />
+      <VideoCover src={video.coverUrl} revision={video.assetId || video.previewUrl} />
       {uploaded && <span className="video-cover-action" data-testid={`video.cover-action.${video.id}`}><Play size={18} fill="currentColor" aria-hidden="true" /></span>}
       <small>{video.durationSeconds > 0 ? formatDuration(video.durationSeconds) : readyForFission ? '已入库' : uploaded ? '可预览' : '待下载'}</small>
     </button>
-    <div className="video-body"><div className="video-title"><h4>{video.title}</h4><button className={`favorite ${favorite ? 'on' : ''}`} onClick={onFavorite} disabled={favoriteDisabled} aria-busy={favoriteDisabled} aria-pressed={favorite} title={favoriteDisabled ? '正在同步收藏' : favorite ? '取消收藏' : '收藏素材'} aria-label={`收藏${video.title}`} data-testid={`video.favorite.toggle.${video.id}`}><Heart size={16} fill={favorite ? 'currentColor' : 'none'} aria-hidden="true" /></button></div>
+    <div className="video-body"><div className="video-title"><h4>{video.title}</h4>{onLike && <button className={"favorite " + (liked ? "on" : "")} onClick={onLike} disabled={likeDisabled} aria-pressed={liked} title={liked ? "取消喜欢" : "喜欢素材"} aria-label={"喜欢" + video.title} data-testid={"video.like.toggle." + video.id}><Heart size={16} fill={liked ? "currentColor" : "none"} aria-hidden="true"/></button>}<button className={`favorite ${favorite ? 'on' : ''}`} onClick={onFavorite} disabled={favoriteDisabled} aria-busy={favoriteDisabled} aria-pressed={favorite} title={favoriteDisabled ? '正在同步收藏' : favorite ? '取消收藏' : '收藏素材'} aria-label={`收藏${video.title}`} data-testid={`video.favorite.toggle.${video.id}`}><Star size={16} fill={favorite ? 'currentColor' : 'none'} aria-hidden="true" /></button></div>
       {video.matchBasis === 'exact_title_category' && <span className="status" data-testid={`video.match.candidate.${video.id}`}>同名同类候选 · 商品 ID 待核验</span>}
       <p>{video.creatorName} · {video.platform}{video.categoryPath ? ` · ${video.categoryPath}` : ''}</p>
       <span className="material-score" data-testid={`video.score.${video.id}`} title={scoreTitle}>素材评分{video.scoreEstimated && video.score !== undefined ? '（估算）' : ''} {video.score ?? '待确认'}</span>

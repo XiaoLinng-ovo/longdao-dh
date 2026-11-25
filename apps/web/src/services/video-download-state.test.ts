@@ -3,6 +3,11 @@ import { downloadBatchState, sameDownloadSelection } from './video-download-stat
 import type { DownloadStatus, VideoDownloadBatch } from './video-download-api';
 
 describe('download batch lifecycle', () => {
+  it('persisted pause is not executing and does not mask completed files', () => {
+    const batch={pausedAt:'2026-11-18T00:00:00Z',jobs:[{status:'awaiting_rpa'}]} as VideoDownloadBatch;
+    expect(downloadBatchState(batch)).toBe('paused');
+    expect(downloadBatchState({...batch,jobs:[{status:'succeeded'}] as VideoDownloadBatch['jobs']})).toBe('succeeded');
+  });
   it.each([
     [[], 'empty'], [['failed'], 'failed'], [['cancelled'], 'cancelled'],
     [['succeeded'], 'succeeded'], [['failed', 'succeeded'], 'partial'],

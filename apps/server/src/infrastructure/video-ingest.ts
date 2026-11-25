@@ -40,12 +40,13 @@ export async function validatePublicVideoUrl(value: string) {
 export async function downloadPublicVideo(value: string, redirects = 0): Promise<Buffer> {
  return downloadPublicMedia(value, redirects, MAX_VIDEO_BYTES);
 }
-export async function downloadPublicImage(value: string): Promise<Buffer> {
- return downloadPublicMedia(value, 0, MAX_POSTER_BYTES, AbortSignal.timeout(10000));
+export async function downloadPublicImage(value: string, allowUrl?: (url: URL) => boolean): Promise<Buffer> {
+ return downloadPublicMedia(value, 0, MAX_POSTER_BYTES, AbortSignal.timeout(10000), allowUrl);
 }
-async function downloadPublicMedia(value: string, redirects: number, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+async function downloadPublicMedia(value: string, redirects: number, maxBytes: number, signal?: AbortSignal, allowUrl?: (url: URL) => boolean): Promise<Buffer> {
  if (redirects > 5) throw new Error('视频下载重定向次数过多');
  signal?.throwIfAborted();
+ if (allowUrl && !allowUrl(new URL(value))) throw new Error('图片来源域名不在允许范围内');
  const {url,pinned}=await validatePublicVideoUrl(value);
  return new Promise<Buffer>((resolve,reject) => {
   const req = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
@@ -57,7 +58,7 @@ async function downloadPublicMedia(value: string, redirects: number, maxBytes: n
    const location = res.headers.location;
    if ([301,302,303,307,308].includes(status) && location) {
     res.resume();
-    Promise.resolve().then(() => downloadPublicMedia(new URL(location,url).href,redirects+1,maxBytes,signal)).then(resolve,reject);
+    Promise.resolve().then(() => downloadPublicMedia(new URL(location,url).href,redirects+1,maxBytes,signal,allowUrl)).then(resolve,reject);
     return;
    }
    if (status < 200 || status >= 300) { res.resume(); reject(new Error('视频下载失败，HTTP '+status)); return; }
@@ -87,7 +88,7 @@ const verifyEnvironment = createVideoEnvironmentVerifier({ run });
 export async function verifyIngestEnvironment() {
  await verifyEnvironment({ffmpeg:process.env.FFMPEG_PATH?.trim()||'ffmpeg',ffprobe:process.env.FFPROBE_PATH?.trim()||'ffprobe'});
 }
-export async function inspectVideoFile(buffer:Buffer) {
+export async function inspectVideoFile(buffer:Buffer, options: { requireCompatible?: boolean } = {}) {
  if (!buffer.length || buffer.length>MAX_VIDEO_BYTES) throw new Error('视频文件为空或超过 250MB');
  const directory=await mkdtemp(join(tmpdir(),'longdao-ingest-'));
  try {
@@ -100,6 +101,7 @@ export async function inspectVideoFile(buffer:Buffer) {
   let output=buffer;
   const audio=info.streams?.find((s:{codec_type:string})=>s.codec_type==='audio');
   if (!String(info.format?.format_name).includes('mp4') || video.codec_name!=='h264' || video.pix_fmt!=='yuv420p' || (audio && audio.codec_name!=='aac')) {
+   if (options.requireCompatible) throw new Error('该视频需要转码后才能复用，请先在素材库完成兼容格式入库（MP4 / H.264 / AAC）');
    const path=join(directory,'readable.mp4');
    await run(process.env.FFMPEG_PATH?.trim()||'ffmpeg',['-v','error','-y','-protocol_whitelist','file,pipe','-i',input,'-map','0:v:0','-map','0:a:0?','-c:v','libx264','-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',path],180000);
    if((await stat(path)).size>MAX_VIDEO_BYTES)throw new Error('转换后的视频超过 250MB');

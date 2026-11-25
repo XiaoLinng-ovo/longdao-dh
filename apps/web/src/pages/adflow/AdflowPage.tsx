@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiMode } from '../../services/api-client';
@@ -89,8 +90,8 @@ export function AdflowPage({ state, patch, notify, startAction, finishAction }: 
   const [availableVideos, setAvailableVideos] = useState<CampaignVideo[]>([]);
   const [candidateLoading, setCandidateLoading] = useState(false);
   const [candidateLoaded, setCandidateLoaded] = useState(false);
-  const [candidateError, setCandidateError] = useState('');
-  const [campaignError, setCampaignError] = useState('');
+  const [candidateError, setCandidateError] = useFailureState('投放操作', true);
+  const [campaignError, setCampaignError] = useFailureState('投放操作', true);
   const [campaignLoaded, setCampaignLoaded] = useState(apiMode !== 'server');
   const [accountId, setAccountId] = useState('');
   const [intelligence, setIntelligence] = useState<AdflowIntelligence | null>(null);

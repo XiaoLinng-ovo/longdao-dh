@@ -18,4 +18,4 @@ export const creationHistoryApi = {
   attempts:(id:string,page=1)=>billingRequest<HistoryPage<CreationAttempt>>(path(id)+'/history?'+params({page,pageSize:20})),
 };
 export const creationStatus:Record<string,string>={draft:'草稿',waiting:'待确认 / 待继续',running:'执行中',partial:'部分完成',failed:'失败',completed:'已完成',paused:'已暂停',stopped:'已停止'};
-export const creationPath=(id:string)=>'/content-fission/batches/'+encodeURIComponent(id);
+export const creationPath=(id:string,kind:'product'|'recreation'='product')=>(kind==='recreation'?'/recreation':'')+'/content-fission/batches/'+encodeURIComponent(id);

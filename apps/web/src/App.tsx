@@ -9,12 +9,23 @@ import { ServerLogin } from './pages/auth/ServerLogin';
 import { BuildUpdateGuard } from './features/system/BuildUpdateGuard';
 
 const AuthenticatedApp = lazy(() => import('./app/AuthenticatedApp'));
+const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage').then(module => ({default:module.ForgotPasswordPage})));
+const JoinEnterprisePage = lazy(() => import('./pages/enterprise/JoinEnterprisePage').then(module=>({default:module.JoinEnterprisePage})));
+const EnterpriseOnboardingPage = lazy(() => import('./pages/enterprise/EnterpriseOnboardingPage').then(module=>({default:module.EnterpriseOnboardingPage})));
 
 function AppContent() {
-  const { status } = useAuthSession();
+  const { status, mode, session } = useAuthSession();
   const location = useLocation();
+  if (location.pathname === '/forgot-password') return <Suspense fallback={<div className="state-page"><OperationProgress title="正在加载账户验证" /></div>}><ForgotPasswordPage /></Suspense>;
+  if (location.pathname === '/join-enterprise') return <Suspense fallback={<div className="state-page"><OperationProgress title="正在加载邀请" /></div>}><JoinEnterprisePage /></Suspense>;
   if (status === 'checking') return <div className="state-page"><OperationProgress title="正在连接服务" detail="正在校验登录会话…" /></div>;
-  if (status === 'anonymous') return location.pathname === '/' ? <ServerLogin /> : <Navigate to="/" replace />;
+  if (status === 'anonymous') {
+    if (location.pathname === '/register') return <ServerLogin key="register" initialMode="register"/>;
+    return location.pathname === '/' ? <ServerLogin key="login"/> : <Navigate to="/" replace />;
+  }
+  if (mode==='server' && status==='authenticated' && session && !session.workspaceId && session.role!=='platform_admin') {
+    return <Suspense fallback={<div className="state-page"><OperationProgress title="正在加载企业入驻"/></div>}><EnterpriseOnboardingPage account={location.pathname==='/account'}/></Suspense>;
+  }
   return <Suspense fallback={<div className="state-page"><OperationProgress title="正在加载工作台" /></div>}><AuthenticatedApp /></Suspense>;
 }
 

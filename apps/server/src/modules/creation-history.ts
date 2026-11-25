@@ -7,6 +7,8 @@ import type { GenerationUser } from './generation-task-create.js';
 import { requiredFactCode } from '../infrastructure/fission-facts.js';
 import { ok } from '../types.js';
 
+const ownerScope = (user: GenerationUser) => user.id;
+
 type Reader = (c: PoolClient, user: GenerationUser, id: string) => Promise<unknown>;
 type ReusableTask = { id: string; item_id: string; stage: string; variant: number; revision: number; status: string };
 type HistoryQuery = { page: number; pageSize: number; q?: string; kind?: string; status?: string; archived?: boolean; from?: string; to?: string };
@@ -54,7 +56,7 @@ const summarySql = `WITH records AS (
     JOIN assets a ON a.id=v.asset_id AND a.workspace_id=b.workspace_id AND a.status='ready' AND a.deleted_at IS NULL
     WHERE bt.batch_id=b.id AND bt.stage='generate'
   ) o ON true
-  WHERE b.workspace_id=$1 AND b.created_by=$2 AND b.deleted_at IS NULL
+  WHERE b.workspace_id=$1 AND ($2::uuid IS NULL OR b.created_by=$2) AND b.deleted_at IS NULL
 )`;
 
 export async function registerCreationHistoryRoutes(app: FastifyInstance, read: Reader,
@@ -69,7 +71,7 @@ export async function registerCreationHistoryRoutes(app: FastifyInstance, read: 
     const user = await workspaceUser(request), { page,pageSize,q,kind,status,archived,from,to } = request.query;
     return ok(request, await withTransaction(async c => {
       await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const values = [user.workspaceId,user.id,q?.trim() || null,kind ?? null,status ?? null,archived,from ?? null,to ?? null];
+      const values = [user.workspaceId,ownerScope(user),q?.trim() || null,kind ?? null,status ?? null,archived,from ?? null,to ?? null];
       const where = `WHERE (archived_at IS NOT NULL)=$6 AND ($4::text IS NULL OR kind=$4) AND ($5::text IS NULL OR status=$5)
         AND ($7::timestamptz IS NULL OR last_activity>=$7) AND ($8::timestamptz IS NULL OR last_activity<=$8)
         AND ($3::text IS NULL OR position(lower($3) in lower(name||' '||search_text||' '||id::text))>0 OR EXISTS(
@@ -90,14 +92,14 @@ export async function registerCreationHistoryRoutes(app: FastifyInstance, read: 
     const user=await workspaceUser(request),{page,pageSize}=request.query;
     return ok(request,await withTransaction(async c=>{
       await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const where=`WHERE s.workspace_id=$1 AND s.created_by=$2
+      const where=`WHERE s.workspace_id=$1 AND ($2::uuid IS NULL OR s.created_by=$2)
         AND NOT EXISTS(SELECT 1 FROM fission_batches b WHERE b.recreation_session_id=s.id)
         AND (cardinality(s.image_asset_ids)>0 OR s.appearance<>'' OR s.facts<>'[]'::jsonb OR EXISTS(
           SELECT 1 FROM video_materials v WHERE v.workspace_id=s.workspace_id AND v.metadata->>'recreationSessionId'=s.id::text))`;
-      const count=await c.query(`SELECT count(*)::int AS n FROM recreation_sessions s ${where}`,[user.workspaceId,user.id]);
+      const count=await c.query(`SELECT count(*)::int AS n FROM recreation_sessions s ${where}`,[user.workspaceId,ownerScope(user)]);
       const rows=await c.query(`SELECT s.id,s.name,cardinality(s.image_asset_ids) AS "imageCount",s.updated_at AS "updatedAt",
         (SELECT count(*)::int FROM video_materials v WHERE v.workspace_id=s.workspace_id AND v.metadata->>'recreationSessionId'=s.id::text) AS "videoCount"
-        FROM recreation_sessions s ${where} ORDER BY s.updated_at DESC,s.id DESC LIMIT $3 OFFSET $4`,[user.workspaceId,user.id,pageSize,(page-1)*pageSize]);
+        FROM recreation_sessions s ${where} ORDER BY s.updated_at DESC,s.id DESC LIMIT $3 OFFSET $4`,[user.workspaceId,ownerScope(user),pageSize,(page-1)*pageSize]);
       return pageResult(rows.rows,count.rows[0].n,page,pageSize);
     }));
   });
@@ -111,7 +113,7 @@ export async function registerCreationHistoryRoutes(app: FastifyInstance, read: 
     return ok(request,await withTransaction(async c=>{
       const saved=await c.query(`UPDATE fission_batches SET title=COALESCE($4,title),
         archived_at=CASE WHEN $5::boolean IS NULL THEN archived_at WHEN $5 THEN now() ELSE NULL END,updated_at=now()
-        WHERE id=$1 AND workspace_id=$2 AND created_by=$3 AND deleted_at IS NULL RETURNING id`,[request.params.id,user.workspaceId,user.id,title??null,request.body.archived??null]);
+        WHERE id=$1 AND workspace_id=$2 AND ($3::uuid IS NULL OR created_by=$3) AND deleted_at IS NULL RETURNING id`,[request.params.id,user.workspaceId,ownerScope(user),title??null,request.body.archived??null]);
       if(!saved.rowCount)throw new HttpError(404,'FISSION_BATCH_NOT_FOUND');
       await audit(c,user.workspaceId,user.id,'fission.batch.metadata','fission_batch',request.params.id,request.requestId);
       return {id:request.params.id};
@@ -123,8 +125,8 @@ export async function registerCreationHistoryRoutes(app: FastifyInstance, read: 
     return ok(request,await withTransaction(async c=>{
       // Serialize deletion with task submission and dispatch for this batch.
       const batch=(await c.query<{deleted_at:Date|null}>(
-        'SELECT deleted_at FROM fission_batches WHERE id=$1 AND workspace_id=$2 AND created_by=$3 FOR UPDATE',
-        [id,user.workspaceId,user.id])).rows[0];
+        'SELECT deleted_at FROM fission_batches WHERE id=$1 AND workspace_id=$2 AND ($3::uuid IS NULL OR created_by=$3) FOR UPDATE',
+        [id,user.workspaceId,ownerScope(user)])).rows[0];
       if(!batch)throw new HttpError(404,'FISSION_BATCH_NOT_FOUND');
       if(batch.deleted_at)return {id};
       const active=await c.query(`SELECT 1 FROM fission_batch_tasks bt JOIN generation_tasks g ON g.id=bt.task_id
@@ -142,7 +144,7 @@ export async function registerCreationHistoryRoutes(app: FastifyInstance, read: 
     const user=await workspaceUser(request),{page,pageSize}=request.query;
     return ok(request,await withTransaction(async c=>{
       await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const own=await c.query('SELECT id FROM fission_batches WHERE id=$1 AND workspace_id=$2 AND created_by=$3 AND deleted_at IS NULL',[request.params.id,user.workspaceId,user.id]);
+      const own=await c.query('SELECT id FROM fission_batches WHERE id=$1 AND workspace_id=$2 AND ($3::uuid IS NULL OR created_by=$3) AND deleted_at IS NULL',[request.params.id,user.workspaceId,ownerScope(user)]);
       if(!own.rowCount)throw new HttpError(404,'FISSION_BATCH_NOT_FOUND');
       const all=`SELECT bt.task_id,bt.stage,bt.variant,bt.revision,i.position,false AS reused FROM fission_batch_tasks bt JOIN fission_batch_items i ON i.id=bt.item_id WHERE bt.batch_id=$1
         UNION ALL SELECT bt.task_id,bt.stage,bt.variant,bt.revision,i.position,true AS reused FROM fission_batch_reused_tasks bt JOIN fission_batch_items i ON i.id=bt.item_id WHERE bt.batch_id=$1`;
@@ -160,7 +162,7 @@ export async function registerCreationHistoryRoutes(app: FastifyInstance, read: 
   },async request=>{
     const user=await workspaceUser(request,writerRoles);
     return ok(request,await withTransaction(async c=>{
-      const original=(await c.query('SELECT * FROM fission_batches WHERE id=$1 AND workspace_id=$2 AND created_by=$3 AND deleted_at IS NULL FOR UPDATE',[request.params.id,user.workspaceId,user.id])).rows[0];
+      const original=(await c.query('SELECT * FROM fission_batches WHERE id=$1 AND workspace_id=$2 AND ($3::uuid IS NULL OR created_by=$3) AND deleted_at IS NULL FOR UPDATE',[request.params.id,user.workspaceId,ownerScope(user)])).rows[0];
       if(!original)throw new HttpError(404,'FISSION_BATCH_NOT_FOUND');
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[user.workspaceId+user.id+request.body.requestKey]);
       const existing=(await c.query('SELECT id,copied_from_batch_id FROM fission_batches WHERE workspace_id=$1 AND created_by=$2 AND request_key=$3',[user.workspaceId,user.id,request.body.requestKey])).rows[0];
@@ -179,7 +181,7 @@ export async function registerCreationHistoryRoutes(app: FastifyInstance, read: 
       const tasks=await tasksOf(c,original.id);
       for(const item of items){
         const saved=snapshot.items.find(i=>i.id===item.id)?.draft??item.draft;
-        const draft=Object.fromEntries(Object.entries(saved).filter(([key])=>['requiredFacts','storyboardOutput','advancedOpen','frameIndex','analysisByFrame'].includes(key)));
+        const draft=Object.fromEntries(Object.entries(saved).filter(([key])=>['productBrief','requiredFacts','recreationPolicy','recreationOptions','storyboardOutput','advancedOpen','frameIndex','analysisByFrame'].includes(key)));
         if(item.draft.staleImageStoryboardId)draft.staleImageStoryboardId=item.draft.staleImageStoryboardId;
         const next=(await c.query(`INSERT INTO fission_batch_items(batch_id,workspace_id,source_video_id,product_id,position,variant_count,revision,draft)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb) RETURNING id`,[copy.id,user.workspaceId,item.source_video_id,item.product_id,item.position,item.variant_count,item.revision,JSON.stringify(draft)])).rows[0];

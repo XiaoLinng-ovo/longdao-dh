@@ -30,7 +30,7 @@ describe('任务与成本模块的账号可见性', () => {
     reviewPage.mockClear();
   });
 
-  it.each<Role>(['brand_operator', 'creator', 'agency_operator'])('对普通角色 %s 隐藏入口并阻止直接访问', async role => {
+  it.each<Role>(['brand_operator', 'agency_operator'])('对普通角色 %s 隐藏入口并阻止直接访问', async role => {
     auth.role = role;
     openModule();
     expect(await screen.findByRole('heading', { name: '暂无访问权限' })).toBeInTheDocument();

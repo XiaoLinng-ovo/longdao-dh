@@ -12,6 +12,7 @@ export const capabilityLabels: Record<PlatformAiCapability, { title: string; pro
   transcription: { title: '口播转写', protocol: 'Audio Transcriptions · 分段时间戳' },
   speech: { title: '配音合成', protocol: 'Audio Speech · WAV' },
   transcript_proofread: { title: '口播文案校对', protocol: 'Chat Completions' },
+  reference_image_edit: { title: '图片优化', protocol: 'Images Edits · 需支持图片编辑及 Base64 输出' },
 };
 
 export function CapabilityModelForm({ config, onSaved }: { config: PlatformAiCapabilityConfig; onSaved: (saved: PlatformAiCapabilityConfig) => void | Promise<void> }) {

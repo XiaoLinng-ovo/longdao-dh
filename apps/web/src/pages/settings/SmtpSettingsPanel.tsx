@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useFailureState } from '../../app/useFailureFeedback';
 import { Mail, PlugZap, Save } from 'lucide-react';
 import { settingsClient, type SmtpSettingsInput, type SmtpSettingsSnapshot } from '../../services/settings-client';
 import './SmtpSettingsPanel.css';
@@ -15,17 +16,21 @@ export function SmtpSettingsPanel({ notify }: { notify(message: string): void })
   const [loading, setLoading] = useState(true);
   const [action, setAction] = useState<'save' | 'verify' | 'send' | null>(null);
   const [to, setTo] = useState('');
+  const [error, reportError] = useFailureState('邮箱操作');
+  const alive = useRef(false);
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(false);
+    reportError('');
     try {
       const value = await settingsClient.getSmtp();
+      if (!alive.current) return;
       setConfig(value);
       setDraft(draftFrom(value));
-    } catch { setLoadError(true); }
-    finally { setLoading(false); }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
+    } catch (cause) { if (alive.current) { setLoadError(true); reportError(cause); } }
+    finally { if (alive.current) setLoading(false); }
+  }, [reportError]);
+  useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; }; }, [load]);
 
   if (loading) return <div className="smtp-loading" role="status">正在加载邮箱配置...</div>;
   if (loadError || !draft || !config) return <div className="smtp-loading" role="alert">邮箱配置加载失败<button type="button" className="btn outline" onClick={() => void load()}>重新加载</button></div>;
@@ -36,24 +41,28 @@ export function SmtpSettingsPanel({ notify }: { notify(message: string): void })
   const save = async (event: FormEvent) => {
     event.preventDefault();
     setAction('save');
+    reportError('');
     try {
       const value = await settingsClient.saveSmtp({ ...draft, password: draft.password?.trim() || undefined });
+      if (!alive.current) return;
       setConfig(value);
       setDraft(draftFrom(value));
       notify('邮箱配置已保存');
-    } catch (error) { notify(error instanceof Error ? error.message : '邮箱配置保存失败'); }
-    finally { setAction(null); }
+    } catch (cause) { if (alive.current) reportError(cause); }
+    finally { if (alive.current) setAction(null); }
   };
   const test = async (mode: 'verify' | 'send') => {
     setAction(mode);
+    reportError('');
     try {
       const result = mode === 'verify' ? await settingsClient.verifySmtp() : await settingsClient.testSmtp(to.trim());
-      notify(result.message);
-    } catch (error) { notify(error instanceof Error ? error.message : mode === 'verify' ? 'SMTP 连接测试失败' : '测试邮件发送失败'); }
-    finally { setAction(null); }
+      if (alive.current) notify(result.message);
+    } catch (cause) { if (alive.current) reportError(cause); }
+    finally { if (alive.current) setAction(null); }
   };
 
   return <div className="smtp-settings-panel">
+    {error && <p className="form-error" role="alert">{error}</p>}
     <section className="smtp-card" aria-labelledby="smtp-config-title">
       <header className="smtp-card-header">
         <div><h3 id="smtp-config-title">SMTP 设置</h3><p>配置用于发送验证码的邮件服务</p></div>

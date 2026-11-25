@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CreditConfirmation } from './CreditConfirmation';
 import { confirmCreditQuote, quoteConfirmationStore, type CreditQuote } from './quote-confirmation';
 
-const quote: CreditQuote = { id: 'q-1', required: true, serviceName: '视频分析', maxCredits: 10,
-  unitCredits: 10, units: 1, available: 100, expiresAt: new Date(Date.now() + 600000).toISOString(), rateVersion: 1 };
+const quote: CreditQuote = { id: 'q-1', required: true, serviceName: '视频分析', maxCredits: 0,
+  unitCredits: 0, units: 1, available: 0, expiresAt: new Date(Date.now() + 600000).toISOString(), rateVersion: 0 };
 afterEach(() => { act(() => quoteConfirmationStore.cancelAll()); });
 
 describe('customer compute authorization', () => {
@@ -20,12 +20,13 @@ describe('customer compute authorization', () => {
     expect(trigger).toHaveFocus();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
-  it('does not allow insufficient credit authorization; Escape cancels', async () => {
+  it('allows zero-balance subscription authorization; Escape cancels', async () => {
     render(<CreditConfirmation />);
     let result!: Promise<boolean>;
     act(() => { result = confirmCreditQuote({ ...quote, available: 0 }); });
-    expect(screen.getByRole('alert')).toHaveTextContent('算力不足');
-    expect(screen.getByRole('button', { name: '确认并开始' })).toBeDisabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '确认并开始' })).toBeEnabled();
+    expect(screen.getByText('不收费')).toBeInTheDocument();
     fireEvent.keyDown(document, { key: 'Escape' });
     await expect(result).resolves.toBe(false);
   });

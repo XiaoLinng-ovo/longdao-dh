@@ -28,18 +28,29 @@ function assTime(seconds: number) {
   return `${Math.floor(cs / 360000)}:${String(Math.floor(cs / 6000) % 60).padStart(2, '0')}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
 }
 
-export function remixSubtitles(timeline: {voiceover:string;outputStartSeconds:number;outputEndSeconds:number}[]): string {
-  const header = '[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Microsoft YaHei,42,&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,0,0,0,0,100,100,0,0,1,3,1,2,48,48,150,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
+export function remixSubtitles(timeline: {voiceover:string;outputStartSeconds:number;outputEndSeconds:number;placement?:'top'}[], canvas?: {width:number;height:number;shortVideo:boolean}): string {
+  let header = '[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Microsoft YaHei,42,&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,0,0,0,0,100,100,0,0,1,3,1,2,48,48,150,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
+  if(canvas){
+    const scale=Math.min(canvas.width,canvas.height)/720,margin=Math.round(48*scale);
+    header=header.replace('PlayResX: 720','PlayResX: '+canvas.width).replace('PlayResY: 1280','PlayResY: '+canvas.height)
+      .replace(',42,',','+Math.round(42*scale)+',').replace(',48,48,150,1',','+margin+','+margin+','+Math.round(canvas.height*(canvas.shortVideo?0.18:0.12))+',1');
+  }
   const events = timeline.flatMap(shot => {
     const clean = shot.voiceover.replace(/[\\{}\r\n\u0000-\u001f]/g, ' ');
     const chars = Array.from(clean), captions: string[] = [];
-    for (let index = 0; index < chars.length; index += 26) {
+    if(canvas && /[a-zA-Z]/.test(clean) && clean.includes(' ')){
+      const lines:string[]=[];let line='';
+      for(const word of clean.split(/\s+/)){if(line&&(line+' '+word).length>30){lines.push(line);line=word;}else line+=(line?' ':'')+word;}
+      if(line)lines.push(line);
+      for(let i=0;i<lines.length;i+=2)captions.push(lines.slice(i,i+2).join('\\N'));
+    }
+    if(!captions.length)for (let index = 0; index < chars.length; index += 26) {
       const part = chars.slice(index, index + 26);
       captions.push(part.slice(0, 13).join('') + (part.length > 13 ? '\\N' + part.slice(13).join('') : ''));
     }
     return captions.map((caption, index) => {
       const duration = (shot.outputEndSeconds - shot.outputStartSeconds) / captions.length;
-      return `Dialogue: 0,${assTime(shot.outputStartSeconds + index * duration)},${assTime(shot.outputStartSeconds + (index + 1) * duration)},Default,,0,0,0,,${caption}`;
+      return `Dialogue: 0,${assTime(shot.outputStartSeconds + index * duration)},${assTime(shot.outputStartSeconds + (index + 1) * duration)},Default,,0,0,0,,${shot.placement==='top'?'{\\an8}':''}${caption}`;
     });
   });
   return header + events.join('\n') + '\n';

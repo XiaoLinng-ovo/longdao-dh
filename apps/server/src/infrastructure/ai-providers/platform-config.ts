@@ -2,9 +2,9 @@ import type { PoolClient } from 'pg';
 import { query } from '../postgres.js';
 import { HttpError } from '../http.js';
 
-export const aiCapabilities = ['storyboard', 'video_analysis', 'video_generation', 'transcription', 'speech', 'transcript_proofread'] as const;
+export const aiCapabilities = ['storyboard', 'video_analysis', 'video_generation', 'transcription', 'speech', 'transcript_proofread', 'reference_image_edit'] as const;
 export type AiCapability = typeof aiCapabilities[number];
-export type AiSourceIdentity = { sourceConfigId: string | null; sourceName: string | null; sourceRevision: number | null; configUpdatedAt: Date };
+export type AiSourceIdentity = { sourceConfigId: string | null; sourceName: string | null; sourceRevision: number | null; configUpdatedAt: Date; bindingRevision?: number; enterpriseRevision?: number; legacySourceId?: string | null };
 export type PlatformCapabilityConfig = { baseUrl: string; apiKey: string; model: string; voice: string; identity: AiSourceIdentity };
 export type CapabilityRow = AiSourceIdentity & {
   capability: AiCapability; baseUrl: string | null; apiKey: string | null; model: string | null;
@@ -26,8 +26,8 @@ export async function readPlatformCapabilities(capability?: AiCapability, client
     CASE WHEN p.source_config_id IS NULL THEN p.api_key ELSE c.api_key END AS "apiKey",
     CASE WHEN p.source_config_id IS NULL THEN p.model ELSE c.model END AS model
     FROM platform_ai_capabilities p LEFT JOIN ai_model_configs c ON c.id=p.source_config_id
-    WHERE ($1::text IS NULL OR p.capability=$1)`;
-  const result = client ? await client.query<CapabilityRow>(sql, [capability ?? null]) : await query<CapabilityRow>(sql, [capability ?? null]);
+    WHERE ($1::text IS NULL OR p.capability=$1) AND p.capability=ANY($2::text[])`;
+  const result = client ? await client.query<CapabilityRow>(sql, [capability ?? null, aiCapabilities]) : await query<CapabilityRow>(sql, [capability ?? null, aiCapabilities]);
   return result?.rows ?? [];
 }
 

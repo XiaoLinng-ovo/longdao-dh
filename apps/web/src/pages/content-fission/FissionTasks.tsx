@@ -1,6 +1,8 @@
 import { OperationProgress } from '../../components/OperationProgress';
-import { useEffect, useState, type ReactNode } from 'react';
-import { Clapperboard, RefreshCw } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Clapperboard, RefreshCw, Save } from 'lucide-react';
+import { countStoryboardText, validateStoryboardText, type StoryboardIssue, type StoryboardSaveResult, type StoryboardValidation } from '../../services/storyboard-validation';
+import { storyboardSaveError } from '../../services/storyboard-save-error';
 import { Card } from '../../components/ui';
 import { GenerationStatus } from '../../components/GenerationStatus';
 import { FissionCountInput } from './FissionCountInput';
@@ -24,6 +26,8 @@ export type StoryboardShot = ShotPresentation & {
 };
 
 export type StoryboardDetail = {
+  claimWarnings?:string[];
+  adaptation?:Record<string,unknown>;
   logicSteps?: LogicStep[];
   productionTips?: ProductionTip[];
   performanceDirection?: string;
@@ -41,6 +45,9 @@ type Props = {
   storyboard: boolean;
   operatorMode?:boolean;
   onEditingChange?:(editing:boolean)=>void;
+  onDirtyChange?:(dirty:boolean)=>void;
+  onNotify?:(message:string)=>void;
+  validation?:StoryboardValidation;
   activity?: ReactNode;
   aiOriginal?: boolean;
   disabled?: boolean;
@@ -53,21 +60,46 @@ type Props = {
   onCountChange?: (value: number) => void;
   onStoryboard: () => void;
   onBlocked?: (message: string) => void;
-  onStoryboardSave?: (detail: StoryboardDetail) => void;
+  onStoryboardSave?: (detail: StoryboardDetail) => void | StoryboardSaveResult | Promise<void | StoryboardSaveResult>;
   onStoryboardConfirm?: () => void;
   storyboardConfirmed?: boolean;
+  storyboardWarnings?:Array<{variantIndex:number;message:string}>;
+  confirmationDisabledReason?: string;
+  storyboardConfirming?: boolean;
+  confirmationError?: string;
 };
 
-export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, activity, aiOriginal = false, disabled = false, storyboardDisabledReason = '', storyboardLoading = false, error = '', storyboardDetail: storyboardBundle = null, targetCount = 1, maxCount, onCountChange, onStoryboard, onBlocked, onStoryboardSave, onStoryboardConfirm, storyboardConfirmed = false }: Props) {
+export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, onDirtyChange, onNotify, validation, activity, aiOriginal = false, disabled = false, storyboardDisabledReason = '', storyboardLoading = false, error = '', storyboardDetail: storyboardBundle = null, targetCount = 1, maxCount, onCountChange, onStoryboard, onBlocked, onStoryboardSave, onStoryboardConfirm, storyboardConfirmed = false, storyboardWarnings, confirmationDisabledReason = '', storyboardConfirming = false, confirmationError = '' }: Props) {
   const [activeIndex, setActiveIndex] = useState(0);
+  const panelId = useId();
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState('');
+  const [saveStatus, setSaveStatus] = useState('');
+  const [savedSnapshot, setSavedSnapshot] = useState<string>();
+  const focusTarget = useRef<string | null>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
   const [draftDetail, setDraftDetail] = useState<StoryboardDetail | null>(storyboardBundle);
   const variants = storyboardBundle?.variants ?? (storyboardBundle ? [storyboardBundle] : []);
   const storyboardDetail = variants[Math.min(activeIndex, variants.length - 1)];
+  const currentIndex = Math.max(0, Math.min(activeIndex, variants.length - 1));
+  const claimReminders = storyboardWarnings !== undefined ? storyboardWarnings.filter(warning=>warning.variantIndex===currentIndex).map(warning=>warning.message) : storyboardDetail?.claimWarnings??[];
+  const editedBundle = editing && draftDetail ? storyboardBundle?.variants ? { ...storyboardBundle, variants: variants.map((value, index) => index === currentIndex ? draftDetail : value) } : draftDetail : storyboardBundle;
+  const snapshot = JSON.stringify(editedBundle);
+  const dirty = editing && savedSnapshot !== snapshot;
+  const issues = validateStoryboardText(editedBundle, validation);
+  const confirmationReason = issues.length ? `${issues.length} 处内容待调整` : confirmationDisabledReason;
   useEffect(() => { if (!editing) setDraftDetail(storyboardDetail??null); }, [storyboardDetail, editing]);
   useEffect(()=>{onEditingChange?.(editing);},[editing,onEditingChange]);
+  useEffect(()=>{onDirtyChange?.(dirty||saving);},[dirty,saving,onDirtyChange]);
+  useEffect(()=>{
+    if (!editing || !focusTarget.current) return;
+    const field = editorRef.current?.querySelector<HTMLTextAreaElement>(`[data-issue-field="${focusTarget.current}"]`);
+    field?.focus();field?.scrollIntoView?.({block:'center'});focusTarget.current=null;
+  },[editing,activeIndex]);
   const missingCount = Math.max(0, targetCount - variants.length);
-  const storyboardBusy = storyboardLoading;
+  const storyboardBusy = storyboardLoading || storyboardConfirming;
   const shots = storyboardDetail?.shots ?? [];
   let elapsed = 0;
   const rows: ScriptRow[] = shots.map((shot, index) => {
@@ -77,8 +109,38 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
     return { ...shot, id: String(index), start: duration !== undefined ? start : undefined, end: duration !== undefined ? elapsed : undefined,
       timeRange: shot.timeRange || (typeof shot.sourceStartSeconds === 'number' && typeof shot.sourceEndSeconds === 'number' ? `原片 ${shot.sourceStartSeconds.toFixed(1)}-${shot.sourceEndSeconds.toFixed(1)} 秒` : undefined) };
   });
-  const updateDraft = (patch: Partial<StoryboardDetail>) => setDraftDetail(current => current ? { ...current, ...patch } : current);
-  const updateDraftShot = (index: number, patch: Partial<StoryboardShot>) => setDraftDetail(current => current ? { ...current, shots: (current.shots ?? []).map((shot, shotIndex) => shotIndex === index ? { ...shot, ...patch } : shot) } : current);
+  const updateDraft = (patch: Partial<StoryboardDetail>) => { setSaveStatus('');setDraftDetail(current => current ? { ...current, ...patch } : current); };
+  const updateDraftShot = (index: number, patch: Partial<StoryboardShot>) => { setSaveStatus('');setDraftDetail(current => current ? { ...current, shots: (current.shots ?? []).map((shot, shotIndex) => shotIndex === index ? { ...shot, ...patch, ...(patch.visual!==undefined?{videoPrompt:patch.visual}:{}) } : shot) } : current); };
+  const saveDraft = async () => {
+    if (!onStoryboardSave || !editedBundle || savingRef.current) return;
+    savingRef.current=true;setSaving(true);setSaveError('');setSaveStatus('');
+    try {
+      const result=await onStoryboardSave(editedBundle);
+      const remaining=result?.validation?.issues??issues;
+      const needsAdjustment=remaining.length>0||Boolean(result?.readiness);
+      setSavedSnapshot(snapshot);
+      setSaveStatus(needsAdjustment?'已保存 · 待调整':'已保存 · 待确认');
+      onNotify?.(remaining.length?`草稿已保存，${remaining.length} 处内容待调整`:result?.readiness?`草稿已保存，待调整：${result.readiness}`:'草稿已保存');
+      if (!needsAdjustment) setEditing(false);
+    } catch (cause) {
+      const message=storyboardSaveError(cause);setSaveError(message);onNotify?.(message);
+    } finally {savingRef.current=false;setSaving(false);}
+  };
+  const viewIssue = (issue: StoryboardIssue) => {
+    const target=`${issue.shotIndex}-${issue.field}`;
+    if(editing){const field=editorRef.current?.querySelector<HTMLTextAreaElement>(`[data-issue-field="${target}"]`);field?.focus();field?.scrollIntoView?.({block:'center'});return;}
+    focusTarget.current=target;setActiveIndex(issue.variantIndex);setDraftDetail(variants[issue.variantIndex]);setSavedSnapshot(undefined);setEditing(true);
+  };
+  const textField = (shot: StoryboardShot, index: number, field: 'voiceover' | 'subtitle', label: string) => {
+    const rules=validation?.constraints.find(rule=>rule.variantIndex===currentIndex&&rule.shotIndex===index)?.fields.filter(rule=>rule.field===field)??[];
+    const fieldIssues=issues.filter(issue=>issue.variantIndex===currentIndex&&issue.shotIndex===index&&issue.field===field);
+    const errorId=`${panelId}-${index}-${field}-error`;
+    return <label><span className="storyboard-field-heading"><span>{label}</span><span className="storyboard-text-count" aria-hidden="true" data-invalid={fieldIssues.length>0} title={rules[0]?.recommended!==undefined?`建议控制在 ${rules[0].recommended} ${rules[0].unit==='words'?'个单词':'字'}以内；实际口播仍需检查语音时长`:undefined}>
+      {rules.map((rule,i)=><span key={i}>{countStoryboardText(shot[field]??'',rule.counting)} / {rule.limit} {rule.unit==='words'?'词':'字'}</span>)}
+    </span></span><textarea aria-label={label} data-issue-field={`${index}-${field}`} aria-invalid={fieldIssues.length>0} aria-describedby={fieldIssues.length?errorId:undefined} value={shot[field]??''} onChange={e=>updateDraftShot(index,{[field]:e.target.value})}/>
+      {fieldIssues.length>0&&<span id={errorId} className="storyboard-field-error">{fieldIssues.map(issue=>issue.message).join('；')}</span>}
+    </label>;
+  };
   return <>
     <Card title={operatorMode?'仿写创作成果':'AI 分镜脚本'}  className="mt generation-stage">
       {activity ?? <OperationProgress active={storyboardLoading} title="正在生成 AI 分镜脚本" />}
@@ -89,15 +151,15 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
           </GenerationStatus>}
           {aiOriginal && onCountChange && <label className="storyboard-count">
             <span>裂变数量</span>
-            <FissionCountInput max={maxCount} value={targetCount} disabled={disabled || storyboardBusy} onChange={onCountChange} testId="content.storyboard.count" />
+            <FissionCountInput max={maxCount} value={targetCount} disabled={disabled || storyboardBusy || editing} onChange={onCountChange} testId="content.storyboard.count" />
             <span>版</span>
           </label>}
         </div>
         {variants.length > 1 && <div className="storyboard-tabs" role="tablist" aria-label="分镜脚本版本">
-          {variants.map((_, index) => <button key={index} disabled={editing} type="button" role="tab" aria-selected={index === Math.min(activeIndex, variants.length - 1)} aria-controls="fission-storyboard-panel" className="btn outline small" onClick={() => setActiveIndex(index)}>脚本 {index + 1}</button>)}
+          {variants.map((_, index) => <button key={index} id={panelId + '-tab-' + index} disabled={editing} type="button" role="tab" aria-selected={index === Math.min(activeIndex, variants.length - 1)} aria-controls={panelId} className="btn outline small" onClick={() => setActiveIndex(index)}>脚本 {index + 1}{issues.some(issue=>issue.variantIndex===index)&&<span className="storyboard-issue-badge">{issues.filter(issue=>issue.variantIndex===index).length} 处待调整</span>}</button>)}
         </div>}
         {storyboard && storyboardDetail ? (
-          <div id="fission-storyboard-panel" className="storyboard-detail" data-testid="content.storyboard.detail" role={variants.length > 1 ? 'tabpanel' : undefined}>
+          <div id={panelId} aria-labelledby={variants.length > 1 ? panelId + '-tab-' + Math.min(activeIndex, variants.length - 1) : undefined} className="storyboard-detail" data-testid="content.storyboard.detail" role={variants.length > 1 ? 'tabpanel' : undefined}>
             <p className="storyboard-headline">
               {storyboardDetail.title ?? '商品专属分镜脚本'}
               {storyboardDetail.durationSeconds ? ` · ${storyboardDetail.durationSeconds}s` : ''}
@@ -114,27 +176,40 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
             {storyboardDetail.musicSuggestion ? <small>背景音乐：{storyboardDetail.musicSuggestion}</small> : null}
             {storyboardDetail.publishCopy ? <small>发布文案：{storyboardDetail.publishCopy}</small> : null}
             <ProductionTips tips={storyboardDetail.productionTips ?? []} />
-            {editing && draftDetail && <div className="storyboard-edit-panel" data-testid="content.storyboard.edit-panel">
+            {editing && draftDetail && <div ref={editorRef} className="storyboard-edit-panel" data-testid="content.storyboard.edit-panel" aria-busy={saving}>
+              <fieldset className="storyboard-editor-fields" disabled={saving}>
               <label>脚本标题<input value={draftDetail.title ?? ''} onChange={e => updateDraft({ title: e.target.value })} /></label>
               <label>新创意<textarea value={draftDetail.creativeConcept ?? ''} onChange={e => updateDraft({ creativeConcept: e.target.value })} /></label>
               {!operatorMode&&<label>改编说明<textarea value={draftDetail.adaptationNotes ?? ''} onChange={e => updateDraft({ adaptationNotes: e.target.value })} /></label>}
-              {(draftDetail.shots ?? []).map((shot, index) => <fieldset key={index}><legend>镜头 {index + 1}</legend>
+              {(draftDetail.shots ?? []).map((shot, index) => <fieldset key={index}><legend>镜头 {index + 1}{shot.durationSeconds?` · ${shot.durationSeconds} 秒`:''}</legend>
                 {!operatorMode&&<label>镜头分析<textarea value={shot.analysis ?? ''} onChange={e => updateDraftShot(index, { analysis: e.target.value })} /></label>}
                 <label>画面<textarea value={shot.visual ?? ''} onChange={e => updateDraftShot(index, { visual: e.target.value })} /></label>
-                <label>口播<textarea value={shot.voiceover ?? ''} onChange={e => updateDraftShot(index, { voiceover: e.target.value })} /></label>
-                <label>字幕/花字<textarea value={shot.subtitle ?? ''} onChange={e => updateDraftShot(index, { subtitle: e.target.value })} /></label>
+                {textField(shot,index,'voiceover','口播')}
+                {textField(shot,index,'subtitle','字幕/花字')}
                 <label>运镜<textarea value={shot.camera ?? ''} onChange={e => updateDraftShot(index, { camera: e.target.value })} /></label>
                 <label>转场<textarea value={shot.transition ?? ''} onChange={e => updateDraftShot(index, { transition: e.target.value })} /></label>
                 <label>音效<textarea value={shot.soundEffect ?? ''} onChange={e => updateDraftShot(index, { soundEffect: e.target.value })} /></label>
               </fieldset>)}
+              </fieldset>
             </div>}
           </div>
         ) : null}
+        {operatorMode && storyboard && storyboardDetail && <p className="storyboard-confirmation-state" role="status" aria-label="分镜确认状态">
+          {saving?'保存中':dirty?'脚本有未保存修改':storyboardConfirming?'正在审核并确认分镜…':confirmationReason || (variants.length !== targetCount ? '版本数量与目标不一致，需补齐或重新创作后确认' : storyboardConfirmed ? `本条素材的 ${variants.length} 版分镜已确认` : confirmationError?'分镜确认失败，尚未确认':'分镜待确认；修改资料或脚本后需重新确认')}
+        </p>}
+        {storyboard&&!editing&&claimReminders.length>0&&<details key={currentIndex} className="storyboard-claim-warnings" aria-label="营销表达提醒" open>
+          <summary>表达提醒 · {claimReminders.length} 项（不影响确认）</summary>
+          <ul>{claimReminders.map((message,index)=><li key={index}>{message}</li>)}</ul>
+        </details>}
+        {issues.length>0&&<div className="storyboard-issues" aria-label="分镜待调整内容"><strong>{issues.length} 处内容待调整</strong><ul>{issues.map((issue,index)=><li key={index}><span>第 {issue.variantIndex+1} 版 · {issue.message}</span><button type="button" className="btn outline small" disabled={saving||(editing&&issue.variantIndex!==currentIndex)||issue.field==='durationSeconds'} onClick={()=>viewIssue(issue)}>查看问题</button></li>)}</ul></div>}
+        {saveStatus&&!storyboardConfirming&&!confirmationError&&<p className="storyboard-save-status" role="status">{storyboardConfirmed?'已保存 · 已确认':saveStatus}{dirty?' · 有新修改':''}</p>}
+        {saveError&&<div className="storyboard-save-error" role="alert">{saveError}</div>}
+        {confirmationError&&!storyboardConfirming&&!storyboardConfirmed&&<div className="storyboard-save-error" role="alert" aria-label="分镜确认失败原因">{confirmationError}</div>}
         {storyboard && storyboardDetail && (onStoryboardSave || onStoryboardConfirm) && <div className="storyboard-actions">
-          {onStoryboardSave && (editing ? <><button type="button" className="btn outline" disabled={storyboardBusy || disabled} onClick={() => { setEditing(false); setDraftDetail(storyboardDetail); }}>取消编辑</button><button type="button" className="btn primary" disabled={storyboardBusy || disabled} onClick={() => { const edited=draftDetail??storyboardDetail;onStoryboardSave(storyboardBundle?.variants?{...storyboardBundle,variants:variants.map((v,i)=>i===Math.min(activeIndex,variants.length-1)?edited:v)}:edited);setEditing(false); }}>保存脚本修改</button></> : <button type="button" className="btn outline" disabled={storyboardBusy || disabled} onClick={() => setEditing(true)}>编辑脚本</button>)}
-          {onStoryboardConfirm && <button type="button" className="btn primary" disabled={editing || storyboardBusy || disabled || storyboardConfirmed} onClick={onStoryboardConfirm}>{storyboardConfirmed ? '该条分镜已确认' : '确认并保存分镜'}</button>}
+          {onStoryboardSave && (editing ? <><button type="button" className="btn outline" disabled={saving||storyboardBusy || disabled} onClick={() => { setEditing(false); setDraftDetail(storyboardDetail);setSaveError(''); }}>{savedSnapshot===snapshot?'结束编辑':'取消编辑'}</button><button type="button" className="btn primary" disabled={saving||storyboardBusy || disabled} onClick={() => void saveDraft()}>{saving?<RefreshCw size={16} className="storyboard-saving-icon" aria-hidden="true"/>:<Save size={16} aria-hidden="true"/>}{saving?'保存中…':saveError?'重试保存':'保存草稿'}</button></> : <button type="button" className="btn outline" disabled={storyboardBusy || disabled} onClick={() => {setSavedSnapshot(undefined);setSaveStatus('');setSaveError('');setEditing(true);}}>编辑脚本</button>)}
+          {onStoryboardConfirm && <button type="button" className="btn primary" aria-busy={storyboardConfirming} disabled={editing || storyboardBusy || disabled || storyboardConfirmed || Boolean(confirmationReason) || (operatorMode && variants.length !== targetCount)} onClick={onStoryboardConfirm}>{storyboardConfirming&&<RefreshCw size={16} className="storyboard-saving-icon" aria-hidden="true"/>}{storyboardConfirming?'审核确认中…':storyboardConfirmed ? '该条分镜已确认' : confirmationError?'重试确认分镜':'确认分镜'}</button>}
         </div>}
-        <button className="btn outline" disabled={disabled || storyboardBusy} onClick={() => {
+        <button className="btn outline" disabled={disabled || storyboardBusy || editing} onClick={() => {
           if (storyboardDisabledReason) {
             onBlocked?.(storyboardDisabledReason);
             return;
@@ -142,7 +217,7 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
           onStoryboard();
         }} data-testid="content.storyboard.generate">
           {storyboard ? <RefreshCw size={16} aria-hidden="true" /> : <Clapperboard size={16} aria-hidden="true" />}
-          {storyboardBusy ? '生成中…' : storyboard && missingCount > 0 ? `补齐分镜脚本（还差 ${missingCount} 版）` : storyboard ? `重新生成 ${targetCount} 版分镜脚本` : `生成 ${targetCount} 版 AI 分镜脚本`}
+          {storyboardLoading ? '生成中…' : storyboard && missingCount > 0 ? `补齐分镜脚本（还差 ${missingCount} 版）` : storyboard ? `重新生成 ${targetCount} 版分镜脚本` : `生成 ${targetCount} 版 AI 分镜脚本`}
         </button>
       </div>
       {error ? <div className="form-error" role="alert">{error}</div> : null}

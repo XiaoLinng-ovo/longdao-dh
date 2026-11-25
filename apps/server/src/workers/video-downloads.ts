@@ -1,4 +1,4 @@
-import { claimDownloadJob, failDownloadJob, ingestDownloadBuffer, readExistingSource } from '../modules/video-download-service.js';
+import { claimDownloadJob, completeSharedDownload, failDownloadJob, ingestDownloadBuffer, readExistingSource } from '../modules/video-download-service.js';
 import { downloadPublicVideo } from '../infrastructure/video-ingest.js';
 import { downloadResolvedVideo } from '../infrastructure/video-resolver.js';
 import { setVideoDownloadWorkerState, touchVideoDownloadWorker } from './video-download-state.js';
@@ -7,6 +7,7 @@ import { recordTaskFailure } from '../infrastructure/task-failure-logs.js';
 export async function processNextDirectDownload(workspaceId?:string,downloaders={direct:downloadPublicVideo,resolve:downloadResolvedVideo}){
  const job=await claimDownloadJob('direct',workspaceId)??await claimDownloadJob('resolve',workspaceId); if(!job)return false;
  try{
+  if(await completeSharedDownload(job))return true;
   const bytes=job.downloadUrl?await downloaders.direct(job.downloadUrl):job.sourceMetadata.assetId?await readExistingSource(job):job.mode==='resolve'?await downloaders.resolve(job.sourceUrl):await downloaders.direct(job.sourceUrl);
   await ingestDownloadBuffer(job,bytes);
  }catch(error){await failDownloadJob(job.id,job.leaseToken!,error instanceof Error?error.message:'原视频下载失败');}

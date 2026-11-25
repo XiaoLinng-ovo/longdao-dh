@@ -7,7 +7,7 @@ import { query, withTransaction } from '../../infrastructure/postgres.js';
 import { uuidSchema } from '../../infrastructure/http.js';
 import { audit } from '../../infrastructure/http.js';
 import { fail, ok } from '../../types.js';
-import { getWorkspaceSetting } from '../settings/service.js';
+import { registerAccountRoutes } from './account.js';
 import {
   hasRegistrationVerificationSecret,
   issueRegistrationEmailCode,
@@ -20,15 +20,14 @@ import { registrationInvitationRequired, resolveRegistrationInvitation } from '.
 type LoginBody = { email?: string; password?: string; workspaceId?: string };
 type RegisterBody = { email?: string; password?: string; verificationCode?: string; invitationCode?: string; displayName?: string; workspaceName?: string };
 type RegistrationEmailCodeBody = { email?: string; invitationCode?: string };
-type ChangePasswordBody = { currentPassword?: string; newPassword?: string };
 type RegistrationCodeFailure = Exclude<Awaited<ReturnType<typeof verifyRegistrationEmailCode>>, { kind: 'valid' }>;
 type RegistrationOutcome =
-  | { kind: 'created'; userId: string; workspaceId: string }
+  | { kind: 'created'; userId: string; workspaceId: null }
   | { kind: 'duplicate' }
   | { kind: 'invitation_failed'; reason: 'required' | 'invalid' }
   | { kind: 'verification_failed'; verification: RegistrationCodeFailure };
 
-const REGISTER_PASSWORD_MIN_LENGTH = 8;
+const REGISTER_PASSWORD_MIN_LENGTH = 12;
 
 function isLoopbackAddress(address: string | undefined) {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
@@ -65,6 +64,7 @@ function expiredCsrfCookie() {
 }
 
 export async function registerAuthRoutes(app: FastifyInstance) {
+  registerAccountRoutes(app);
   app.post<{ Body: RegistrationEmailCodeBody }>('/api/auth/register/email-code', {
     schema: {
       body: {
@@ -146,7 +146,6 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     const verificationCode = request.body?.verificationCode?.trim() ?? '';
     const invitationCode = request.body?.invitationCode?.trim() ?? '';
     const displayName = request.body?.displayName?.trim() || email.split('@')[0] || '';
-    const workspaceName = request.body?.workspaceName?.trim() || `${displayName}的工作空间`;
 
     if (!/^\S+@\S+$/.test(email)) return fail(request, reply, 400, 'INVALID_EMAIL', '请输入有效的邮箱地址');
     if (password.length < REGISTER_PASSWORD_MIN_LENGTH) {
@@ -163,6 +162,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     let outcome: RegistrationOutcome;
     try {
       outcome = await withTransaction(async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,8671))', [email]);
         const existing = await client.query('SELECT 1 FROM users WHERE lower(email) = lower($1) LIMIT 1', [email]);
         if (existing.rowCount) return { kind: 'duplicate' };
 
@@ -179,31 +179,18 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
         const passwordHash = await hashPassword(password);
 
-        const organization = await client.query<{ id: string }>(
-          'INSERT INTO organizations (name) VALUES ($1) RETURNING id',
-          [`${workspaceName}组织`],
-        );
-        const workspace = await client.query<{ id: string }>(
-          'INSERT INTO workspaces (organization_id, name) VALUES ($1, $2) RETURNING id',
-          [organization.rows[0].id, workspaceName],
-        );
         const user = await client.query<{ id: string; email: string; displayName: string }>(
           `INSERT INTO users (email, display_name, password_hash)
            VALUES ($1, $2, $3)
            RETURNING id, email, display_name AS "displayName"`,
           [email, displayName, passwordHash],
         );
-        await client.query(
-          `INSERT INTO memberships (user_id, workspace_id, role) VALUES ($1, $2, 'brand_operator')`,
-          [user.rows[0].id, workspace.rows[0].id],
-        );
         await client.query(`INSERT INTO user_access_policies (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`, [user.rows[0].id]);
-        await client.query(`INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until)
-          VALUES($1,$2,'trial',now())`, [organization.rows[0].id, user.rows[0].id]);
         if (invitation.kind === 'valid') {
           await client.query('UPDATE billing_invitations SET used_at = now() WHERE id = $1', [invitation.id]);
         }
-        return { kind: 'created', userId: user.rows[0].id, workspaceId: workspace.rows[0].id };
+        await audit(client, null, user.rows[0].id, 'auth.register', 'user', user.rows[0].id, request.requestId);
+        return { kind: 'created', userId: user.rows[0].id, workspaceId: null };
       });
     } catch (error) {
       const code = (error as { code?: string }).code;
@@ -248,7 +235,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     reply.header('set-cookie', [sessionCookie(session.token), csrfCookie(csrfToken)]);
     reply.header('x-csrf-token', csrfToken);
     return ok(request, {
-      user: { id: created.userId, email, displayName, role: 'brand_operator' },
+      user: { id: created.userId, email, displayName, role: null },
       workspaceId: created.workspaceId,
       expiresAt: session.expiresAt.toISOString(),
     });
@@ -256,10 +243,15 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
   app.post<{ Body: LoginBody }>('/api/auth/login', { schema: { body: { type: 'object', required: ['email', 'password'], additionalProperties: false, properties: { email: { type: 'string', minLength: 1, maxLength: 254 }, password: { type: 'string', minLength: 1, maxLength: 1024 }, workspaceId: uuidSchema } } } }, async (request, reply) => {
     if (!request.body?.email || !request.body.password) return fail(request, reply, 400, 'INVALID_LOGIN', '请输入邮箱和密码');
-    const result = await query<{ id: string; email: string; displayName: string; passwordHash: string | null; workspaceId: string | null; role: string | null; status: string; canUsePlatform: boolean }>(
+    const result = await query<{ id: string; email: string; displayName: string; passwordHash: string | null; workspaceId: string | null; role: string | null; isPlatformAdmin: boolean; hasEnterprise: boolean; status: string; canUsePlatform: boolean }>(
       `SELECT u.id, u.email, u.display_name AS "displayName", u.password_hash AS "passwordHash",
-              (SELECT m.workspace_id FROM memberships m WHERE m.user_id = u.id ORDER BY m.created_at LIMIT 1) AS "workspaceId",
-              (SELECT m.role FROM memberships m WHERE m.user_id = u.id ORDER BY m.created_at LIMIT 1) AS "role",
+              (SELECT m.workspace_id FROM memberships m JOIN workspaces w ON w.id=m.workspace_id JOIN organizations o ON o.id=w.organization_id
+                WHERE m.user_id = u.id AND m.status='active' AND o.status='active' ORDER BY m.created_at LIMIT 1) AS "workspaceId",
+              EXISTS(SELECT 1 FROM platform_administrators pa WHERE pa.user_id=u.id) AS "isPlatformAdmin",
+              EXISTS(SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.status<>'removed') AS "hasEnterprise",
+              CASE WHEN EXISTS(SELECT 1 FROM platform_administrators pa WHERE pa.user_id=u.id) THEN 'platform_admin' ELSE
+                (SELECT m.role FROM memberships m JOIN workspaces w ON w.id=m.workspace_id JOIN organizations o ON o.id=w.organization_id
+                  WHERE m.user_id=u.id AND m.status='active' AND o.status='active' AND m.role<>'platform_admin' ORDER BY m.created_at LIMIT 1) END AS role,
               COALESCE(p.status, 'active') AS status, COALESCE(p.can_use_platform, true) AS "canUsePlatform"
          FROM users u LEFT JOIN user_access_policies p ON p.user_id=u.id
         WHERE lower(u.email) = lower($1) LIMIT 1`, [request.body.email.trim()]);
@@ -270,9 +262,13 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       await query('UPDATE users SET password_hash=$2 WHERE id=$1 AND password_hash=$3', [user.id, await hashPassword(request.body.password), user.passwordHash]);
     }
     const workspaceId = request.body.workspaceId ?? user.workspaceId;
+    if (!user.isPlatformAdmin && !workspaceId && user.hasEnterprise) return fail(request, reply, 403, 'WORKSPACE_ACCESS_DENIED', '企业或成员已被停用，请联系管理员');
     if (workspaceId) {
-      const membership = await query('SELECT 1 FROM memberships WHERE user_id=$1 AND workspace_id=$2', [user.id, workspaceId]);
+      const membership = await query<{role:string}>(`SELECT m.role FROM memberships m JOIN workspaces w ON w.id=m.workspace_id
+        JOIN organizations o ON o.id=w.organization_id WHERE m.user_id=$1 AND m.workspace_id=$2 AND m.status='active'
+        AND o.status='active' AND (m.role<>'platform_admin' OR $3::boolean)`, [user.id, workspaceId, user.isPlatformAdmin]);
       if (!membership?.rowCount) return fail(request, reply, 403, 'WORKSPACE_ACCESS_DENIED');
+      if (!user.isPlatformAdmin) user.role=membership.rows[0].role;
     }
     const session = await createSession(user.id, workspaceId);
     const csrfToken = issueCsrfToken();
@@ -300,42 +296,4 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     return ok(request, { loggedOut: true });
   });
 
-  app.put<{ Body: ChangePasswordBody }>('/api/auth/password', {
-    schema: {
-      body: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['currentPassword', 'newPassword'],
-        properties: {
-          currentPassword: { type: 'string', minLength: 1, maxLength: 1024 },
-          newPassword: { type: 'string', minLength: 1, maxLength: 1024 },
-        },
-      },
-    },
-  }, async (request, reply) => {
-    const sessionUser = await getSessionUser(request);
-    if (!sessionUser) return fail(request, reply, 401, 'UNAUTHENTICATED', 'Authentication required');
-    if (!sessionUser.workspaceId) return fail(request, reply, 403, 'WORKSPACE_ACCESS_DENIED');
-    const workspaceId = sessionUser.workspaceId;
-    const policy = await getWorkspaceSetting(workspaceId, 'security');
-    const newPassword = request.body.newPassword ?? '';
-    if (newPassword.length < policy.passwordMinLength) {
-      return fail(request, reply, 400, 'PASSWORD_TOO_SHORT', `密码至少需要 ${policy.passwordMinLength} 位`);
-    }
-
-    const current = await query<{ passwordHash: string | null }>(
-      'SELECT password_hash AS "passwordHash" FROM users WHERE id=$1',
-      [sessionUser.id],
-    );
-    if (!current?.rows[0] || !await verifyPassword(request.body.currentPassword ?? '', current.rows[0].passwordHash)) {
-      return fail(request, reply, 400, 'INVALID_CURRENT_PASSWORD', '当前密码不正确');
-    }
-
-    const passwordHash = await hashPassword(newPassword);
-    await withTransaction(async (client) => {
-      await client.query('UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1', [sessionUser.id, passwordHash]);
-      await audit(client, workspaceId, sessionUser.id, 'auth.password.change', 'user', sessionUser.id, request.requestId);
-    });
-    return ok(request, { changed: true, passwordMinLength: policy.passwordMinLength });
-  });
 }

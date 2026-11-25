@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useVideoFavorites } from './useVideoFavorites';
 const mocks = vi.hoisted(() => ({ auth: { mode: 'server', session: { id: 'a', workspaceId: 'w1' } } as { mode: string; session: { id: string; workspaceId: string } | null }, list: vi.fn(), set: vi.fn() }));
 vi.mock('../../features/auth/auth-session', () => ({ useOptionalAuthSession: () => mocks.auth }));
-vi.mock('../../services/video-favorites-api', () => ({ videoFavoritesApi: { list: mocks.list, set: mocks.set } }));
+vi.mock('../../services/video-favorites-api', () => ({ videoFavoritesApi: { list: mocks.list, set: mocks.set }, videoLikesApi: { list: mocks.list, set: mocks.set }, videoMarksChanged:'resource-center:video-marks-changed' }));
 describe('server favorites', () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.auth = { mode: 'server', session: { id: 'a', workspaceId: 'w1' } }; mocks.list.mockResolvedValue(['v1']); });
   it('restores favorites, saves only after server acknowledgement, and retains values on failure', async () => {
@@ -16,7 +16,7 @@ describe('server favorites', () => {
     expect(result.current.error).toContain('未更改收藏');
     mocks.set.mockResolvedValueOnce({ id: 'v1', favorite: false });
     await act(() => result.current.toggle('v1'));
-    expect(mocks.set).toHaveBeenLastCalledWith('v1', false);
+    expect(mocks.set).toHaveBeenLastCalledWith('v1', false, expect.any(AbortSignal));
     expect(result.current.favorites).toEqual([]);
     expect(update).not.toHaveBeenCalled();
   });
@@ -52,5 +52,30 @@ describe('server favorites', () => {
     await waitFor(() => expect(result.current.favorites).toEqual(['new-user']));
     await act(async () => resolve(['old-user']));
     expect(result.current.favorites).toEqual(['new-user']);
+  });
+  it('announces an independently acknowledged like but never a read or a removal',async()=>{
+    mocks.list.mockResolvedValue([]);
+    const saved=vi.fn();
+    const {result}=renderHook(()=>useVideoFavorites([],vi.fn(),saved,'like'));
+    await waitFor(()=>expect(result.current.loading).toBe(false));
+    expect(saved).not.toHaveBeenCalled();
+    mocks.set.mockResolvedValueOnce({id:'v2',liked:true,resourceCenter:{saved:true,itemId:'r2'}});
+    await act(()=>result.current.toggle('v2'));
+    expect(result.current.favorites).toEqual(['v2']);expect(saved).toHaveBeenCalledTimes(1);
+    mocks.set.mockResolvedValueOnce({id:'v2',liked:false});
+    await act(()=>result.current.toggle('v2'));expect(saved).toHaveBeenCalledTimes(1);
+  });
+  it('aborts and suppresses a stale save after the workspace changes',async()=>{
+    mocks.list.mockResolvedValue([]);
+    const saved=vi.fn();let resolve!:(value:unknown)=>void;
+    mocks.set.mockReturnValueOnce(new Promise(done=>{resolve=done;}));
+    const {result,rerender}=renderHook(()=>useVideoFavorites([],vi.fn(),saved));
+    await waitFor(()=>expect(result.current.loading).toBe(false));
+    let task!:Promise<void>;act(()=>{task=result.current.toggle('v2');});
+    const signal=mocks.set.mock.calls[0][2];
+    mocks.auth={mode:'server',session:{id:'b',workspaceId:'w2'}};rerender();
+    expect(signal.aborted).toBe(true);
+    await act(async()=>{resolve({id:'v2',favorite:true,resourceCenter:{saved:true,itemId:'r2'}});await task;});
+    expect(saved).not.toHaveBeenCalled();expect(result.current.favorites).toEqual([]);
   });
 });

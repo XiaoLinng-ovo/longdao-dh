@@ -1,0 +1,55 @@
+.enterprise-page.enterprise-account{max-width:880px;width:100%;gap:28px}
+.enterprise-account .account-section{padding:0 0 24px}
+.account-overview{margin:0}
+.account-overview>div{display:grid;grid-template-columns:112px minmax(0,1fr) 80px;gap:20px;align-items:center;min-height:68px;padding:16px 0;border-bottom:1px solid #e2e7eb;font-size:14px}
+.account-overview>div:last-child{border-bottom:0}
+.account-overview dt{color:#64717b;font-size:13px}
+.account-overview dd{margin:0;overflow-wrap:anywhere;line-height:1.6}
+.account-edit-link{justify-self:end;border:0;background:none;padding:8px 0;color:#137e70;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.account-edit-link:hover{text-decoration:underline;color:#0b6054}
+.account-edit-link:focus-visible{outline:2px solid #157b69;outline-offset:4px}
+.account-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100dvh - 40px);box-sizing:border-box;padding:24px;border:1px solid #dfe4e8;border-radius:8px;background:#fff;color:#20252b;box-shadow:0 20px 70px #101c2833;overflow-y:auto}
+.account-dialog::backdrop{background:#15212a66}
+.account-dialog>header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}
+.account-dialog h3{margin:0;font-size:18px;line-height:1.5}
+.account-dialog-close{display:grid;place-items:center;flex:0 0 30px;width:30px;height:30px;border:0;border-radius:4px;background:transparent;color:#697780;cursor:pointer}
+.account-dialog-close:hover{background:#f0f3f5;color:#20252b}
+.account-dialog .enterprise-form{max-width:none;grid-template-columns:minmax(0,1fr);gap:18px}
+.account-dialog .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:38px}
+.account-dialog button:disabled{opacity:.55;cursor:not-allowed}
+.account-dialog .enterprise-message{margin:0;font-size:13px;line-height:1.6}
+.account-dialog-actions{display:flex;justify-content:flex-end;gap:10px;padding-top:6px}
+.account-steps{list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding:0;margin:0 0 24px}
+.account-steps li{display:flex;align-items:center;gap:8px;color:#8a959d;font-size:12px;padding-bottom:12px;border-bottom:2px solid #e8edef}
+.account-steps li>span{display:grid;place-items:center;flex:0 0 22px;width:22px;height:22px;border:1px solid #dce3e7;border-radius:50%;font-size:11px;font-variant-numeric:tabular-nums}
+.account-steps li[aria-current=step],.account-steps li.complete{color:#117563;border-color:#168975}
+.account-steps li[aria-current=step]>span,.account-steps li.complete>span{color:#fff;background:#168975;border-color:#168975}
+.account-dialog .account-code-row{grid-template-columns:minmax(0,1fr) 132px;gap:8px}
+.account-dialog .account-current-email{line-height:1.7;color:#65717a}
+.account-dialog .account-current-email strong{color:#27323a;font-weight:500}
+@media(max-width:600px){.enterprise-page.enterprise-account{gap:22px}.account-overview>div{grid-template-columns:78px minmax(0,1fr) 64px;gap:12px;min-height:68px;font-size:13px}.account-dialog{padding:20px;width:calc(100% - 24px);max-height:calc(100dvh - 24px)}.account-dialog-actions .btn{flex:1}.account-dialog .account-code-row .btn{padding:7px;font-size:12px}}
+.role-pill>span{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app .role-pill{display:inline-flex;align-items:center;gap:6px}
+.profile-logout{display:flex;align-items:center;justify-content:center;gap:8px}
+.account-section h3{display:flex;align-items:center;gap:8px}
+.account-section .enterprise-form{max-width:760px}
+.account-current-email{margin:0 0 18px;font-size:13px;overflow-wrap:anywhere}
+.account-form-actions{display:flex;justify-content:flex-start}
+.account-verification{display:grid;gap:8px;min-width:0;font-size:13px}
+.account-code-row{display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:10px;max-width:460px;align-items:center}
+.account-code-row .btn{height:38px;white-space:nowrap}
+.account-notice{margin:0;font-size:12px;overflow-wrap:anywhere}
+.account-section .enterprise-message{margin:0;overflow-wrap:anywhere}
+.account-profile-action{display:flex;align-items:center;justify-content:center;gap:8px;min-height:38px;margin:12px 0 0;padding:8px 12px;border:1px solid #dbe1e6;border-radius:5px;color:inherit;text-decoration:none}
+.account-profile-action:hover{background:#f1f4f6}
+.profile-popover-head>div{min-width:0}.profile-popover-head small{overflow-wrap:anywhere}
+.account-recovery{min-height:100dvh;display:grid;align-content:center;justify-items:center;gap:24px;padding:32px 20px;background:#f4f6f8;color:#20252b}
+.account-recovery>header,.account-recovery>section,.account-recovery>form{width:100%;max-width:440px}
+.account-recovery h1{font-size:24px;margin:0 0 10px}
+.account-recovery h2{font-size:18px}
+.account-recovery header a,.account-recovery section a{display:inline-flex;align-items:center;gap:6px;color:#157b69}
+.account-recovery .enterprise-form{grid-template-columns:minmax(0,1fr);gap:18px}
+.account-recovery .account-code-row{max-width:none}
+.account-recovery .enterprise-message{margin:0;overflow-wrap:anywhere}
+@media(max-width:600px){.enterprise-account .enterprise-form{grid-template-columns:minmax(0,1fr)}.account-code-row{grid-template-columns:minmax(0,1fr) 132px}.account-form-actions .btn{width:100%}}
+@media(max-width:760px){.app .role-pill>span{max-width:80px}}

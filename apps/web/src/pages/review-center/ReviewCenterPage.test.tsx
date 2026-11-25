@@ -96,6 +96,16 @@ describe('ReviewCenterPage', () => {
     expect(screen.queryByText('暂无待审核视频素材')).not.toBeInTheDocument();
   });
 
+  it('routes original video retries through task confirmation instead of direct retry', async () => {
+    const client=createClient();
+    vi.mocked(client.reviews.listGenerations).mockResolvedValue([{...tasks[1],parameters:{renderMode:'ai-original'}}]);
+    renderPage('platform_admin',client);
+    const link=await screen.findByRole('link',{name:'查看并重试'});
+    expect(link).toHaveAttribute('href','/generation-tasks?taskId=failed-task');
+    expect(screen.queryByRole('button',{name:'重试'})).not.toBeInTheDocument();
+    expect(mocks.retry).not.toHaveBeenCalled();
+  });
+
   it('retains cancel and retry controls for generation tasks', async () => {
     const client = createClient();
     vi.mocked(client.reviews.listGenerations).mockResolvedValue(tasks);

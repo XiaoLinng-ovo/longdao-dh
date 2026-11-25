@@ -6,6 +6,7 @@ export interface SessionState {
   email: string;
   displayName: string;
   workspaceId: string | null;
+  organizationName?: string | null;
   role: AppRole | null;
 }
 
@@ -23,10 +24,10 @@ export interface ServerAuth {
   me(): Promise<SessionState | null>;
 }
 
-type AuthUserPayload = { id: string; email: string; displayName: string; workspaceId?: string | null; role?: string | null };
+type AuthUserPayload = { id: string; email: string; displayName: string; workspaceId?: string | null; organizationName?: string | null; role?: string | null };
 
 function toAppRole(input: unknown): AppRole | null {
-  return input === 'brand_operator' || input === 'creator' || input === 'agency_operator' || input === 'platform_admin'
+  return input === 'brand_operator' || input === 'agency_operator' || input === 'tenant_admin' || input === 'platform_admin'
     ? input
     : null;
 }
@@ -72,6 +73,7 @@ export function createServerAuth({ baseUrl, fetchImpl = fetch }: { baseUrl: stri
     displayName: data.displayName,
     workspaceId: data.workspaceId ?? null,
     role: toAppRole(data.role),
+    ...(data.organizationName!==undefined?{organizationName:data.organizationName}:{}),
   });
   return {
     async login(email, password) {

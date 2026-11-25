@@ -19,10 +19,12 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
   const dispose = await billingTestDatabase(), redis = process.env.REDIS_URL;
   delete process.env.REDIS_URL;
   const storage = getObjectStorage();
-  const saved = { putObject: storage.putObject, readObject: storage.readObject, headObject: storage.headObject, isConfigured: storage.isConfigured };
+  const saved = { putObject: storage.putObject, readObject: storage.readObject, headObject: storage.headObject, isConfigured: storage.isConfigured, ensureBucket: storage.ensureBucket, deleteObject: storage.deleteObject };
   const objects = new Map<string, Buffer>();
   storage.isConfigured = () => true;
   storage.headObject = async () => true;
+  storage.ensureBucket = async () => 'fixture';
+  storage.deleteObject = async (_bucket, key) => { objects.delete(key); return true; };
   storage.putObject = async p => { const bytes = Buffer.from(p.body); objects.set(p.objectKey, bytes); return { bucket: 'fixture', objectKey: p.objectKey, byteSize: bytes.length }; };
   storage.readObject = async (_bucket, key) => { const bytes = objects.get(key); assert.ok(bytes, key); return bytes; };
   const ffmpeg = (args: string[]) => execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-v', 'error', ...args], { maxBuffer: 8 * 1024 * 1024, windowsHide: true, timeout: 20000 });
@@ -32,7 +34,8 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
   const mainUrl = 'https://images.example/cup.png';
   const scriptRequests: string[][] = [], videoRequests: Buffer[] = [], imageDownloads: string[] = [];
   const wav = ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.7', '-ar', '24000', '-f', 'wav', 'pipe:1']);
-  let failReference = true, failScript = true, referenceCalls = 0, scriptCalls = 0, videoCalls = 0;
+  const longWav = ffmpeg(['-f','lavfi','-i','sine=frequency=440:duration=6','-ar','24000','-f','wav','pipe:1']);
+  let failReference = true, failScript = true, referenceCalls = 0, scriptCalls = 0, videoCalls = 0, speechCalls = 0, overlongSpeech = false;
   let writeUnsupportedClaim = false, failVideoDownload = false;
   const audits: any[] = [];
   const auditImages: string[][] = [];
@@ -50,7 +53,8 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
         auditImages.push(Array.isArray(content) ? content.filter((part: any) => part.type === 'image_url').map((part: any) => part.image_url.url) : []);
         if(failAudit) {res.end(JSON.stringify({choices:[{message:{content:'{}'}}]}));return;}
         const unsupported = JSON.stringify(audit.plan).includes('永久保温');
-        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ approved: !unsupported, issues: unsupported ? ['没有永久保温的商品事实'] : [] }) } }] }));
+        const ordinary=audit.plan.shots.some((shot:any)=>shot.voiceover.includes('保暖'));
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ approved: !unsupported, contentReview: {requiredFit:true,actionFeasible:true,narrativeComplete:true,readable:true,planConsistent:true}, issues: unsupported ? ['没有永久保温的商品事实'] : [], warnings:ordinary?['第1镜头口播“保暖”缺少已确认资料，可补充商品说明核实']:[] }) } }] }));
         return;
       }
       const isReference = body.model === 'fixture-vision';
@@ -59,7 +63,7 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
         scriptCalls++;
         scriptRequests.push(body.messages.flatMap((message: any) => Array.isArray(message.content) ? message.content : []).filter((part: any) => part.type === 'image_url').map((part: any) => part.image_url.url));
       }
-      if ((isReference && failReference) || (!isReference && failScript && scriptCalls === 2)) {
+      if ((isReference && failReference) || (!isReference && failScript && scriptCalls >= 2)) {
         res.end(JSON.stringify({ choices: [{ message: { content: '{}' } }] })); return;
       }
       const result = isReference ? { scene: 'Original reference room', creativeMethod: method,
@@ -67,10 +71,11 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
         : { title: 'New desk scene ' + scriptCalls, creativeConcept: 'New product scene ' + scriptCalls, adaptationNotes: 'New design', publishCopy: 'Product copy',
           shots: [{ index: 1, durationSeconds: 5, visual: 'A novel white desk ' + scriptCalls, videoPrompt: 'A white cup rotates in a new studio ' + scriptCalls,
             voiceover: writeUnsupportedClaim ? '永久保温' : '桌边水杯' + scriptCalls, sellingPoint: '容量500ml', factIds: [1] }] };
+      if (!isReference) Object.assign(result, { adaptation: {strategyVersion:1,sourceDurationSeconds:JSON.parse(text).sourceDurationSeconds,targetDurationSeconds:5,coreObjective:'展示容量',selectedFactIds:[1],retainedMethods:['demonstration'],omittedMethods:[{method:'hookPattern',reason:'time-budget'},{method:'pacing',reason:'optional-expression'},{method:'conversion',reason:'time-budget'}],actionOutline:[{shotIndex:1,action:'缓缓转动杯身'}]} });
       if (!isReference) writeUnsupportedClaim = false;
       res.end(JSON.stringify({ id: randomUUID(), choices: [{ message: { content: JSON.stringify(result) } }] })); return;
     }
-    if (req.url === '/v1/audio/speech') { res.setHeader('content-type', 'audio/wav'); res.end(wav); return; }
+    if (req.url === '/v1/audio/speech') { speechCalls++; const body=JSON.parse(Buffer.concat(chunks).toString()); res.setHeader('content-type', 'audio/wav'); res.end(overlongSpeech && String(body.input).includes('桌边水杯') ? longWav : wav); return; }
     if (req.url === '/v1/videos' && req.method === 'POST') { videoCalls++; videoRequests.push(Buffer.concat(chunks)); res.end(JSON.stringify({ id: 'clip-' + videoCalls, status: 'completed', seconds: '5' })); return; }
     if (req.url?.endsWith('/content')) {
       if (failVideoDownload) { res.statusCode = 403; res.end(); return; }
@@ -96,7 +101,7 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
       await c.query('INSERT INTO user_access_policies(user_id,can_generate_video) VALUES($1,false)', [user]);
       await c.query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'trial',now()+interval '1 month')", [org, user]);
       await grantCredits(c, { organizationId: org, workspaceId: workspace, actorId: user, credits: 1000, kind: 'gift', key: 'creative-fixture', note: 'Test' });
-      for (const [capability, model] of [['storyboard', 'fixture-story'], ['video_analysis', 'fixture-vision']]) await c.query('INSERT INTO platform_ai_capabilities(capability,base_url,api_key,model,enabled) VALUES($1,$2,$3,$4,true)', [capability, baseUrl, 'local-fixture', model]);
+      for (const [capability, model] of [['storyboard', 'fixture-story'], ['video_analysis', 'fixture-vision'], ['speech', 'fixture-speech']]) await c.query('INSERT INTO platform_ai_capabilities(capability,base_url,api_key,model,enabled) VALUES($1,$2,$3,$4,true)', [capability, baseUrl, 'local-fixture', model]);
       const brief = { name: '白色水杯', facts: ['容量500ml'], appearance: 'White cylinder', prohibitedClaims: '', imageAssetIds: [picture], revision: randomUUID() };
       await c.query('INSERT INTO products(id,workspace_id,title,metadata) VALUES($1,$2,$3,$4::jsonb)', [product, workspace, 'Cup', JSON.stringify({ imageUrl: mainUrl, fissionProductBrief: brief })]);
       for (const [id, key, type, mime, bytes] of [[picture, 'product.png', 'image', 'image/png', image], [asset, 'source.mp4', 'video', 'video/mp4', video]] as const) {
@@ -150,7 +155,7 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     const retry = await plan('retry'); assert.equal(retry.specs.length, 2);
     assert.deepEqual(retry.specs.find((s: any) => s.stage === 'storyboard').body.parameters.requiredFacts, ['容量500ml']);
     await call('POST', path + '/commit', { operationId: retry.operationId }); await drain();
-    assert.equal(scriptCalls, 2); assert.ok(batch.items[0].tasks.some((t: any) => t.stage === 'storyboard' && t.status === 'failed'));
+    assert.equal(scriptCalls, 3); assert.ok(batch.items[0].tasks.some((t: any) => t.stage === 'storyboard' && t.status === 'failed'));
     const failedScript = batch.items[0].tasks.find((t: any) => t.stage === 'storyboard');
     assert.equal(failedScript.progress, 33, 'one validated version out of two plus result persistence');
     assert.equal(failedScript.progressInfo.completed, 1, 'saving the script checkpoint must not reset progress');
@@ -159,14 +164,28 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     const boardRetry = await plan('retry'); assert.equal(boardRetry.specs.length, 1);
     failScript = false;
     await call('POST', path + '/commit', { operationId: boardRetry.operationId }); await drain();
-    assert.equal(scriptCalls, 3, 'retry requests only the missing script, not the completed version');
+    assert.equal(scriptCalls, 4, 'retry requests only the missing script, not the completed version');
     assert.equal(referenceCalls, completedReferenceCalls, 'reference understanding is reused');
     assert.ok(batch.items[0].storyboardToken, JSON.stringify(batch.items[0]));
-    assert.deepEqual(scriptRequests, Array.from({ length: 3 }, () => [`data:image/png;base64,${mainImage.toString('base64')}`]));
-    assert.deepEqual(auditImages, [scriptRequests[0],scriptRequests[2]], 'automatic audits receive identical image messages');
+    assert.equal(batch.items[0].adaptationSummary.version, 1);
+    assert.equal(batch.items[0].adaptationSummary.status, 'needs-review');
+    assert.equal(batch.items[0].adaptationSummary.coverage.mode, 'no-audio');
+    assert.equal(batch.items[0].adaptationSummary.methods.length, 4);
+    assert.ok(batch.items[0].adaptationSummary.methods.every((m: any) => m.available));
+    const summaryText = JSON.stringify(batch.items[0].adaptationSummary);
+    for (const hidden of ['Original reference room', 'Question', 'Specifications', 'Close ups']) assert.ok(!summaryText.includes(hidden));
+    const summaryReadTaskCount = (await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n;
+    const readCalls = referenceCalls + scriptCalls;
+    const readAgain = await call('GET', path);
+    assert.deepEqual(readAgain.items[0].adaptationSummary, batch.items[0].adaptationSummary);
+    assert.equal((await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n, summaryReadTaskCount);
+    assert.equal(referenceCalls + scriptCalls, readCalls, 'reading safe summaries must not invoke models');
+    assert.deepEqual(scriptRequests, Array.from({ length: 4 }, () => [`data:image/png;base64,${mainImage.toString('base64')}`]));
+    assert.deepEqual(auditImages, [scriptRequests[0],scriptRequests[3]], 'automatic audits receive identical image messages');
     const updateMain = (url: string) => query("UPDATE products SET metadata=jsonb_set(metadata,'{imageUrl}',to_jsonb($2::text)) WHERE id=$1", [product, url]);
     await updateMain(mainUrl + '?updated');
     assert.equal((await call('GET', path)).items[0].storyboardToken, null, 'changing the main image invalidates prior scripts');
+    assert.equal((await call('GET', path)).items[0].adaptationSummary.status, 'needs-review');
     await updateMain(mainUrl);
     assert.equal((await query('SELECT count(*)::int AS n FROM fission_transcript_reviews'))!.rows[0].n, 0, 'automatic reference validation must not forge human confirmation');
     const referenceTask = batch.items[0].tasks.find((t: any) => t.stage === 'transcript');
@@ -176,10 +195,61 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     await call('GET', '/api/v1/fission-pipeline/transcripts/' + referenceTask.id, undefined, 403);
     assert.equal((await plan('generate')).specs.length, 0, 'final scripts require explicit approval');
     batch = await call('POST', path + '/confirm-storyboard', { itemId: batch.items[0].id, token: batch.items[0].storyboardToken });
+    assert.equal(batch.items[0].adaptationSummary.status, 'current');
     const oldToken = batch.items[0].storyboardToken;
+    const savedOutput = structuredClone(batch.items[0].draft.storyboardOutput);
+    const callsBeforeEditing = [referenceCalls, scriptCalls, audits.length, speechCalls, videoCalls];
+    for (const [field, label] of [['voiceover', '口播'], ['subtitle', '字幕']]) {
+      const overBudget = structuredClone(savedOutput); overBudget.variants[0].shots[0][field] = '字'.repeat(30);
+      batch = await call('PATCH', path + '/items/' + batch.items[0].id, { revision: batch.items[0].revision, draft: { storyboardOutput: overBudget } });
+      assert.deepEqual(batch.items[0].draft.storyboardOutput, overBudget, 'an invalid draft remains saved and editable');
+      assert.equal(batch.items[0].storyboardToken, null);
+      assert.equal(batch.items[0].storyboardConfirmed, false);
+      assert.ok(batch.items[0].readiness.includes(label + '有 30 字'));
+      assert.match(batch.items[0].readiness, /5 秒最多 25 字/);
+      assert.ok(batch.items[0].storyboardValidation.issues.some((issue:any)=>issue.variantIndex===0&&issue.shotIndex===0&&issue.field===field&&issue.actual===30&&issue.limit===25));
+      assert.equal(batch.items[0].storyboardValidation.constraints[0].fields[0].recommended,20);
+      batch = await call('GET', path);
+      assert.deepEqual(batch.items[0].draft.storyboardOutput, overBudget, 'refresh retains the edited draft');
+    }
+    const multipleIssues=structuredClone(savedOutput);
+    multipleIssues.variants[0].shots[0].voiceover='字'.repeat(30);
+    multipleIssues.variants[1].shots[0].subtitle='字'.repeat(30);
+    batch=await call('PATCH',path+'/items/'+batch.items[0].id,{revision:batch.items[0].revision,draft:{storyboardOutput:multipleIssues}});
+    assert.deepEqual(batch.items[0].storyboardValidation.issues.map((issue:any)=>[issue.variantIndex,issue.field]),[[0,'voiceover'],[1,'subtitle']],'all variants return their actionable issues together');
+    batch = await call('PATCH', path + '/items/' + batch.items[0].id, { revision: batch.items[0].revision, draft: { storyboardOutput: savedOutput } });
+    assert.equal(batch.items[0].storyboardToken, oldToken, 'correcting the draft restores confirmation eligibility');
+    assert.equal(batch.items[0].readiness, '');
+    assert.equal(batch.items[0].storyboardConfirmed, false, 'saving must not silently approve the script');
+    assert.deepEqual([referenceCalls, scriptCalls, audits.length, speechCalls, videoCalls], callsBeforeEditing, 'draft saves and reads never call a model');
+    const ordinary=structuredClone(savedOutput);
+    ordinary.variants[0].shots[0].voiceover='保暖又好看';
+    ordinary.variants[0].claimWarnings=['客户端伪造提醒'];
+    batch=await call('PATCH',path+'/items/'+batch.items[0].id,{revision:batch.items[0].revision,draft:{storyboardOutput:ordinary}});
+    assert.deepEqual(batch.items[0].storyboardWarnings,[],'unreviewed client warnings are not authoritative');
+    const reviewCalls=audits.length;
+    batch=await call('POST',path+'/confirm-storyboard',{itemId:batch.items[0].id,token:batch.items[0].storyboardToken});
+    assert.equal(batch.items[0].storyboardConfirmed,true,'ordinary unverified benefit is nonblocking');
+    assert.deepEqual(batch.items[0].storyboardWarnings,[{variantIndex:0,message:'第1镜头口播“保暖”缺少已确认资料，可补充商品说明核实'}]);
+    assert.deepEqual(batch.items[0].draft.storyboardOutput,ordinary,'confirmation does not rewrite operator copy');
+    assert.equal(batch.items[0].draft.claimReview,undefined,'internal review is not editable public draft data');
+    assert.equal(audits.length,reviewCalls+2,'all variants still audited');
+    const reminders=batch.items[0].storyboardWarnings;
+    batch=await call('GET',path);
+    assert.deepEqual(batch.items[0].storyboardWarnings,reminders,'reminders survive refresh');
+    batch=await call('POST',path+'/confirm-storyboard',{itemId:batch.items[0].id,token:batch.items[0].storyboardToken});
+    assert.equal(audits.length,reviewCalls+2,'idempotent confirmation does not re-audit');
+    assert.deepEqual(batch.items[0].storyboardWarnings,reminders,'idempotent confirmation preserves reminders');
+    assert.deepEqual([referenceCalls,scriptCalls,speechCalls,videoCalls],[callsBeforeEditing[0],callsBeforeEditing[1],0,0],'no extra script, speech or video generation');
+    ordinary.variants[0].shots[0].voiceover='容量五百毫升';
+    batch=await call('PATCH',path+'/items/'+batch.items[0].id,{revision:batch.items[0].revision,draft:{storyboardOutput:ordinary}});
+    assert.deepEqual(batch.items[0].storyboardWarnings,[],'editing invalidates old review');
+    batch=await call('POST',path+'/confirm-storyboard',{itemId:batch.items[0].id,token:batch.items[0].storyboardToken});
+    assert.deepEqual(batch.items[0].storyboardWarnings,[],'fresh clean review clears reminders');
     const unsafe = structuredClone(batch.items[0].draft.storyboardOutput); unsafe.variants[0].shots[0].voiceover = '永久保温';
     batch = await call('PATCH', path + '/items/' + batch.items[0].id, { revision: batch.items[0].revision, draft: { storyboardOutput: unsafe } });
     await call('POST', path + '/confirm-storyboard', { itemId: batch.items[0].id, token: batch.items[0].storyboardToken }, 409);
+    assert.equal((await call('GET',path)).items[0].storyboardConfirmed,false,'guaranteed effect remains blocked');
     assert.equal((await plan('generate')).specs.length, 0);
     const output = structuredClone(batch.items[0].draft.storyboardOutput); output.variants[0].title = 'Operator edited title';
     output.variants[0].shots[0].voiceover = '容量500ml';
@@ -199,19 +269,39 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     assert.equal((await plan('create')).specs.length,1,'duration change reuses reference but requires new scripts');
     await query("UPDATE memberships SET role='brand_operator' WHERE user_id=$1",[user]);
     token=(await createSession(user,workspace)).token;
+    assert.equal((await plan('generate')).specs.length,0,'switching roles must not silently restore old video settings');
+    await call('PUT','/api/v1/fission-pipeline/video-config',{durationSeconds:5,size:'720x1280'});
     batch=await call('GET',path);
     await query('UPDATE user_access_policies SET can_generate_video=true WHERE user_id=$1', [user]);
-    for (const capability of ['video_generation', 'speech']) await query('INSERT INTO platform_ai_capabilities(capability,base_url,api_key,model,voice,enabled) VALUES($1,$2,$3,$4,$5,true)', [capability, baseUrl, 'local-fixture', capability === 'speech' ? 'fixture-speech' : 'minimax-h3', 'fixture-voice']);
+    for (const capability of ['video_generation']) await query('INSERT INTO platform_ai_capabilities(capability,base_url,api_key,model,voice,enabled) VALUES($1,$2,$3,$4,$5,true)', [capability, baseUrl, 'local-fixture', capability === 'speech' ? 'fixture-speech' : 'minimax-h3', 'fixture-voice']);
     token = (await createSession(user, workspace)).token;
-    const generate = await plan('generate'); assert.equal(generate.total, 2);
+    batch=await call('GET',path);
+    batch=await call('POST',path+'/confirm-storyboard',{itemId:batch.items[0].id,token:batch.items[0].storyboardToken});
+    const generate = await plan('generate'); assert.equal(generate.total, 1, JSON.stringify(generate.skipped));
+    assert.equal(generate.specs[0].body.type,'batch-fission');assert.equal(generate.specs[0].body.parameters.count,2);assert.equal(generate.maxCredits,100);
+    const confirmedVoice=(await query("SELECT voice FROM platform_ai_capabilities WHERE capability='speech'"))!.rows[0].voice;
+    const approvedToken=batch.items[0].storyboardToken;
+    const beforeVoiceChange={tasks:(await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n,
+      reservations:(await query('SELECT count(*)::int AS n FROM billing_reservations'))!.rows[0].n};
+    await query("UPDATE platform_ai_capabilities SET voice='different-fixture-voice' WHERE capability='speech'");
+    const changedVoice=await call('GET',path);
+    assert.notEqual(changedVoice.items[0].storyboardToken,approvedToken,'voice changes invalidate approval');
+    assert.equal(changedVoice.items[0].storyboardConfirmed,false);
+    assert.equal((await plan('generate')).specs.length,0,'changed voice requires fresh script approval');
+    await call('POST',path+'/commit',{operationId:generate.operationId},409);
+    assert.equal((await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n,beforeVoiceChange.tasks);
+    assert.equal((await query('SELECT count(*)::int AS n FROM billing_reservations'))!.rows[0].n,beforeVoiceChange.reservations);
+    assert.equal(speechCalls,0);assert.equal(videoCalls,0,'configuration changes must not dispatch paid generation');
+    await query("UPDATE platform_ai_capabilities SET voice=$1 WHERE capability='speech'",[confirmedVoice]);
     await call('POST', path + '/commit', { operationId: generate.operationId }); await drain();
-    assert.equal(batch.completed, 2, JSON.stringify(batch.items[0].tasks)); assert.equal(videoCalls, 2); assert.equal(scriptCalls, 3);
+    assert.equal(batch.completed, 2, JSON.stringify(batch.items[0].tasks)); assert.equal(videoCalls, 2); assert.equal(scriptCalls, 4);
     assert.equal(batch.status, 'completed');
     const history=await call('GET','/api/v1/creation-history');
     assert.equal(history.items.find((entry:any)=>entry.id===batch.id)?.status,'completed');
     const attempts=await call('GET',path+'/history');
     assert.ok(attempts.total>batch.items[0].tasks.length,'all failed attempts remain accessible');
     assert.equal(batch.items[0].outputs.length,2,'all successful output records remain associated');
+    assert.deepEqual(batch.items[0].outputs.map((v:any)=>v.variant).sort(),[1,2]);
     const taskCount=(await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n;
     const reservationCount=(await query('SELECT count(*)::int AS n FROM billing_reservations'))!.rows[0].n;
     const copyKey=randomUUID();
@@ -229,10 +319,22 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     assert.equal((await call('POST',copiedPath+'/plan',{stage:'generate',itemIds:[copied.items[0].id],requestKey:randomUUID()})).specs.length,0);
     const approved=await call('POST',copiedPath+'/confirm-storyboard',{itemId:copied.items[0].id,token:copied.items[0].storyboardToken});
     assert.equal(approved.items[0].storyboardConfirmed,true);
-    await call('POST',copiedPath+'/plan',{stage:'generate',itemIds:[copied.items[0].id],requestKey:randomUUID()},429);
+    const copiedPlan=await call('POST',copiedPath+'/plan',{stage:'generate',itemIds:[copied.items[0].id],requestKey:randomUUID()});
+    assert.equal(copiedPlan.total,1,'credit-only accounts are not capped by retired trial video counts');
+    assert.equal(copiedPlan.maxCredits,100,'new outputs still require a fresh paid quote');
+    assert.ok(copiedPlan.specs.every((spec:any)=>spec.quote.required));
     assert.equal((await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n,taskCount,'read and reuse never launch generation');
     assert.equal((await query('SELECT count(*)::int AS n FROM billing_reservations'))!.rows[0].n,reservationCount,'copy does not create billing reservations');
     assert.equal((await call('GET',path)).completed,2,'original creative remains untouched');
+    overlongSpeech=true;const videosBefore=videoCalls,ttsBefore=speechCalls;
+    await call('POST',copiedPath+'/commit',{operationId:copiedPlan.operationId});await drain();
+    const failedCopy=await call('GET',copiedPath);assert.equal(failedCopy.items[0].state,'failed');
+    assert.equal(failedCopy.items[0].tasks.find((t:any)=>t.stage==='generate').errorCode,'ORIGINAL_SPEECH_TOO_LONG');
+    assert.equal(videoCalls,videosBefore,'the last version must fail speech before the first new video');assert.equal(speechCalls,ttsBefore+2);
+    const retryCopy=await call('POST',copiedPath+'/plan',{stage:'retry',itemIds:[copied.items[0].id],requestKey:randomUUID()});assert.equal(retryCopy.specs.length,1,JSON.stringify(retryCopy.skipped));
+    await call('POST',copiedPath+'/commit',{operationId:retryCopy.operationId});await drain();
+    assert.equal(speechCalls,ttsBefore+2,'overlong speech must be reused on retry, not synthesized again');assert.equal(videoCalls,videosBefore);
+    overlongSpeech=false;
     const converted = await prepareProductReference(mainImage, '720x1280');
     assert.ok(videoRequests.every(body => body.includes('name="input_reference"') && body.includes(converted)), 'video provider receives the main image as its reference');
     assert.ok(imageDownloads.length && imageDownloads.every(url => url === mainUrl), 'only the associated product main image is read');
@@ -315,6 +417,7 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     await call('POST',reviewPath+'/confirm-storyboard',{itemId:secondItem,token:second.storyboardToken},409);
     assert.equal((await call('GET',reviewPath)).items.find((item:any)=>item.id===secondItem).storyboardToken,null,'changed image bytes under the same reference invalidate the script');
     assert.equal((await reviewPlan('create',[secondItem])).specs.length,1,'regeneration remains available and reuses the reference video');
+    assert.ok([...objects.keys()].every(key => !key.includes('/generation-preflight/')), 'storage probes must clean up their fixture objects');
   } finally {
     await app.close(); provider.closeAllConnections(); await new Promise<void>(r => provider.close(() => r()));
     Object.assign(storage, saved); await dispose();

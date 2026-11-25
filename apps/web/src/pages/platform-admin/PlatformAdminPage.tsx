@@ -21,6 +21,8 @@ export function PlatformAdminPage() {
     queryKey: ['platform-admin-users'],
     queryFn: () => adminApi!.users.list(),
     enabled: Boolean(adminApi),
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: 'always',
   });
   const configQuery = useQuery({
     queryKey: ['platform-admin-ai-config'],

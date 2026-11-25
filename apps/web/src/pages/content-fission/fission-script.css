@@ -51,6 +51,27 @@
 .app .storyboard-edit-panel textarea { min-height:64px; resize:vertical; }
 .app .storyboard-edit-panel fieldset { display:grid; gap:10px; margin:0; padding:12px; border:1px solid #dde6e4; border-radius:5px; background:#fff; }
 .app .storyboard-edit-panel legend { padding:0 5px; color:#237862; font-size:12px; font-weight:600; }
+.app .storyboard-edit-panel .storyboard-editor-fields { border:0; padding:0; margin:0; background:transparent; min-width:0; }
+.app .storyboard-edit-panel fieldset { min-width:0; }
+.app .storyboard-field-heading { display:flex; align-items:baseline; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.app .storyboard-text-count { display:flex; gap:8px; color:#65727b; font-variant-numeric:tabular-nums; }
+.app .storyboard-text-count[data-invalid="true"], .app .storyboard-field-error { color:#a43d25; }
+.app .storyboard-edit-panel textarea[aria-invalid="true"] { border-color:#bf6b44; }
+.app .storyboard-field-error, .app .storyboard-save-error, .app .storyboard-issues { overflow-wrap:anywhere; line-height:1.6; }
+.app .storyboard-issues { border-left:3px solid #bf9138; padding:8px 12px; margin-top:12px; color:#785617; font-size:13px; }
+.app .storyboard-issues ul { list-style:none; padding:0; margin:6px 0 0; display:grid; gap:8px; }
+.app .storyboard-issues li { display:flex; align-items:start; justify-content:space-between; gap:12px; }
+.app .storyboard-issues li > span { min-width:0; }
+.app .storyboard-issues button { flex-shrink:0; }
+.app .storyboard-issue-badge { margin-left:6px; color:#785617; font-size:12px; }
+.app .storyboard-save-error { color:#a43d25; margin-top:12px; font-size:13px; }
+.app .storyboard-save-status { color:#526b76; font-size:13px; }
+.app .storyboard-claim-warnings { margin-top:12px; padding:10px 0; border-top:1px solid #e4e9eb; color:#526b76; font-size:13px; line-height:1.7; overflow-wrap:anywhere; }
+.app .storyboard-claim-warnings summary { cursor:pointer; }
+.app .storyboard-claim-warnings ul { margin:6px 0 0; padding-left:20px; }
+.app .storyboard-saving-icon { animation:storyboard-saving-spin 1s linear infinite; }
+@keyframes storyboard-saving-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { .app .storyboard-saving-icon { animation:none; } }
 .app .fission-visual-adjustment { margin-top: 16px; }
 .app .fission-visual-adjustment > summary { padding: 10px 0; font-size: 13px; color: #65727b; cursor: pointer; }
 .app .fission-visual-adjustment > .card { margin-top: 8px; }

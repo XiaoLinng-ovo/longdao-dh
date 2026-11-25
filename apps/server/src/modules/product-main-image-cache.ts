@@ -7,6 +7,8 @@ import { productMainImageUrl, readMainProductImage } from './fission-product-ref
 import { detectCoverImage } from './video-cover-source.js';
 
 type Image = Awaited<ReturnType<typeof readMainProductImage>> & {
+  assetId?: string;
+  sourceVersion: string;
   cacheStatus: 'stored' | 'source-only';
   cacheWarning?: 'STORAGE_CAPACITY_EXCEEDED' | 'PRODUCT_MAIN_IMAGE_CACHE_UNAVAILABLE';
 };
@@ -42,7 +44,7 @@ export async function readCachedProductMainImage(workspaceId: string, productId:
           const bytes = await storage.readObject(asset.bucket, asset.objectKey, 8 * 1024 * 1024);
           const format = detectCoverImage(bytes);
           if (format && bytes.length === Number(asset.byteSize) && createHash('sha256').update(bytes).digest('hex') === asset.checksum) {
-            return { bytes, mimeType: format.mimeType, cacheStatus: 'stored' as const };
+            return { bytes, mimeType: format.mimeType, assetId: cached.assetId, sourceVersion: sourceHash, cacheStatus: 'stored' as const };
           }
         } catch { /* A missing or damaged cache is repaired from the actual product source below. */ }
       }
@@ -64,7 +66,7 @@ export async function readCachedProductMainImage(workspaceId: string, productId:
       if (!latest) throw new HttpError(404, 'PRODUCT_NOT_FOUND');
       if (productMainImageUrl(latest.metadata?.imageUrl) !== source) throw new HttpError(409, 'PRODUCT_MAIN_IMAGE_CHANGED', '商品主图已更新，请重新加载');
       // Storage must not hide a verified image; do not pretend the snapshot was saved.
-      return { ...image, cacheStatus: 'source-only' as const,
+      return { ...image, sourceVersion: sourceHash, cacheStatus: 'source-only' as const,
         cacheWarning: storageOperationError(error).code === 'STORAGE_CAPACITY_EXCEEDED'
           ? 'STORAGE_CAPACITY_EXCEEDED' as const : 'PRODUCT_MAIN_IMAGE_CACHE_UNAVAILABLE' as const };
     }
@@ -88,7 +90,7 @@ export async function readCachedProductMainImage(workspaceId: string, productId:
       await storage.deleteObject(bucket, objectKey);
       throw error;
     }
-    return { ...image, cacheStatus: 'stored' as const };
+    return { ...image, assetId, sourceVersion: sourceHash, cacheStatus: 'stored' as const };
   })();
   pendingImages.set(key, task);
   try { return await task; }

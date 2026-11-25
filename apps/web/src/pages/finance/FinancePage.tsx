@@ -1,3 +1,4 @@
+import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useState } from 'react';
 import { PageHeader } from '../../components/PageHeader';
@@ -21,7 +22,7 @@ type Props = {
 export function FinancePage({ Card, Stat, getFinance = apiClient.finance.get }: Props) {
   const [report, setReport] = useState<FinanceReport | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [error, setError] = useFailureState('财务数据加载', true);
 
   useEffect(() => {
     let active = true;

@@ -6,7 +6,7 @@ import { FissionBatchWorkspace } from './FissionBatchWorkspace';
 import { defaultPersistedWorkflow } from '../../app/types';
 import { fissionBatchApi, type FissionBatch } from '../../services/fission-batch-api';
 
-vi.mock('../../services/fission-batch-api',()=>({fissionBatchApi:{restore:vi.fn(),get:vi.fn()}}));
+vi.mock('../../services/fission-batch-api',()=>{const api={create:vi.fn(),get:vi.fn()};return {fissionBatchApi:api,createFissionBatchClient:()=>api};});
 vi.mock('../../features/auth/auth-session',()=>({useAuthSession:()=>({session:{id:'operator',workspaceId:'workspace'}})}));
 vi.mock('../../services/api-client',()=>({apiBaseUrl:'',apiMode:'server',apiClient:{videos:{getFissionSource:vi.fn()}}}));
 vi.mock('../../services/data/query-hooks',()=>({useVideoMaterialsQuery:()=>({data:[]})}));
@@ -29,7 +29,7 @@ function open(){
 }
 beforeEach(()=>{
   vi.resetAllMocks();batch=fixture();
-  vi.mocked(fissionBatchApi.restore).mockImplementation(async()=>structuredClone(batch));
+  vi.mocked(fissionBatchApi.create).mockImplementation(async()=>structuredClone(batch));
   vi.mocked(fissionBatchApi.get).mockImplementation(async()=>structuredClone(batch));
 });
 afterEach(()=>{client?.clear();focusManager.setFocused(undefined);});

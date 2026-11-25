@@ -44,10 +44,13 @@ describe('platform workflow', () => {
 
   it('does not expose an in-platform role switch', async () => {
     render(<App />);
-    await screen.findByRole('link', { name: /设置/ });
-    fireEvent.click(screen.getByRole('link', { name: /设置/ }));
+    await screen.findByRole('button', { name: '打开用户信息' });
+    expect(within(screen.getByRole('navigation', {name:'主导航'})).queryByRole('link', {name:'账户信息'})).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name:'退出登录'})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name:'打开用户信息'}));
+    fireEvent.click(screen.getByRole('link', {name:'账户信息'}));
     expect(screen.queryByRole('button', { name: /平台管理员/ })).not.toBeInTheDocument();
-    expect(await screen.findByRole('heading', { name: '账号与平台设置' }, { timeout: 5000 })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '账户信息', level:2 }, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.queryByText(/权限由登录会话决定/)).not.toBeInTheDocument();
   });
 
@@ -63,9 +66,10 @@ describe('platform workflow', () => {
       ['/creation-history', '创作记录'],
       ['/prompts', '提示词管理'],
       ['/generation-tasks', '生成任务'],
-        ['/billing', '费用中心'],
+      ['/appeals', '我的申诉'],
+      ['/messages', '消息中心'],
+      ['/billing', '订阅中心'],
       ['/resource-center', '资源中心'],
-      ['/settings', '设置'],
     ] as const;
 
     for (const [href, label] of links) {
@@ -120,11 +124,14 @@ describe('platform workflow', () => {
 
   it('opens recreation preparation as an independent workflow page', async () => {
     render(<App />);
-    await screen.findByRole('navigation', { name: '主导航' });
+    await screen.findByRole('navigation', { name: '主导航' }, { timeout: 5000 });
     fireEvent.click(screen.getByRole('link', { name: '视频 / 图片复刻' }));
-    expect(await screen.findByRole('heading', { name: '视频 / 图片复刻', level: 2 })).toBeInTheDocument();
-    expect(screen.getByText('自定义裂变 · 独立模块')).toBeInTheDocument();
-    expect(screen.getByText('上传参考图与想要模仿的短视频，独立拆解并生成裂变内容，无需关联选品商品。')).toBeInTheDocument();
+    const prep = await screen.findByRole('region', { name: '复刻素材准备' }, { timeout: 5000 });
+    expect(within(prep).getByRole('heading', { name: '主体参考图' })).toBeInTheDocument();
+    expect(within(screen.getByRole('main')).getByRole('link', { name: '创作记录' })).toHaveAttribute('href', '/creation-history');
+    expect(screen.queryByRole('heading', { name: '视频复刻', level: 2 })).not.toBeInTheDocument();
+    expect(screen.queryByText('自定义裂变 · 独立模块')).not.toBeInTheDocument();
+    expect(screen.queryByText('用主体参考图与参考视频创作新脚本和视频，无需关联选品商品。')).not.toBeInTheDocument();
     expect(screen.queryByText(/已选商品/)).not.toBeInTheDocument();
   });
 

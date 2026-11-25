@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { VideoSettings } from '../../modules/fission-original.js';
 import { exactVideoClipSeconds } from './video-duration.js';
+import { assertVideoFrameConstraints, type VideoFrameConstraints } from './video-capabilities.js';
 import { isRejectedVideoSubmission } from './video-submission.js';
 import { validateSeedanceReference, videoRequestSpec } from './video-request.js';
 import type { AiSourceIdentity } from './platform-config.js';
 
-export type VideoConfig = VideoSettings & { baseUrl: string; apiKey: string; identity?: AiSourceIdentity };
-type VideoJob = { id: string; status: string; progress?: number; seconds?: string | number };
+export type VideoConfig = VideoSettings & { baseUrl: string; apiKey: string; identity?: AiSourceIdentity; beforeRequest?: (stage?: Stage) => Promise<void> };
+export type VideoJob = { id: string; status: string; progress?: number; seconds?: string | number;
+  error?: { code?: string; message: string; upstreamRequestId?: string } };
 type Stage = 'quote' | 'submit' | 'poll' | 'download';
 const stageNames: Record<Stage, string> = { quote: '获取视频网关报价', submit: '提交视频镜头', poll: '查询视频生成进度', download: '下载已生成视频' };
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -26,6 +28,7 @@ export class VideoProviderError extends Error {
 const knownUpstreamCodes = new Set(['model_not_found', 'invalid_model', 'invalid_api_key', 'permission_denied', 'insufficient_quota', 'rate_limit_exceeded', 'invalid_request_error', 'content_policy_violation', 'unsupported_model', 'authentication_error', 'authorization_error', 'unsupported_spec', 'video_pricing_changed']);
 const safeUpstreamReasons: Record<string, string> = {
   'resolution is required': '上游要求提供分辨率 resolution',
+  'Decode video pricing request (maximum 4096 bytes): json: unknown field "generate_audio"': '报价接口不支持 generate_audio 字段，需要修复接口适配',
   'size conflicts with resolution': '上游判定尺寸 size 与分辨率 resolution 不匹配',
   'Invalid ratio': '上游不支持当前画面比例 ratio',
   'seconds or duration must be a positive integer': '上游要求视频时长为正整数',
@@ -39,7 +42,7 @@ async function readErrorDetails(response: Response, apiKey: string) {
   let reason: string | undefined;
   try {
     const body = JSON.parse((await boundedBody(response, 8 * 1024)).toString('utf8'));
-    const value = body?.error?.code ?? body?.code ?? body?.error?.type;
+    const value = body?.error?.code ?? body?.code ?? body?.error?.type ?? body?.type;
     if (typeof value === 'string' && knownUpstreamCodes.has(value) && !value.includes(apiKey)) code = value;
     const message = body?.error?.message ?? body?.message;
     if (typeof message === 'string' && Object.hasOwn(safeUpstreamReasons, message)) reason = safeUpstreamReasons[message];
@@ -71,7 +74,7 @@ function endpoint(config: VideoConfig, path: string, stage: Stage) {
 type RequestOptions = {
   stage: Stage; deadline: number; body?: FormData | string; retryDelayMs: number; requestTimeoutMs: number;
   operation?: string; pricingVersion?: string; idempotencyKey?: string;
-  beforeSubmit?: () => void;
+  beforeSubmit?: () => void | Promise<void>;
   onProgress?: () => Promise<void>;
 };
 
@@ -85,14 +88,24 @@ function transientStatus(status: number) {
   return [408, 429, 500, 502, 503, 504].includes(status);
 }
 
+function quoteFailureHint(status: number) {
+  const prefix = '；尚未提交视频生成，不会产生生成任务；';
+  if (status === 400) return prefix + '报价请求被拒绝，请核对模型与参数或联系管理员；重复获取相同报价无法解决参数错误';
+  if (status === 401 || status === 403) return prefix + '请联系企业管理员检查密钥或接口权限，修正后重试';
+  if (status === 429) return prefix + '报价接口限流，请稍后重试';
+  if (transientStatus(status)) return prefix + '报价服务暂时不可用，请稍后重试';
+  return prefix + '请核对接口地址、模型和参数，修正后重试';
+}
+
 async function request<T>(config: VideoConfig, path: string, options: RequestOptions, read: (response: Response) => Promise<T>): Promise<T> {
   // Generation POSTs never retry. Quotes are non-generating, but fail promptly for explicit retry.
   const maxRetries = options.body ? 0 : 3;
   for (let attempt = 0; ; attempt++) {
     await options.onProgress?.();
+    await config.beforeRequest?.(options.stage);
     const remaining = options.deadline - Date.now();
     if (remaining <= 0) throw timeoutError(options.stage);
-    if (options.stage === 'submit') options.beforeSubmit?.();
+    if (options.stage === 'submit') await options.beforeSubmit?.();
     let failure: VideoProviderError;
     try {
       const response = await fetch(endpoint(config, path, options.stage), {
@@ -107,9 +120,9 @@ async function request<T>(config: VideoConfig, path: string, options: RequestOpt
       if (response.ok) return await read(response);
       const details = await readErrorDetails(response, config.apiKey);
       const rejected = isRejectedVideoSubmission(options.stage, response.status, details);
-      failure = new VideoProviderError('VIDEO_PROVIDER_HTTP_ERROR',
+      failure = new VideoProviderError(options.stage === 'quote' && response.status === 400 ? 'VIDEO_PRICING_REQUEST_INVALID' : 'VIDEO_PROVIDER_HTTP_ERROR',
         stageNames[options.stage] + '接口返回 HTTP ' + response.status +
-        (options.stage === 'quote' ? '；尚未提交视频生成，不会产生生成任务，可重新获取报价后重试' : options.body instanceof FormData ? '，请求时长为 ' + options.body.get('seconds') + ' 秒；' +
+        (options.stage === 'quote' ? quoteFailureHint(response.status) : options.body instanceof FormData ? '，请求时长为 ' + options.body.get('seconds') + ' 秒；' +
           (rejected ? '请求被拒绝，请核对视频模型、接口权限及参数后重试。不会自动改用更长档位' : '提交结果尚不明确，为避免重复付费，请先核对服务商任务后再重试') : '；已提交任务号和已完成镜头会保留，可重试继续处理') +
         (details.reason ? '；原因：' + details.reason : '') + (details.requestId ? '；上游请求 ID：' + details.requestId : ''),
         options.stage, response.status, details.code, details.requestId);
@@ -130,7 +143,7 @@ async function request<T>(config: VideoConfig, path: string, options: RequestOpt
   }
 }
 
-async function job(response: Response): Promise<VideoJob> {
+async function job(response: Response, apiKey = ''): Promise<VideoJob> {
   // Read failures stay distinguishable from malformed JSON so interrupted bodies can be retried.
   const bytes = await boundedBody(response, 128 * 1024);
   let value: VideoJob;
@@ -139,7 +152,25 @@ async function job(response: Response): Promise<VideoJob> {
       !['queued', 'in_progress', 'completed', 'failed', 'cancelled'].includes(value.status)) {
     throw new Error('视频接口返回不兼容的任务状态，须使用标准异步 Videos 接口');
   }
-  return value;
+  const raw = value as VideoJob & { error?: { code?: string; message: string; upstream_request_id?: string } };
+  const message = raw.error?.message;
+  const reason = typeof message !== 'string' ? undefined
+    : /api key status is not active/i.test(message) ? '上游执行凭证未激活，请联系算力平台核对执行通道'
+    : /copyright restrictions/i.test(message) ? '上游输出版权审核未通过'
+    : /content.*(moderation|policy)/i.test(message) ? '上游内容审核未通过' : undefined;
+  const code = raw.error?.code;
+  const requestId = raw.error?.upstream_request_id;
+  const safeId = typeof requestId === 'string' && /^[a-zA-Z0-9_:-]{6,128}$/.test(requestId)
+    && !/^sk[-_]/i.test(requestId) && (!apiKey || !requestId.includes(apiKey)) ? requestId : undefined;
+  return { id: value.id, status: value.status, progress: value.progress, seconds: value.seconds,
+    ...(raw.error ? { error: { code: ['InternalError','ContentModerationFailed',...knownUpstreamCodes].includes(code ?? '') ? code : undefined,
+      message: reason ?? '上游视频任务执行失败，请使用任务号核查算力平台记录', upstreamRequestId: safeId } } : {}) };
+}
+
+/** Existing-job metadata only. This function never quotes, submits or regenerates. */
+export async function readVideoJob(config: VideoConfig, id: string): Promise<VideoJob> {
+  return request(config, '/' + encodeURIComponent(id), { stage: 'poll', deadline: Date.now() + 30_000,
+    requestTimeoutMs: 15_000, retryDelayMs: 500 }, response => job(response, config.apiKey));
 }
 
 type QuoteParameters = { model: string; operation: string; resolution: string; duration_seconds: number };
@@ -166,12 +197,15 @@ async function readQuote(response: Response, parameters: QuoteParameters) {
 /** Resume saved jobs and download authenticated content; never follow provider-supplied URLs. */
 export async function generateOriginalClip(input: {
   config: VideoConfig; prompt: string; reference: Buffer; seconds: number; existingJobId?: string;
+  frameConstraints?: VideoFrameConstraints;
   onSubmitted: (id: string) => Promise<void>; onProgress?: () => Promise<void>;
-  onSubmitting?: () => void; idempotencyKey?: string;
+  onSubmitting?: () => void | Promise<void>; idempotencyKey?: string;
+  onJobStatus?: (value: VideoJob) => Promise<void>;
   onProviderProgress?: (value: number | null) => Promise<void>;
   onStage?: (stage: string) => Promise<void>;
   pollIntervalMs?: number; timeoutMs?: number; retryDelayMs?: number; requestTimeoutMs?: number;
 }) {
+  assertVideoFrameConstraints(input.frameConstraints);
   const options = {
     deadline: Date.now() + (input.timeoutMs ?? 12 * 60_000),
     retryDelayMs: input.retryDelayMs ?? 1000, requestTimeoutMs: input.requestTimeoutMs ?? 120_000,
@@ -195,7 +229,7 @@ export async function generateOriginalClip(input: {
   };
   if (input.existingJobId) {
     await reportStage('恢复上游视频任务');
-    current = await request(input.config, '/' + encodeURIComponent(input.existingJobId), { ...options, stage: 'poll' }, job);
+    current = await request(input.config, '/' + encodeURIComponent(input.existingJobId), { ...options, stage: 'poll' }, response => job(response, input.config.apiKey));
   } else {
     exactVideoClipSeconds(input.seconds, input.config.model);
     if (!input.prompt.trim() || input.prompt.length > 12000 || !input.reference.length) throw new Error('视频生成镜头参数无效');
@@ -209,16 +243,17 @@ export async function generateOriginalClip(input: {
       form.append('generate_audio', String(spec.generateAudio));
     } else form.append('size', input.config.size);
     form.append('input_reference', new Blob([new Uint8Array(input.reference)], { type: 'image/png' }), 'product.png');
-    const parameters = spec ? { model: input.config.model, operation: spec.operation, resolution: spec.resolution, duration_seconds: input.seconds } : null;
+    // Pricing has a strict four-field schema; audio belongs only to the generation form.
+    const parameters: QuoteParameters | null = spec ? { model: input.config.model, operation: spec.operation, resolution: spec.resolution, duration_seconds: input.seconds } : null;
     await reportStage(parameters ? '获取视频网关报价' : '提交视频镜头');
     const quote = parameters ? await request(input.config, '', { ...options, stage: 'quote', body: JSON.stringify(parameters) }, response => readQuote(response, parameters)) : null;
     await reportStage('提交视频镜头');
     current = await request(input.config, '', { ...options, stage: 'submit', body: form, operation: spec?.operation,
       pricingVersion: quote?.version, idempotencyKey: spec ? input.idempotencyKey ?? randomUUID() : undefined,
-      beforeSubmit: () => {
+      beforeSubmit: async () => {
         if (quote?.expiresAt !== undefined && quote.expiresAt <= Date.now()) throw new VideoProviderError('VIDEO_PRICING_EXPIRED', '视频网关报价已过期；尚未提交生成，请重新获取报价后重试', 'quote');
-        input.onSubmitting?.();
-      } }, job);
+        await input.onSubmitting?.();
+      } }, response => job(response, input.config.apiKey));
     await input.onSubmitted(current.id);
   }
   const reportProgress = async (value: VideoJob) => {
@@ -226,13 +261,15 @@ export async function generateOriginalClip(input: {
     await input.onProviderProgress?.(progress);
   };
   checkDuration(current);
+  await input.onJobStatus?.(current);
   await reportProviderStatus(current.status);
   await reportProgress(current);
   while (!['completed', 'failed', 'cancelled'].includes(current.status)) {
     if (Date.now() >= options.deadline) throw timeoutError('poll');
     await sleep(Math.min(input.pollIntervalMs ?? 4000, options.deadline - Date.now()));
-    current = await request(input.config, '/' + encodeURIComponent(current.id), { ...options, stage: 'poll' }, job);
+    current = await request(input.config, '/' + encodeURIComponent(current.id), { ...options, stage: 'poll' }, response => job(response, input.config.apiKey));
     checkDuration(current);
+    await input.onJobStatus?.(current);
     await reportProviderStatus(current.status);
     await reportProgress(current);
   }
@@ -240,7 +277,8 @@ export async function generateOriginalClip(input: {
     throw new VideoProviderError('VIDEO_PROVIDER_JOB_CANCELLED', '视频服务已取消该镜头任务，已保留任务号；不会自动重新提交或下载，请核对上游任务', 'poll');
   }
   if (current.status === 'failed') {
-    throw new VideoProviderError('VIDEO_PROVIDER_JOB_FAILED', '视频服务生成该镜头失败，请检查模型限制；不会使用参考视频画面代替', 'poll');
+    throw new VideoProviderError('VIDEO_PROVIDER_JOB_FAILED', current.error?.message ?? '上游视频任务执行失败；已保留任务号及成功镜头', 'poll',
+      undefined, current.error?.code, current.error?.upstreamRequestId);
   }
   await reportStage('下载已生成视频');
   const bytes = await request(input.config, '/' + encodeURIComponent(current.id) + '/content',

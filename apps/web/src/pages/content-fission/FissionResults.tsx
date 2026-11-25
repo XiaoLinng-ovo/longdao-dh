@@ -1,12 +1,15 @@
+import './generation-basis.css';
 import { OperationProgress } from '../../components/OperationProgress';
 import { advertisingEnabled } from '../../app/module-visibility';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { ChevronDown, Download, FileJson, FileSpreadsheet, Settings2, X } from 'lucide-react';
 import { Card } from '../../components/ui';
 import type { VideoMaterial } from '../../features/workspace/types';
 import { createMaterialsExcel, createVideoZip, isDownloadableVideo, materialVideoFileName, saveExport } from '../../services/fission-export';
 import { logOperation } from '../../services/operation-log';
 import { saveAssetToResourceCenter } from '../../services/asset-resource-api';
+import { useOptionalPlatformState } from '../../app/usePlatformState';
+import { useResourceScope, useSavedResourceAssets } from '../resource-center/useSavedResourceAssets';
 
 type Props = {
   results: string[]; serverMode?: boolean;
@@ -36,6 +39,10 @@ function ResultVideo({ sourceUrl, title }: { sourceUrl: string; title: string })
 }
 
 export function FissionResults({ results, serverMode = false, generatedMaterials = [], onExportJson, onPush, onNotify }: Props) {
+  const platform=useOptionalPlatformState(),scope=useResourceScope();
+  const saveController=useRef<AbortController|null>(null);
+  useEffect(()=>{setResourceSavedIds(new Set());setResourceSavingId(null);return()=>{saveController.current?.abort();saveController.current=null;};},[scope]);
+  const archived=useSavedResourceAssets(generatedMaterials.flatMap(item=>item.assetId?[item.assetId]:[]),serverMode);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [exporting, setExporting] = useState<'zip' | 'excel' | null>(null);
@@ -93,14 +100,17 @@ export function FissionResults({ results, serverMode = false, generatedMaterials
     } finally { setDownloading(null); }
   };
   const saveToResourceCenter = async (item: VideoMaterial) => {
-    if (!item.assetId || resourceSavingId || resourceSavedIds.has(item.id)) return;
+    if (!item.assetId || resourceSavingId || (archived.has(item.assetId??'') || resourceSavedIds.has( item.id))) return;
+    if(saveController.current)return;
+    const abort=new AbortController();saveController.current=abort;
     setResourceSavingId(item.id);
     try {
-      await saveAssetToResourceCenter(item.assetId, item.title);
+      await saveAssetToResourceCenter(item.assetId, item.title, abort.signal);
+      abort.signal.throwIfAborted();
       setResourceSavedIds(current => new Set(current).add(item.id));
-      onNotify?.('视频已保存到资源中心');
-    } catch (error) { onNotify?.(error instanceof Error ? error.message : '保存视频失败'); }
-    finally { setResourceSavingId(null); }
+      if(platform)platform.notify('视频已保存到资源中心',{duration:3500});else onNotify?.('视频已保存到资源中心');
+    } catch (error) { if(!abort.signal.aborted)onNotify?.(error instanceof Error ? error.message : '保存视频失败'); }
+    finally { if(!abort.signal.aborted){saveController.current=null;setResourceSavingId(null);} }
   };
   if (!results.length && !generatedMaterials.length) return null;
   return <Card title="裂变生成结果" className="mt fission-results">
@@ -119,9 +129,21 @@ export function FissionResults({ results, serverMode = false, generatedMaterials
     <div className="result-grid">{generatedMaterials.length ? generatedMaterials.map((item) => <div className="result-card condensed" key={item.id}>
       {isUsable(item) ? <ResultVideo key={item.assetId} sourceUrl={item.sourceUrl!} title={item.title} /> : <div className="result-cover">预览文件暂不可用</div>}
       <b>{item.title}</b><small>{item.durationSeconds} 秒</small>
+      {(item.generationBasis?.scriptValidation==='warning'||Boolean(item.generationBasis?.checkWarnings?.length))&&<p role="status">视频已完成，内容检查有提示</p>}
       {item.publishCopy || item.spokenScript || item.scriptHooks?.length ? <p className="result-copy">{item.publishCopy || item.spokenScript || item.scriptHooks?.join(' / ')}</p> : null}
+      {item.generationBasis && <details className="generation-basis">
+        <summary>制作依据</summary>
+        <dl>
+          <dt>音频来源</dt><dd>{item.generationBasis.audioSource === 'model-native' ? '模型原生音频' : '独立配音'}</dd>
+          {item.generationBasis.storyboardRevision !== undefined && <><dt>分镜版本</dt><dd>第 {item.generationBasis.storyboardRevision} 版</dd></>}
+          {item.generationBasis.confirmedAt && <><dt>确认时间</dt><dd>{new Date(item.generationBasis.confirmedAt).toLocaleString('zh-CN', { hour12: false })}</dd></>}
+          <dt>口播核对</dt><dd>{item.generationBasis.scriptValidation === 'passed' ? '原声转写与确认口播一致' : item.generationBasis.scriptValidation === 'human-approved' ? '人工核听确认' : item.generationBasis.scriptValidation === 'not-requested' ? '未要求口播' : item.generationBasis.scriptValidation === 'warning' ? '存在识别差异或检查不可用，原声已保留' : '未核验'}</dd>
+          <dt>画面核对</dt><dd>尚未自动核验</dd>
+          {item.generationBasis.checkWarnings?.map((warning,index)=><Fragment key={warning.stage+':'+warning.shotIndex+':'+index}><dt>镜头 {warning.shotIndex}</dt><dd>{warning.stage==='transcription'?'口播识别存在差异或不可用，字幕采用保存文案':'原片文字检查存在疑点或不可用'}</dd></Fragment>)}
+        </dl>
+      </details>}
       <div className="result-card-actions"><button className="btn outline small" disabled={!isUsable(item) || Boolean(downloading) || Boolean(exporting)} onClick={() => void download(item)}>{downloading === item.id ? '下载中...' : '下载视频'}</button>
-      {serverMode && <button className="btn outline small" disabled={!item.assetId || Boolean(downloading) || Boolean(exporting) || resourceSavingId === item.id || resourceSavedIds.has(item.id)} onClick={() => void saveToResourceCenter(item)}>{resourceSavingId === item.id ? '保存中…' : resourceSavedIds.has(item.id) ? '已保存到资源中心' : '保存到资源中心'}</button>}</div>
+      {serverMode && <button className="btn outline small" disabled={!item.assetId || Boolean(downloading) || Boolean(exporting) || resourceSavingId === item.id || (archived.has(item.assetId??'') || resourceSavedIds.has( item.id))} onClick={() => void saveToResourceCenter(item)}>{resourceSavingId === item.id ? '保存中…' : (archived.has(item.assetId??'') || resourceSavedIds.has( item.id)) ? '已保存到资源中心' : '保存到资源中心'}</button>}</div>
     </div>) : results.map((item) => <div className="result-card" key={item}><b>{item}</b><small>{serverMode ? '等待服务端素材回填' : '演示素材'}</small></div>)}</div>
   </Card>;
 }

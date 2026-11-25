@@ -8,11 +8,11 @@ afterEach(() => vi.unstubAllGlobals());
 describe('product image uploads through the public platform', () => {
   it.each(['image/jpeg', 'image/png', 'image/webp'])('sends %s bytes in one authenticated platform request', async type => {
     const file = new File(['image'], 'product', { type });
-    const fetcher = vi.fn().mockResolvedValue(response({ data: { id: 'asset-id' }, error: null }));
+    const fetcher = vi.fn().mockResolvedValue(response({ data: { id: 'asset-id',resourceCenter:{saved:true,itemId:'r1'} }, error: null }));
     vi.stubGlobal('fetch', fetcher);
     expect(await originalFissionApi.uploadImage(file)).toBe('asset-id');
     expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://platform.example/api/v1/assets/images', {
-      method: 'POST', credentials: 'include', headers: { 'Content-Type': type }, body: file,
+      method: 'POST', credentials: 'include', signal:undefined, headers: { 'Content-Type': type,'X-Upload-Attempt-Id':expect.any(String) }, body: file,
     });
   });
 

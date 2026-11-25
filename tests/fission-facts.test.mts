@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { auditFissionFacts, fissionImageEvidence } from '../apps/server/src/infrastructure/fission-facts.ts';
 import type { AiGenerateInput, AiProvider } from '../apps/server/src/infrastructure/ai-providers/types.ts';
 import type { OriginalPlan } from '../apps/server/src/infrastructure/original-plan.ts';
+import { originalPrompt, validateOriginalPlan } from '../apps/server/src/infrastructure/original-plan.ts';
+import { marketingClaimPolicy } from '../apps/server/src/infrastructure/marketing-claims.ts';
 
 const evidence = fissionImageEvidence([{ bytes: Buffer.from('test image'), mimeType: 'image/jpeg' }]);
 const input = {taskId:'t',workspaceId:'w',taskType:'storyboard',provider:'fixture',model:'fixture',inputReferences:{}};
@@ -43,4 +45,65 @@ test('missing evidence and an image-incompatible provider never become fact reje
   noVision.generate=async()=>({status:'failed',metadata:{httpStatus:400,errorMessage:'Model does not support image inputs'}});
   await assert.rejects(() => auditFissionFacts(noVision,input,brief,plan,[],evidence),{code:'FISSION_AUDIT_MODEL_NO_VISION'});
   await assert.rejects(() => auditFissionFacts(provider([{}]),input,brief,plan,[],evidence),{code:'FISSION_FACT_CHECK_UNAVAILABLE'});
+});
+
+test('generation and audit share graded claims policy and accept product-name evidence', async () => {
+  const method={hookPattern:'问题',pacing:'快',demonstration:'细节',conversion:'展示',reusableTechniques:['特写'],avoidCopying:['身份']};
+  const namedBrief={...brief,name:'李宁男款保暖针织运动服'};
+  const prompt=originalPrompt('storyboard',{productBrief:namedBrief,creativeMethod:method,durationSeconds:5});
+  assert.ok(prompt.systemPrompt.includes(marketingClaimPolicy));
+  assert.ok(!prompt.systemPrompt.includes('所有商品主张只能来自编号事实'));
+  const received:AiGenerateInput[]=[];
+  await auditFissionFacts(provider([ok],received),input,namedBrief,plan,[],evidence);
+  const audit=received[0].parameters;
+  assert.ok(String(audit.systemPrompt).includes(marketingClaimPolicy));
+  assert.match(String(audit.systemPrompt),/不能因为商品名称未逐条收入facts/);
+  assert.equal(JSON.parse(String(audit.userPrompt)).productName,namedBrief.name);
+  assert.match(marketingClaimPolicy,/用户明确填写的禁止表述始终有效/);
+});
+
+test('subjective praise passes unchanged, general unverified benefits become nonblocking deduplicated reminders', async () => {
+  const subjective={...plan,shots:[{...plan.shots[0],voiceover:'太好看了，穿搭直接拿捏'}]};
+  const passed=await auditFissionFacts(provider([ok]),input,brief,subjective,[],evidence);
+  assert.equal(passed.claimWarnings,undefined);
+  assert.deepEqual(passed,subjective);
+  const ordinary={...plan,shots:[{...plan.shots[0],voiceover:'保暖又透气，穿着显瘦'}]};
+  const warning='第1镜头口播“保暖又透气”缺少已确认资料，可补充商品说明核实';
+  const responses=[{...ok,warnings:[warning,' '+warning+' ']}];
+  const audited=await auditFissionFacts(provider(responses),input,brief,ordinary,[],evidence);
+  assert.deepEqual(audited.claimWarnings,[warning]);
+  assert.deepEqual(audited.shots,ordinary.shots,'never rewrite voiceover or subtitle');
+  assert.equal(ordinary.claimWarnings,undefined,'input remains unmodified');
+  assert.equal(responses.length,0,'warning needs no retry or regeneration');
+  const rechecked=await auditFissionFacts(provider([ok]),input,brief,audited,[],evidence);
+  assert.equal(rechecked.claimWarnings,undefined,'fresh approval removes stale or client-provided warnings');
+});
+
+test('objective, transactional and guaranteed claims remain blocking even with ordinary-benefit reminders', async () => {
+  for(const claim of ['100%羊毛','仅售9.9元，库存只剩十件','官方认证','保证瘦十斤','绝对不起球','永久保温','百分百防水']) {
+    const candidate={...plan,shots:[{...plan.shots[0],voiceover:claim}]};
+    await assert.rejects(()=>auditFissionFacts(provider([{approved:false,issues:['第1镜头口播“'+claim+'”缺少依据或包含效果保证'],warnings:['保暖待核实']}]),input,brief,candidate,[],evidence),{code:'FISSION_FACT_CHECK_FAILED'});
+    assert.equal(candidate.shots[0].voiceover,claim);
+    assert.ok(marketingClaimPolicy.includes(claim)||['100%羊毛','仅售9.9元，库存只剩十件','官方认证'].includes(claim));
+  }
+});
+
+test('malformed warning output and inconsistent approval fail closed', async () => {
+  for(const warnings of [null,'保暖',{},[''],[12],['字'.repeat(401)],Array(11).fill('待核实')]) {
+    await assert.rejects(()=>auditFissionFacts(provider([{...ok,warnings}]),input,brief,plan,[],evidence),{code:'FISSION_FACT_CHECK_UNAVAILABLE'});
+  }
+  for(const output of [{approved:false,issues:[],warnings:['保暖待核实']},{approved:true,issues:['虚构价格'],warnings:[]}]) {
+    await assert.rejects(()=>auditFissionFacts(provider([output]),input,brief,plan,[],evidence),{code:'FISSION_FACT_CHECK_UNAVAILABLE'});
+  }
+});
+
+test('warnings survive plan validation and visual adjustment re-audit without becoming evidence', async () => {
+  const warning='第1镜头口播“保暖”待商品说明核实';
+  const full={title:'穿搭',creativeConcept:'展示',adaptationNotes:'新创作',shots:[{index:1,durationSeconds:5,visual:'展示衣服',videoPrompt:'展示商品',voiceover:'保暖又好看',sellingPoint:'绵羊毛',factIds:[1]}],claimWarnings:[warning]};
+  assert.deepEqual(validateOriginalPlan(full,brief).claimWarnings,[warning]);
+  assert.throws(()=>validateOriginalPlan({...full,claimWarnings:[null]},brief),{code:'ORIGINAL_PLAN_INVALID'});
+  const adjustment={approved:false,issues:[],visualAdjustments:[{shotIndex:1,field:'videoPrompt',phrase:'粉色与深棕色条纹'}]};
+  const reviewed=await auditFissionFacts(provider([adjustment,{...ok,warnings:[warning]}]),input,brief,plan,[],evidence,{allowVisualAdjustment:true});
+  assert.deepEqual(reviewed.claimWarnings,[warning]);
+  assert.equal(reviewed.shots[0].voiceover,plan.shots[0].voiceover);
 });
