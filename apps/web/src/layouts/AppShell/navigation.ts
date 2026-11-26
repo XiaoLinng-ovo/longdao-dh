@@ -1,4 +1,4 @@
-import { advertisingEnabled, isHiddenModulePath } from '../../app/module-visibility';
+import { isHiddenModulePath } from '../../app/module-visibility';
 import type { WorkflowStep } from '@longdao/contracts';
 import {
   BarChart3, BookOpen, Boxes, ChartNoAxesCombined, ClipboardCheck, ClipboardList,
@@ -32,7 +32,6 @@ const allNavigationItems: NavigationItem[] = [
   { path: '/platform-billing', label: '订阅管理', icon: Wallet, roles: ['platform_admin'] },
   { path: '/campaign-performance', label: '计划绩效', icon: BarChart3, roles: ['brand_operator', 'agency_operator', 'platform_admin'] },
   { path: '/workflow-center', label: '工作流中心', icon: Workflow, roles: ['brand_operator', 'agency_operator', 'platform_admin'] },
-  { path: '/review-center', label: advertisingEnabled ? '审核与成本' : '任务与成本', icon: ClipboardCheck, roles: ['platform_admin'] },
   { path: '/resource-center', label: '资源中心', icon: FolderOpen, roles: ['brand_operator', 'agency_operator', 'platform_admin'] },
   { path: '/operations', label: '运营看板', icon: Boxes, roles: ['brand_operator', 'agency_operator', 'platform_admin'] },
   { path: '/finance', label: '财务看板', icon: Landmark, roles: ['agency_operator', 'platform_admin'] },

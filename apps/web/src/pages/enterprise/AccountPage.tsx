@@ -5,6 +5,8 @@ import { useAuthSession } from '../../features/auth/auth-session';
 import { authRequest, enterpriseRequest } from '../../services/enterprise-api';
 import { EmailVerificationField } from '../auth/EmailVerificationField';
 import { LeaveEnterpriseButton } from './LeaveEnterpriseButton';
+import { CloseAccountButton } from './CloseAccountButton';
+import { useAccountFeedback } from '../../components/useAccountFeedback';
 import './enterprise.css';
 import './account.css';
 
@@ -119,6 +121,8 @@ function AccountDialog({ title, busy, onClose, children }: { title: string; busy
 }
 
 export function AccountPage() {
+  const {notify,toast}=useAccountFeedback();
+  useEffect(()=>{const url=new URL(window.location.href);if(url.searchParams.get('accountNotice')==='left'){notify('已退出企业');url.searchParams.delete('accountNotice');history.replaceState(null,'',url);}},[]);
   const {session,updateProfile} = useAuthSession();
   const client = useQueryClient();
   const key = ['account',session?.id];
@@ -146,9 +150,11 @@ export function AccountPage() {
       </dl>
     </section>}
     <section className="enterprise-section account-section"><h3><Building2 size={18}/>企业归属</h3>
-      {session?.workspaceId ? <><p>{enterprise.data?.name ?? session.organizationName ?? (enterprise.isPending ? '正在读取企业信息' : '已加入企业')}</p>{enterprise.error && <p role="alert">{enterprise.error.message}</p>}{session.role !== 'platform_admin' && <LeaveEnterpriseButton/>}</>
+      {session?.workspaceId ? <><p>{enterprise.data?.name ?? session.organizationName ?? (enterprise.isPending ? '正在读取企业信息' : '已加入企业')}</p>{enterprise.error && <p role="alert">{enterprise.error.message}</p>}<LeaveEnterpriseButton/></>
         : <><p>当前账号未归属企业{session?.role === 'platform_admin' ? '（平台管理员账号不可加入企业）' : ''}</p>{session?.role !== 'platform_admin' && <a className="btn outline" href="/join-enterprise"><Building2 size={16}/>加入企业</a>}</>}
     </section>
+    {account.data&&<section className="enterprise-section account-section"><h3>账号管理</h3><CloseAccountButton email={account.data.email}/></section>}
+    {toast}
     {account.data&&(editing==='displayName'||editing==='phone')&&<AccountDialog key={editing} busy={saving} title={editing==='displayName'?'修改昵称':'修改联系电话'} onClose={()=>setEditing(null)}><BasicInformation field={editing} profile={account.data} onSaved={onSaved} onBusyChange={setSaving}/></AccountDialog>}
     {account.data&&editing==='email'&&<AccountDialog busy={saving} title="更换绑定邮箱" onClose={()=>setEditing(null)}><EmailBinding profile={account.data} onSaved={onSaved} onBusyChange={setSaving}/></AccountDialog>}
     {account.data&&editing==='password'&&<AccountDialog busy={saving} title="修改登录密码" onClose={()=>setEditing(null)}><PasswordChange profile={account.data} onSaved={onSaved} onBusyChange={setSaving}/></AccountDialog>}

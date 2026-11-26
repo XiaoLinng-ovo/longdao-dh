@@ -1,4 +1,10 @@
 .smtp-settings-panel { display: grid; gap: 24px; min-width: 0; color: #172033; }
+.smtp-status { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0; padding: 0 0 16px; border-bottom: 1px solid #e6e9ee; }
+.smtp-status dt { color: #758094; font-size: 12px; line-height: 20px; }
+.smtp-status dd { margin: 4px 0 0; font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
+.smtp-status dd[data-state=passed] { color: #167345; }
+.smtp-status dd[data-state=failed] { color: #b42318; }
+.smtp-status time { display: block; color: #758094; font-size: 12px; line-height: 18px; }
 .smtp-card { min-width: 0; background: #fff; border: 1px solid #e6e9ee; border-radius: 8px; box-shadow: 0 1px 2px rgb(16 24 40 / 6%); }
 .smtp-card-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 20px 24px 18px; border-bottom: 1px solid #f0f1f4; }
 .smtp-card-header h3 { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; }
@@ -26,6 +32,7 @@
 .smtp-settings-panel :disabled { cursor: not-allowed; opacity: .55; }
 .smtp-loading { display: flex; align-items: center; gap: 16px; padding: 24px; }
 @media (max-width: 680px) {
+  .smtp-status { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .smtp-card-header { padding: 18px 16px; gap: 12px; }
   .smtp-fields, .smtp-test-form { padding: 20px 16px; }
   .smtp-field-grid, .smtp-test-form { grid-template-columns: minmax(0, 1fr); gap: 20px; }

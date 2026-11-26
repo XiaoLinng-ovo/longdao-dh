@@ -4,9 +4,9 @@ import { HttpError, audit, platformUser, workspaceUser, uuidSchema } from '../in
 import { ok } from '../types.js';
 import { aiCapabilities, capabilitySourceStatus, readPlatformCapabilities, validAiBaseUrl, type AiCapability, type CapabilityRow } from '../infrastructure/ai-providers/platform-config.js';
 import { workspaceCapabilitySources } from './platform-ai-sources.js';
-import { protectLastAdmin } from './enterprise.js';
+import { changeAccountPolicy, type PolicyChange } from './account-lifecycle.js';
 
-type UserPolicyUpdate = {
+type UserPolicyUpdate = PolicyChange & {
   status?: 'active' | 'suspended';
   canUsePlatform?: boolean;
   canGenerateVideo?: boolean;
@@ -16,13 +16,14 @@ type UserPolicyUpdate = {
 
 const userFields = `
   u.id, u.email, u.display_name AS "displayName", u.created_at AS "createdAt",
+  u.lifecycle_status AS "lifecycleStatus",
   COALESCE(p.status, 'active') AS status,
   COALESCE(p.can_use_platform, true) AS "canUsePlatform",
   COALESCE(p.can_generate_video, true) AS "canGenerateVideo",
   p.video_generation_limit AS "videoGenerationLimit",
   COALESCE(p.video_generation_used, 0) AS "videoGenerationUsed",
   w.id AS "workspaceId", w.name AS "workspaceName",
-  COALESCE(w.role, 'brand_operator') AS role`;
+  CASE WHEN EXISTS(SELECT 1 FROM platform_administrators pa WHERE pa.user_id=u.id) THEN 'platform_admin' ELSE COALESCE(w.role,'brand_operator') END AS role`;
 
 const userWorkspaceJoin = `LEFT JOIN LATERAL (
   SELECT w.id, w.name, m.role FROM memberships m
@@ -110,8 +111,28 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance) {
     return ok(request, { saved: true, config });
   });
 
-  app.get('/api/v1/admin/users', async (request) => {
+  app.get<{Querystring:{page?:number;pageSize?:number;search?:string;status?:string;role?:string}}>('/api/v1/admin/users', {schema:{querystring:{type:'object',additionalProperties:false,properties:{
+    page:{type:'integer',minimum:1,maximum:1000000},pageSize:{type:'integer',minimum:1,maximum:100},search:{type:'string',maxLength:254},
+    status:{type:'string',enum:['','active','suspended','restricted','closure_pending','closed']},role:{type:'string',maxLength:40}
+  }}}}, async (request) => {
     await platformUser(request);
+    if(request.query.page!==undefined) {
+      const input=request.query,pageSize=input.pageSize??20;
+      const directory=`SELECT ${userFields} FROM users u LEFT JOIN user_access_policies p ON p.user_id=u.id ${userWorkspaceJoin}`;
+      const filter=`WHERE ($1='' OR strpos(lower(concat_ws(' ',id::text,email,"displayName","workspaceName",role)),lower($1))>0)
+        AND ($2='' OR (CASE WHEN $2 IN ('closed','closure_pending') THEN "lifecycleStatus"=$2
+          ELSE "lifecycleStatus"='active' AND CASE WHEN $2='restricted' THEN status='active' AND NOT "canUsePlatform" ELSE status=$2 END END))
+        AND ($3='' OR role=$3)`;
+      const values=[input.search?.trim()??'',input.status??'',input.role??''];
+      const counts=(await query<{total:number}>(`WITH directory AS (${directory}) SELECT count(*)::int total FROM directory ${filter}`,values))!.rows[0];
+      const page=Math.min(input.page??1,Math.max(1,Math.ceil(counts.total/pageSize)));
+      const items=(await query(`WITH directory AS (${directory}) SELECT * FROM directory ${filter} ORDER BY "createdAt" DESC,id DESC LIMIT $4 OFFSET $5`,[...values,pageSize,(page-1)*pageSize]))!.rows;
+      const summary=(await query(`WITH directory AS (${directory}) SELECT count(*)::int total,
+        count(*) FILTER(WHERE "lifecycleStatus"='active' AND status='active' AND "canUsePlatform")::int available,
+        count(*) FILTER(WHERE "lifecycleStatus"='active' AND status='active' AND "canUsePlatform" AND "canGenerateVideo")::int generating,
+        count(*) FILTER(WHERE role='platform_admin')::int administrators FROM directory`))!.rows[0];
+      return ok(request,{items,total:counts.total,page,pageSize,summary});
+    }
     const result = await query(`SELECT ${userFields}
       FROM users u
       LEFT JOIN user_access_policies p ON p.user_id=u.id
@@ -140,6 +161,7 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance) {
         type: 'object', additionalProperties: false,
         properties: {
           status: { type: 'string', enum: ['active', 'suspended'] },
+          reason: {type:'string',minLength:1,maxLength:500}, confirmTakeover:{type:'boolean'}, commandKey:uuidSchema,
           canUsePlatform: { type: 'boolean' },
           canGenerateVideo: { type: 'boolean' },
           // Keep null intact so the admin UI can clear the quota and restore unlimited generation.
@@ -151,36 +173,7 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance) {
   }, async (request) => {
     const actor = await platformUser(request);
     const body = request.body ?? {};
-    if (request.params.userId === actor.id && (body.status === 'suspended' || body.canUsePlatform === false)) {
-      throw new HttpError(400, 'ADMIN_SELF_DISABLE_DENIED', '不能停用当前管理员账号');
-    }
-    const updated = await withTransaction(async (client) => {
-      await client.query('SELECT pg_advisory_xact_lock(86718672)');
-      if(body.status==='suspended'||body.canUsePlatform===false) await protectLastAdmin(client,request.params.userId);
-      const found = await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [request.params.userId]);
-      if (!found.rowCount) throw new HttpError(404, 'USER_NOT_FOUND', '用户不存在');
-      await client.query(`INSERT INTO user_access_policies(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING`, [request.params.userId]);
-      const result = await client.query(`UPDATE user_access_policies SET
-        status=COALESCE($2, status),
-        can_use_platform=COALESCE($3, can_use_platform),
-        can_generate_video=COALESCE($4, can_generate_video),
-        video_generation_limit=CASE WHEN $5::boolean THEN $6::integer ELSE video_generation_limit END,
-        video_generation_used=COALESCE($7, video_generation_used), updated_at=now()
-        WHERE user_id=$1 RETURNING user_id`, [
-          request.params.userId,
-          body.status ?? null,
-          body.canUsePlatform ?? null,
-          body.canGenerateVideo ?? null,
-          Object.prototype.hasOwnProperty.call(body, 'videoGenerationLimit'),
-          body.videoGenerationLimit ?? null,
-          body.videoGenerationUsed ?? null,
-        ]);
-      if (body.status === 'suspended' || body.canUsePlatform === false) {
-        await client.query('UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [request.params.userId]);
-      }
-      await audit(client, actor.workspaceId, actor.id, 'admin.user_policy.update', 'user', request.params.userId, request.requestId);
-      return result.rows[0];
-    });
+    const updated = await changeAccountPolicy(actor.id, request.params.userId, body, request.requestId);
     return ok(request, { ...(await getUser(updated.user_id)), updated: true });
   });
 

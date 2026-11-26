@@ -8,6 +8,7 @@ import { GenerationTasksPage } from './GenerationTasksPage';
 import type { GenerationVersion, GenerationTask } from '../../features/workspace/types';
 import { fissionBatchApi } from '../../services/fission-batch-api';
 import { generationShotRetry } from '../../services/generation-shot-retry';
+vi.mock('./GenerationOutputSummary',()=>({GenerationOutputSummary:()=>null}));
 
 const reviewApi=vi.hoisted(()=>({get:vi.fn(),save:vi.fn()}));
 vi.mock('../appeals/AppealEntry',()=>({AppealEntry:()=>null}));
@@ -130,7 +131,7 @@ describe('GenerationTasksPage', () => {
     const client = createClient();
     renderPage(client);
     await screen.findByText('t1');
-    expect(screen.getByText('queued')).toBeInTheDocument();
+    expect(screen.getByText('排队中', {selector: 'span.tag'})).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '撤销' }));
     await waitFor(() => expect(client.generationTasks.cancel).toHaveBeenCalledWith('t1'));
   });
@@ -141,7 +142,7 @@ describe('GenerationTasksPage', () => {
     });
     renderPage(client);
     await screen.findByText('t1');
-    expect(screen.getByText('failed')).toBeInTheDocument();
+    expect(screen.getByText('失败', {selector: 'span.tag'})).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() => expect(client.generationTasks.retry).toHaveBeenCalledWith('t1'));
   });
@@ -152,7 +153,8 @@ describe('GenerationTasksPage', () => {
       videoAttempt: { model: 'old-video-model', sourceName: '视频连接', sourceRevision: 3, stage: 'submit', httpStatus: 403, upstreamRequestId: 'req-attempt-123' },
       videoConfigurationUpdated: true,
     }]) }));
-    expect(await screen.findByText(/视频模型：old-video-model/)).toHaveTextContent('视频连接 · v3 · 阶段：提交 · HTTP 403 · 请求号 req-attempt-123');
+    await screen.findByRole('alert');
+    expect(screen.queryByText(/old-video-model|req-attempt-123/)).not.toBeInTheDocument();
     expect(screen.getByText('此错误发生后视频配置已有更新，历史失败不代表新配置的执行结果。')).toBeVisible();
   });
 
@@ -247,11 +249,12 @@ describe('GenerationTasksPage', () => {
     expect(screen.getByText('t1')).toBeInTheDocument();
   });
 
-  it('keeps complete task IDs in the error list', async () => {
+  it('shows a safe summary instead of technical errors in the error list', async () => {
     const id = '219570b1-8538-43c5-b658-14d6fc904c9f';
     renderPage(createClient({ list: vi.fn().mockResolvedValue([{ ...task, id, status: 'failed', errorMessage: '生成失败' }]) }));
     const alert = await screen.findByRole('alert');
-    expect(within(alert).getByText(id)).toHaveClass('generation-error-id');
+    expect(within(alert).queryByText(id)).not.toBeInTheDocument();
+    expect(within(alert).getByText(/任务未完成/)).toBeVisible();
   });
 
   it('hides model, prompt and cost columns in the task list without leaving empty cells', async () => {
@@ -259,7 +262,7 @@ describe('GenerationTasksPage', () => {
     await screen.findByText('t1');
     const table = screen.getByRole('table');
     expect(within(table).getAllByRole('columnheader').map(header => header.textContent)).toEqual([
-      '任务 ID', '类型', '状态', '进度', '输出资产', '更新时间', '操作',
+      '商品 / 视频', '类型', '状态', '进度', '结果', '更新时间', '操作',
     ]);
     expect(within(table).getAllByRole('row')[1].children).toHaveLength(7);
     for (const text of ['private-provider', 'private-generation-model', 'private-prompt', '12.34 CNY']) {

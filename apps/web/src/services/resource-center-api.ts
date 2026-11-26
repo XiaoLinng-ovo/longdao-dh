@@ -20,7 +20,7 @@ export interface ResourceItem {
 }
 export interface ResourceFilters {
   category: ResourceCategory; q?: string; source?: ResourceSource; status?: ResourceStatus;
-  productId?: string; snapshotId?:string; from?: string; to?: string; sort?: 'newest' | 'oldest'; visibility?:'visible'|'hidden';
+  productId?: string; snapshotId?:string; generationTaskId?:string; from?: string; to?: string; sort?: 'newest' | 'oldest'; visibility?:'visible'|'hidden';
 }
 export type SnapshotDetail = ProductSelectionSnapshot & {items:{id:string;productId:string|null;
   productSnapshot:{title:string;imageSourceUrl?:string|null;external_id?:string;[key:string]:unknown};slot:string;
@@ -28,12 +28,12 @@ export type SnapshotDetail = ProductSelectionSnapshot & {items:{id:string;produc
 export interface ResourcePage { items: ResourceItem[]; total: number; pageInfo: { hasMore: boolean; nextCursor: string | null } }
 export interface ResourceSummary { categories: Record<ResourceCategory, number>; total: number }
 export interface ResourceArchiveHealth {
-  generation: { tasks:number; missingSources:number; exhaustedTasks:number };
+  generation: { tasks:number; missingSources:number; exhaustedTasks:number; missingOutputTasks?:number };
   snapshots: { snapshots:number; failed:number; missing:number; pending:number };
   checkedAt:string;
 }
 export interface GenerationArchiveIssue {
-  id:string; status:string; createdAt:string; missingSources:number; recoveryEvents:number; recoveryExhausted:boolean; attempts:number;
+  id:string; status:string; createdAt:string; missingSources:number; recoveryEvents:number; recoveryExhausted:boolean; attempts:number; outputMissing?:boolean;
 }
 export interface SnapshotArchiveIssue { id:string; name:string; createdAt:string; failed:number; missing:number; pending:number }
 export interface ArchiveIssuePage { items:(GenerationArchiveIssue|SnapshotArchiveIssue)[]; pageInfo:{hasMore:boolean;nextCursor:string|null} }
@@ -93,7 +93,8 @@ export const resourceCenterApi = {
   repairGeneration(id:string,signal?:AbortSignal) {
     return post<{taskId:string;repaired:boolean}>('resource-center/generation/'+encodeURIComponent(id)+'/repair',{},signal);
   },
-  generation(id:string,signal?:AbortSignal){return request<{id:string;status:string;items:ResourceItem[]}>('resource-center/generation/'+encodeURIComponent(id),{signal});},
+  activeGenerations(signal?:AbortSignal){return request<{items:{id:string}[];hasMore:boolean}>('resource-center/active-generations',{signal});},
+  generation(id:string,signal?:AbortSignal){return request<{id:string;status:string;items:ResourceItem[];savedCount?:number;outputState?:'saved'|'pending'|'unavailable'|'missing'|'none'|'expired'}>('resource-center/generation/'+encodeURIComponent(id),{signal});},
   manage(ids:string[],action:'hide'|'restore',signal?:AbortSignal){return post<{succeeded:string[];failed:{id:string;code:string}[]}>('resource-center/manage',{ids,action},signal);},
   rename(id:string,title:string,signal?:AbortSignal){return request<{id:string;title:string}>('resource-center/items/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({title}),signal});},
   snapshots(page=1,signal?:AbortSignal) {return request<{items:ProductSelectionSnapshot[];total:number}>('selection-snapshots?mine=true&page='+page+'&pageSize=20',{signal});},

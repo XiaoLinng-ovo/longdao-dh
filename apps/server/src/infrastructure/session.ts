@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
-import { query } from './postgres.js';
+import { query, withTransaction } from './postgres.js';
+import { HttpError } from './http.js';
+import { assertClosureLedgerAccess } from './account-closure-access.js';
 
 export type SessionUser = { id: string; email: string; displayName: string; workspaceId: string | null; organizationId: string | null; organizationName: string | null; organizationStatus: string | null; membershipStatus: string | null; membershipRole: string | null; isPlatformAdmin: boolean; role: string | null; status: string; canUsePlatform: boolean; canGenerateVideo: boolean; videoGenerationLimit: number | null; videoGenerationUsed: number };
 
@@ -55,11 +57,12 @@ export async function getSessionUser(request: FastifyRequest): Promise<SessionUs
        LEFT JOIN workspaces w ON w.id=s.workspace_id
        LEFT JOIN organizations o ON o.id=w.organization_id
        LEFT JOIN user_access_policies p ON p.user_id = u.id
-      WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`,
+      WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.lifecycle_status='active'`,
     [hashToken(token)],
   );
   const user = result?.rows[0];
   if (!user || user.status !== 'active' || !user.canUsePlatform) return null;
+  await assertClosureLedgerAccess(user.id);
   const hasWorkspace = user.membershipStatus === 'active' && user.organizationStatus === 'active'
     && Boolean(user.membershipRole) && (user.membershipRole !== 'platform_admin' || user.isPlatformAdmin);
   if (hasWorkspace) return user;
@@ -77,10 +80,18 @@ export async function getSessionUser(request: FastifyRequest): Promise<SessionUs
 export async function createSession(userId: string, workspaceId: string | null) {
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 24 * 7);
-  await query(
-    `INSERT INTO sessions (user_id, workspace_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)`,
-    [userId, workspaceId, hashToken(token), expiresAt],
-  );
+  await withTransaction(async client => {
+    await client.query('SELECT pg_advisory_xact_lock(86718672)');
+    await assertClosureLedgerAccess(userId, client);
+    const allowed = await client.query(
+      `SELECT 1 FROM users u LEFT JOIN user_access_policies p ON p.user_id=u.id WHERE u.id=$1
+        AND u.lifecycle_status='active' AND COALESCE(p.status,'active')='active' AND COALESCE(p.can_use_platform,true)
+        AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM memberships m JOIN workspaces w ON w.id=m.workspace_id
+          JOIN organizations o ON o.id=w.organization_id WHERE m.user_id=u.id AND m.workspace_id=$2 AND m.status='active' AND o.status='active'))
+        FOR UPDATE OF u`,[userId,workspaceId]);
+    if (!allowed.rowCount) throw new HttpError(403,'ACCOUNT_UNAVAILABLE','账号或企业状态已变化，请重新登录');
+    await client.query('INSERT INTO sessions(user_id,workspace_id,token_hash,expires_at) VALUES($1,$2,$3,$4)',[userId,workspaceId,hashToken(token),expiresAt]);
+  });
   return { token, expiresAt };
 }
 

@@ -11,6 +11,7 @@ import { imageGroupProjection, registerImageSimilarityRoutes, updateImageGroupSt
 import {updateVideoGroupState} from './resource-video-identity.js';
 import {readVideoCover} from './resource-video-presentation.js';
 import {resourceRetentionDays} from './resource-retention.js';
+import {generationVideoSql, readyGenerationVideoSql} from './resource-generation-outputs.js';
 
 // All three read endpoints use this permission projection. A library relationship never grants media access.
 export const resourceProjection = `${validResourceSources}, personal_sources AS (
@@ -30,7 +31,7 @@ export const resourceProjection = `${validResourceSources}, personal_sources AS 
     (SELECT max(gv.version) FROM generation_versions gv WHERE gv.task_id=gt.id AND i.asset_id=ANY(gv.output_asset_ids)) AS "generationVersion",
     us.hidden_at AS "hiddenAt",gt.status AS "taskStatus",gt.progress AS progress,
     gt.provider_result->'metadata'->'progressInfo' AS "progressInfo",
-    gt.error_message AS "taskError",fb.id AS "batchId",CASE WHEN fb.id IS NOT NULL THEN bt.item_id END AS "batchItemId",
+    NULL::text AS "taskError",fb.id AS "batchId",CASE WHEN fb.id IS NOT NULL THEN bt.item_id END AS "batchItemId",
     fb.recreation_session_id AS "recreationSessionId",bt.revision,
     CASE WHEN v.workspace_id=$1 THEN v.product_id WHEN ps.own_generation THEN gt.product_id ELSE ps.snapshot_product_id::uuid END AS "productId",
     ps.saved_at AS "savedAt",ps.saved_at::text AS cursor_at,i.created_at AS "createdAt",ps.source_types,ps.sources,
@@ -46,6 +47,8 @@ export const resourceProjection = `${validResourceSources}, personal_sources AS 
       WHEN a.deleted_at IS NOT NULL OR a.status='deleted' OR object_check.status IN ('missing','size-mismatch')
         OR (i.category='image' AND image_fp.object_available=false AND COALESCE(object_check.status,'')<>'present') THEN 'unavailable'
       WHEN a.status='rejected' THEN 'failed'
+      WHEN i.generation_task_id IS NOT NULL AND a.metadata->'mediaValidation' IS NOT NULL
+        AND COALESCE(a.metadata->'mediaValidation'->>'status','')<>'passed' THEN 'unavailable'
       WHEN a.status IN ('scanning','transcoding') THEN 'processing'
       WHEN COALESCE(a.metadata->>'requiresIngest','false')='true' THEN 'pending'
       WHEN a.status='ready' AND a.byte_size>0 THEN 'ready'
@@ -62,17 +65,13 @@ export const resourceProjection = `${validResourceSources}, personal_sources AS 
   LEFT JOIN generation_tasks gt ON gt.id=i.generation_task_id AND gt.workspace_id=$1 AND gt.created_by=$2
   LEFT JOIN fission_batch_tasks bt ON bt.task_id=gt.id AND bt.workspace_id=$1
   LEFT JOIN fission_batches fb ON fb.id=bt.batch_id AND fb.workspace_id=$1 AND fb.created_by=$2 AND fb.deleted_at IS NULL
-  WHERE i.workspace_id=$1 AND (i.asset_id IS NOT NULL OR i.generation_task_id IS NULL
-    OR NOT EXISTS(SELECT 1 FROM resource_items output JOIN resource_item_sources os ON os.resource_id=output.id
-      WHERE output.workspace_id=$1 AND output.generation_task_id=i.generation_task_id AND output.asset_id IS NOT NULL
-        AND os.user_id=$2 AND os.source_type='generation' AND os.revoked_at IS NULL
-        AND EXISTS(SELECT 1 FROM assets final WHERE final.id=output.asset_id AND final.deleted_at IS NULL
-          AND (final.id=gt.output_asset_id OR EXISTS(SELECT 1 FROM generation_versions gv WHERE gv.task_id=gt.id AND final.id=ANY(gv.output_asset_ids))))))
+  WHERE i.workspace_id=$1 AND (i.generation_task_id IS NULL
+    OR (i.asset_id IS NOT NULL AND ${generationVideoSql()}))
 )${imageGroupProjection}`;
 const projection=resourceProjection;
 
 type Filters = {
-  category?: string; q?: string; source?: string; status?: string; productId?: string; snapshotId?: string; visibility?:'visible'|'hidden';
+  category?: string; q?: string; source?: string; status?: string; productId?: string; snapshotId?: string; generationTaskId?:string; visibility?:'visible'|'hidden';
   from?: string; to?: string; sort?: 'newest' | 'oldest'; cursor?: string; pageSize?: number;
 };
 type ItemRow = Record<string,unknown> & {id:string; cursor_at:string; status:string; source_types:string[]};
@@ -81,7 +80,7 @@ const querySchema = { type:'object',additionalProperties:false,properties:{
   category:{type:'string',enum:['image','video','ai-video']}, q:{type:'string',maxLength:200},
   source:{type:'string',enum:sourceTypes},status:{type:'string',enum:['ready','pending','processing','failed','cancelled','unavailable']},
   visibility:{type:'string',enum:['visible','hidden']},
-  productId:uuidSchema,snapshotId:uuidSchema,from:{type:'string',format:'date-time'},to:{type:'string',format:'date-time'},
+  productId:uuidSchema,snapshotId:uuidSchema,generationTaskId:uuidSchema,from:{type:'string',format:'date-time'},to:{type:'string',format:'date-time'},
   sort:{type:'string',enum:['newest','oldest']},cursor:{type:'string',maxLength:1024},pageSize:{type:'integer',minimum:1,maximum:100},
 } };
 
@@ -106,6 +105,7 @@ function filterSql(filters:Filters,values:unknown[]) {
   if(filters.category) clauses.push('category='+param(filters.category));
   if(filters.q?.trim()) clauses.push('position(lower('+param(filters.q.trim())+') in lower(title))>0');
   if(filters.status) clauses.push('status='+param(filters.status));
+  if(filters.generationTaskId)clauses.push(`EXISTS(SELECT 1 FROM jsonb_array_elements(sources) gs WHERE gs->>'type'='generation' AND gs->>'id'=${param(filters.generationTaskId)})`);
   if(filters.source||filters.productId||filters.snapshotId){
     const predicates:string[]=[];
     if(filters.source)predicates.push("s->>'type'="+param(filters.source));
@@ -146,6 +146,15 @@ export async function registerResourceCenterRoutes(app:FastifyInstance) {
   registerResourceHealthRoutes(app);
   registerResourceObjectRoutes(app);
   registerImageSimilarityRoutes(app,projection,publicItem);
+  app.get('/api/v1/resource-center/active-generations',async request=>{
+    const user=await workspaceUser(request);
+    return ok(request,await readOnly(async client=>{
+      const result=await client.query<{id:string}>(`SELECT id FROM generation_tasks
+        WHERE workspace_id=$1 AND created_by=$2 AND task_type IN ('product-video','batch-fission')
+          AND status IN ('queued','running') ORDER BY created_at DESC,id DESC LIMIT 65`,[user.workspaceId,user.id]);
+      return {items:result.rows.slice(0,64),hasMore:result.rows.length>64};
+    }));
+  });
   app.post<{Body:{ids:string[]}}>('/api/v1/resource-center/asset-status',{schema:{body:{type:'object',additionalProperties:false,required:['ids'],
     properties:{ids:{type:'array',minItems:1,maxItems:100,uniqueItems:true,items:uuidSchema}}}}},async request=>{
     const user=await workspaceUser(request);
@@ -201,7 +210,24 @@ export async function registerResourceCenterRoutes(app:FastifyInstance) {
       const items=await client.query<ItemRow>(projection+` SELECT * FROM visible WHERE ("generationTaskId"=$4 OR EXISTS(
         SELECT 1 FROM jsonb_array_elements(sources) s WHERE s->>'type'='generation' AND s->>'id'=$4::text)) AND "hiddenAt" IS NULL AND status='ready'`,
         [...parameters(user.workspaceId,user.id),task.id]);
-      return {...task,items:items.rows.map(publicItem)};
+      const outputs=(await client.query<{ready:number;total:number;expired:number}>(`SELECT
+        count(*) FILTER(WHERE ${readyGenerationVideoSql()})::int AS ready,count(*)::int AS total,
+        count(*) FILTER(WHERE EXISTS(SELECT 1 FROM resource_item_sources s JOIN resource_items r ON r.id=s.resource_id
+          WHERE s.workspace_id=$1 AND s.user_id=$3 AND r.asset_id=a.id AND s.source_type='generation'
+          GROUP BY s.resource_id HAVING min(s.created_at)+interval '${resourceRetentionDays} days'<=now()))::int AS expired
+        FROM generation_tasks t JOIN assets a ON a.workspace_id=t.workspace_id
+          AND (a.id=t.output_asset_id OR EXISTS(SELECT 1 FROM generation_versions v WHERE v.task_id=t.id AND a.id=ANY(v.output_asset_ids)))
+        WHERE t.workspace_id=$1 AND t.id=$2 AND ${generationVideoSql()}`,[user.workspaceId,task.id,user.id])).rows[0];
+      const saved=(await client.query<{count:number}>(projection+` SELECT count(DISTINCT ra.id)::int AS count FROM visible
+        CROSS JOIN LATERAL unnest("assetIds") asset JOIN assets ra ON ra.id=asset AND ra.workspace_id=$1
+        WHERE ${readyGenerationVideoSql('ra')} AND EXISTS(SELECT 1 FROM generation_tasks t WHERE t.id=$4
+          AND (t.output_asset_id=ra.id OR EXISTS(SELECT 1 FROM generation_versions gv WHERE gv.task_id=t.id AND ra.id=ANY(gv.output_asset_ids))))
+        AND ("generationTaskId"=$4 OR EXISTS(
+          SELECT 1 FROM jsonb_array_elements(sources) s WHERE s->>'type'='generation' AND s->>'id'=$4::text))`,
+        [...parameters(user.workspaceId,user.id),task.id])).rows[0].count;
+      const outputState=saved>0&&saved>=outputs.ready?'saved':outputs.expired>0&&outputs.expired>=outputs.ready?'expired':
+        outputs.ready>0?'pending':outputs.total>0?'unavailable':task.status==='succeeded'?'missing':'none';
+      return {...task,items:items.rows.map(publicItem),savedCount:saved,outputState};
     }));
   });
   app.get<{Querystring:Filters}>('/api/v1/resource-center/items',{schema:{querystring:querySchema}},async request=>{

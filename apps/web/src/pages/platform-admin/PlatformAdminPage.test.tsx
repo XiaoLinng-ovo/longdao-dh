@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router-dom';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { focusManager } from '@tanstack/react-query';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -5,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlatformAdminPage } from './PlatformAdminPage';
 import type { PlatformAiCapability, PlatformAiCapabilityConfig, PlatformAiCapabilityInput } from '../../features/workspace/types';
 
+vi.mock('./AccountGovernance',()=>({AccountGovernance:()=>null}));
+vi.mock('./TaskDiagnostics',()=>({TaskDiagnostics:()=>null}));
 const allocateCredits = vi.hoisted(() => vi.fn());
 vi.mock('../../services/billing-api', () => ({ billingRequest: allocateCredits }));
 
@@ -14,6 +17,8 @@ vi.mock('../../services/data/platform-data-client', () => ({ platformDataClient:
 describe('platform administration controls', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
+    HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');};
     allocateCredits.mockResolvedValue({ created: true });
     api.users.list.mockResolvedValue([{ id: 'user-1', email: 'direct@example.test', displayName: 'Direct user', role: 'brand_operator', createdAt: '2026-10-25T00:00:00Z', status: 'active', canUsePlatform: true, canGenerateVideo: true, videoGenerationLimit: 5, videoGenerationUsed: 2 }]);
     api.users.update.mockImplementation(async (id, input) => {
@@ -34,7 +39,7 @@ describe('platform administration controls', () => {
 
   async function page(model = '') {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-    render(<QueryClientProvider client={client}><PlatformAdminPage /></QueryClientProvider>);
+    render(<MemoryRouter><QueryClientProvider client={client}><PlatformAdminPage /></QueryClientProvider></MemoryRouter>);
     await screen.findByRole('button', { name: '查看 direct@example.test' });
     await waitFor(() => expect(screen.getByLabelText('模型')).toHaveValue('shared-model'));
     if (model) fireEvent.change(screen.getByLabelText('配置用途'), { target: { value: model } });
@@ -81,7 +86,7 @@ describe('platform administration controls', () => {
   it('shows configuration errors and prevents overwriting unloaded data', async () => {
     api.aiConfig.get.mockRejectedValue(new Error('Config unavailable'));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={client}><PlatformAdminPage /></QueryClientProvider>);
+    render(<MemoryRouter><QueryClientProvider client={client}><PlatformAdminPage /></QueryClientProvider></MemoryRouter>);
     expect(await screen.findByRole('alert')).toHaveTextContent('Config unavailable');
     fireEvent.change(screen.getByLabelText('配置用途'), { target: { value: 'fallback' } });
     expect(screen.getByRole('button', { name: '保存配置' })).toBeDisabled();
@@ -276,7 +281,7 @@ describe('platform administration controls', () => {
     await page();
     fireEvent.click(screen.getByRole('tab', { name: '权限与额度' }));
     const table = within(screen.getByRole('region', { name: '用户权限列表' }));
-    fireEvent.change(screen.getByLabelText('direct@example.test 状态'), { target: { value: 'suspended' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'direct@example.test 视频生成' }));
     fireEvent.change(screen.getByLabelText('筛选账号状态'), { target: { value: 'active' } });
     expect(table.queryByText('agency@example.test')).not.toBeInTheDocument();
     expect(table.getByText('direct@example.test')).toBeVisible();
@@ -290,7 +295,7 @@ describe('platform administration controls', () => {
     expect(table.queryByText('agency@example.test')).not.toBeInTheDocument();
     expect(table.getByText('admin@example.test')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
-    expect(screen.getByLabelText('direct@example.test 状态')).toHaveValue('suspended');
+    expect(screen.getByRole('checkbox', {name:'direct@example.test 视频生成'})).not.toBeChecked();
     expect(api.users.update).not.toHaveBeenCalled();
   });
 
@@ -337,48 +342,41 @@ describe('platform administration controls', () => {
     api.users.list.mockResolvedValue([first, { ...first, id: 'user-2', email: 'second@example.test' }]);
     await page();
     fireEvent.click(screen.getByRole('button', { name: '编辑权限与额度' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: 'direct@example.test 平台访问' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'direct@example.test 视频生成' }));
     fireEvent.click(screen.getByRole('button', { name: '查看 second@example.test' }));
-    expect(screen.getByLabelText('second@example.test 平台访问')).toBeChecked();
+    expect(screen.getByLabelText('second@example.test 视频生成')).toBeChecked();
     fireEvent.click(screen.getByRole('checkbox', { name: 'second@example.test 视频生成' }));
     fireEvent.click(screen.getByRole('button', { name: '关闭用户详情' }));
     expect(screen.queryByRole('complementary', { name: '用户详情' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '查看 direct@example.test' }));
-    expect(screen.getByLabelText('direct@example.test 平台访问')).not.toBeChecked();
+    expect(screen.getByLabelText('direct@example.test 视频生成')).not.toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: '放弃修改' }));
-    expect(screen.getByLabelText('direct@example.test 平台访问')).toBeChecked();
+    expect(screen.getByLabelText('direct@example.test 视频生成')).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: '查看 second@example.test' }));
     expect(screen.getByRole('checkbox', { name: 'second@example.test 视频生成' })).not.toBeChecked();
     expect(api.users.update).not.toHaveBeenCalled();
   });
 
-  it('updates saved list state and statistics without treating a draft as committed', async () => {
+  it('updates persisted account state only after explicit disable confirmation', async () => {
     await page();
-    fireEvent.click(screen.getByRole('tab', { name: '权限与额度' }));
-    const table = within(screen.getByRole('region', { name: '用户权限列表' }));
-    const stat = screen.getByText('可用账号').closest('div')!;
-    expect(stat).toHaveTextContent('1');
-    fireEvent.change(screen.getByLabelText('direct@example.test 状态'), { target: { value: 'suspended' } });
+    const table=within(screen.getByRole('region',{name:'用户权限列表'}));
+    fireEvent.click(screen.getByRole('button',{name:'停用账号'}));
     expect(table.getByText('启用')).toBeVisible();
-    expect(screen.getByText('未保存')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    await screen.findByText('权限与额度已保存');
-    expect(table.getByText('已暂停')).toBeVisible();
-    expect(table.getByText('企业时长订阅')).toBeVisible();
-    expect(stat).toHaveTextContent('0');
-    expect(screen.queryByText('未保存')).not.toBeInTheDocument();
+    expect(api.users.update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'确认停用账号'}));
+    await waitFor(()=>expect(table.getByText('已停用')).toBeVisible());
+    expect(screen.getByText('可用账号').closest('div')).toHaveTextContent('0');
+    expect(api.users.update).toHaveBeenCalledWith('user-1',expect.objectContaining({status:'suspended',reason:'安全风险',commandKey:expect.any(String)}));
   });
 
-  it('retains edits and persisted state on a rejected policy update', async () => {
+  it('retains the disable dialog and persisted state after an error', async () => {
     api.users.update.mockRejectedValue(new Error('不能停用当前管理员账号'));
     await page();
-    fireEvent.click(screen.getByRole('tab', { name: '权限与额度' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: 'direct@example.test 平台访问' }));
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('不能停用当前管理员账号');
-    expect(screen.getByLabelText('direct@example.test 平台访问')).not.toBeChecked();
-    expect(within(screen.getByRole('region', { name: '用户权限列表' })).getByText('启用')).toBeVisible();
-    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button',{name:'停用账号'}));
+    fireEvent.click(screen.getByRole('button',{name:'确认停用账号'}));
+    await waitFor(()=>expect(screen.getAllByRole('alert').some(item=>item.textContent?.includes('不能停用当前管理员账号'))).toBe(true));
+    expect(within(screen.getByRole('region',{name:'用户权限列表'})).getByText('启用')).toBeVisible();
+    expect(screen.getByRole('button',{name:'确认停用账号'})).toBeEnabled();
   });
 
   it('searches user IDs and filters restricted accounts using persisted policies', async () => {
@@ -409,7 +407,7 @@ describe('platform administration controls', () => {
   it('shows an empty directory without inventing an account', async () => {
     api.users.list.mockResolvedValue([]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={client}><PlatformAdminPage /></QueryClientProvider>);
+    render(<MemoryRouter><QueryClientProvider client={client}><PlatformAdminPage /></QueryClientProvider></MemoryRouter>);
     expect(await screen.findByText('暂无注册用户')).toBeVisible();
     expect(screen.queryByRole('complementary', { name: '用户详情' })).not.toBeInTheDocument();
   });

@@ -57,7 +57,10 @@ test('enterprise identity, invitation, AI and speech boundaries', { skip: !proce
       await call('POST','/api/auth/login',{email:`platform-${platform}@example.test`,password:'Platform-Test-Password-123',workspaceId:a.workspaceId},403,'WORKSPACE_ACCESS_DENIED');
       assert.equal((await call('POST','/api/auth/login',{email:`platform-${platform}@example.test`,password:'Platform-Test-Password-123'})).workspaceId,null);
       await call('GET','/api/v1/enterprise',undefined,403,'WORKSPACE_ACCESS_DENIED');
+      await assert.rejects(createSession(platform,a.workspaceId),{code:'ACCOUNT_UNAVAILABLE'});
+      await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'brand_operator')",[platform,a.workspaceId]);
       const stale=(await createSession(platform,a.workspaceId)).token;
+      await query('DELETE FROM memberships WHERE user_id=$1 AND workspace_id=$2',[platform,a.workspaceId]);
       token=stale;
       const me=await call('GET','/api/auth/me');
       assert.equal(me.workspaceId,null);assert.equal(me.organizationId,null);assert.equal(me.organizationName,null);
@@ -160,7 +163,7 @@ test('enterprise identity, invitation, AI and speech boundaries', { skip: !proce
       token = employee.token;
       assert.equal((await call('GET', '/api/v1/enterprise')).id, a.id);
       token = platformToken;
-      await call('PATCH', `/api/v1/platform/accounts/${adminA.id}`, { status: 'suspended' }, 409, 'LAST_ENTERPRISE_ADMIN');
+      await call('PATCH', `/api/v1/platform/accounts/${adminA.id}`, { status: 'suspended', reason: '安全风险' }, 409, 'LAST_ENTERPRISE_ADMIN');
       await call('PATCH', `/api/v1/platform/enterprises/${a.id}`, { status: 'suspended' });
       token = adminA.token;
       await call('GET', '/api/v1/enterprise', undefined, 401);

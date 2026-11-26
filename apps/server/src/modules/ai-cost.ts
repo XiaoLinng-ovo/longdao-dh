@@ -1,17 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { query } from '../infrastructure/postgres.js';
-import { workspaceUser } from '../infrastructure/http.js';
-import { ok } from '../types.js';
-
-type CostRow = {
-  provider: string | null;
-  model: string | null;
-  prompt_version: string | null;
-  tasks: string;
-  succeeded: string;
-  failed: string;
-  cost: string;
-};
+import { platformUser, HttpError } from '../infrastructure/http.js';
 
 export function asNumber(value: unknown): number {
   if (value === null || value === undefined) return 0;
@@ -43,37 +31,7 @@ export function summarizeAiCost(items: AiCostItem[]) {
 
 export async function registerAiCostRoutes(app: FastifyInstance) {
   app.get('/api/v1/analytics/ai-cost', async (request) => {
-    const user = await workspaceUser(request);
-    const result = await query<CostRow>(
-      `SELECT coalesce(provider,'(default)') AS provider,
-              coalesce(model,'(default)') AS model,
-              coalesce(prompt_version,'') AS prompt_version,
-              count(*)::text AS tasks,
-              count(*) FILTER (WHERE status='succeeded')::text AS succeeded,
-              count(*) FILTER (WHERE status='failed')::text AS failed,
-              coalesce(sum(cost_amount),0)::text AS cost
-         FROM generation_tasks
-        WHERE workspace_id=$1
-        GROUP BY provider, model, prompt_version
-        ORDER BY cost DESC, tasks DESC`,
-      [user.workspaceId],
-    );
-    const items: AiCostItem[] = (result?.rows ?? []).map((row) => ({
-      provider: row.provider ?? '(default)',
-      model: row.model ?? '(default)',
-      promptVersion: row.prompt_version || null,
-      tasks: asNumber(row.tasks),
-      succeeded: asNumber(row.succeeded),
-      failed: asNumber(row.failed),
-      costAmount: asNumber(row.cost),
-      costCurrency: 'CNY',
-    }));
-    const summary = summarizeAiCost(items);
-    return ok(request, {
-      workspaceId: user.workspaceId,
-      generatedAt: new Date().toISOString(),
-      summary,
-      items,
-    });
+    await platformUser(request);
+    throw new HttpError(410, 'AI_COST_REPORT_RETIRED', '未经核实的成本统计已下线，请以可核验的服务商账单为准');
   });
 }

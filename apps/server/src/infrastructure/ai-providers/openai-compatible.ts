@@ -226,8 +226,6 @@ export class OpenAiCompatibleProvider implements AiProvider {
         }
 
         const structured = extractStructuredContent(content);
-        const usage = isRecord(json.usage) ? json.usage : {};
-        const totalTokens = typeof usage.total_tokens === 'number' ? usage.total_tokens : 0;
         const outputReferences: Record<string, unknown> = {
           text: content,
           content,
@@ -252,8 +250,6 @@ export class OpenAiCompatibleProvider implements AiProvider {
             durationMs: Date.now() - startedAt,
           },
           providerRequestId: typeof json.id === 'string' ? json.id : undefined,
-          costAmountNumber: totalTokens > 0 ? Number(((totalTokens / 1000) * 0.002).toFixed(6)) : 0,
-          costCurrency: 'CNY',
           rawResponse: json,
         };
       } catch (error) {

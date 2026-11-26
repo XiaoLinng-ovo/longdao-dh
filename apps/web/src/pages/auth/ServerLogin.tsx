@@ -224,7 +224,7 @@ export function ServerLogin({ initialMode = 'login' }: { initialMode?: AuthMode 
               </button>
             </span>
           </label>
-          {!isRegister && <a className="login-forgot-password" href="/forgot-password">忘记密码？</a>}
+          {!isRegister && <><a className="login-forgot-password" href="/forgot-password">忘记密码？</a><a className="login-forgot-password" href="/account-closure/request">申请注销账号</a></>}
           {isRegister && (
             <label>
               <span>确认密码</span>

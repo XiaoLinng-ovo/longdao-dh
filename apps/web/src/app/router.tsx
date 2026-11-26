@@ -1,3 +1,4 @@
+import { AccountClosureResult, AccountClosureRequest } from '../pages/enterprise/CloseAccountButton';
 import { OperationProgress } from '../components/OperationProgress';
 import { advertisingEnabled, isHiddenModulePath } from './module-visibility';
 import { lazy, useEffect } from 'react';
@@ -25,7 +26,7 @@ const MessageCenter=lazy(()=>import('../pages/appeals/MessageCenter').then(m=>({
 const CreationHistoryPage = lazy(() => import('../pages/creation-history/CreationHistoryPage').then(module => ({ default: module.CreationHistoryPage })));
 const CampaignPerformancePage = lazy(() => import('../pages/campaign-performance/CampaignPerformancePage').then(module => ({ default: module.CampaignPerformancePage })));
 const WorkflowCenterPage = lazy(() => import('../pages/workflow-center/WorkflowCenterPage').then(module => ({ default: module.WorkflowCenterPage })));
-const ReviewCenterPage = lazy(() => import('../pages/review-center/ReviewCenterPage').then(module => ({ default: module.ReviewCenterPage })));
+const TaskDiagnostics = lazy(() => import('../pages/platform-admin/TaskDiagnostics').then(module => ({ default: module.TaskDiagnostics })));
 const ResourceCenterPage = lazy(() => import('../pages/resource-center/ResourceCenterPage').then(module => ({ default: module.ResourceCenterPage })));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage').then(module => ({ default: module.SettingsPage })));
 const SchemaFormTableDemo = lazy(() => import('../pages/settings/SchemaFormTableDemo').then(module => ({ default: module.SchemaFormTableDemo })));
@@ -72,6 +73,8 @@ export function PlatformRouter() {
     }
   }, [isServerMode, session?.role, setRole, status]);
 
+  if(location.pathname==='/account-closure/request') return <AccountClosureRequest/>;
+  if(location.pathname==='/account-closure') return <AccountClosureResult/>;
   if(location.pathname==='/join-enterprise') return <JoinEnterprisePage/>;
   if (status !== 'authenticated') {
     if (status === 'checking') return <div className="state-page"><OperationProgress title="正在连接服务" detail="正在校验登录会话…" /></div>;
@@ -79,7 +82,9 @@ export function PlatformRouter() {
     return <ServerLogin />;
   }
 
-  if (isServerMode && !session?.workspaceId && !/^\/(appeals|messages|admin\/appeals)(\/|$)/.test(location.pathname) && !['/', '/enterprises', '/platform-billing', '/account'].includes(location.pathname)) {
+  if (isServerMode && !session?.workspaceId && accountRole === 'platform_admin' && location.pathname === '/settings') return <Navigate to="/settings/smtp" replace />;
+  const platformManagement = accountRole === 'platform_admin' && (/^\/platform-admin(\/|$)/.test(location.pathname) || location.pathname === '/review-center' || location.pathname === '/settings/smtp');
+  if (isServerMode && !session?.workspaceId && !platformManagement && !/^\/(appeals|messages|admin\/appeals)(\/|$)/.test(location.pathname) && !['/', '/enterprises', '/platform-billing', '/account', ...(session?.role==='platform_admin'?['/platform-admin']:[])].includes(location.pathname)) {
     return <AppShell role={accountRole} state={state} notify={notify} resetPlatformState={reset}><PermissionDeniedPage /></AppShell>;
   }
 
@@ -133,7 +138,8 @@ export function PlatformRouter() {
       <Route path="/campaign-performance" element={<PermissionGate role={role} permission={PERMISSIONS.analyticsRead}><CampaignPerformancePage /></PermissionGate>} />
       <Route path="/generation-tasks" element={<PermissionGate role={role} permission={PERMISSIONS.contentRead}><GenerationTasksPage /></PermissionGate>} />
       <Route path="/workflow-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><WorkflowCenterPage /></PermissionGate>} />
-      <Route path="/review-center" element={accountRole === 'platform_admin' ? <ReviewCenterPage /> : <PermissionDeniedPage />} />
+      <Route path="/platform-admin/tasks" element={accountRole === 'platform_admin' ? <TaskDiagnostics /> : <PermissionDeniedPage />} />
+      <Route path="/review-center" element={<Navigate to={accountRole === 'platform_admin' ? '/platform-admin/tasks' : '/generation-tasks'} replace />} />
       <Route path="/resource-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><ResourceCenterPage /></PermissionGate>} />
       <Route path="/settings/:section?" element={accountRole==='platform_admin'?<SettingsPage role={accountRole} notify={notify} Card={Card} Status={Status} />:<Navigate to="/account" replace/>} />
       <Route path="/audit" element={<PermissionGate role={role} permission={PERMISSIONS.settingsManage}><AuditLogsPage /></PermissionGate>} />

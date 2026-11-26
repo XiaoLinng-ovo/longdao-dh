@@ -3,7 +3,9 @@ import type { PoolClient } from 'pg';
 import { audit, HttpError, tenantAdmin, workspaceUser, uuidSchema } from '../infrastructure/http.js';
 import { withTransaction } from '../infrastructure/postgres.js';
 import { createSession, getSessionUser, hasSessionCookie, issueCsrfToken, readCsrfCookie } from '../infrastructure/session.js';
+import { verifyPassword } from '../infrastructure/password.js';
 import { ok } from '../types.js';
+import { assertActiveAccount, lifecycleJob } from './account-lifecycle.js';
 
 const nameSchema = { type: 'string', minLength: 1, maxLength: 160, pattern: '.*\\S.*' };
 const body = (properties: Record<string, unknown>, required: string[]) => ({ type: 'object', additionalProperties: false, properties, required });
@@ -50,7 +52,7 @@ export function registerEnterpriseSelfServiceRoutes(app: FastifyInstance) {
     const name = request.body.name.trim();
     const result = await withTransaction(async client => {
       await client.query('SELECT pg_advisory_xact_lock(86718672)');
-      await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [user.id]);
+      await assertActiveAccount(client,user.id);
       if ((await client.query(`SELECT 1 FROM user_access_policies WHERE user_id=$1 AND (status<>'active' OR NOT can_use_platform)
         UNION ALL SELECT 1 FROM platform_administrators WHERE user_id=$1`, [user.id])).rowCount) throw new HttpError(403, 'ACCOUNT_UNAVAILABLE', '当前账号不可创建企业');
       const existing = (await client.query<{workspaceId: string; organizationId: string; name: string; role: string; status: string; organizationStatus: string}>(
@@ -110,12 +112,15 @@ export function registerEnterpriseSelfServiceRoutes(app: FastifyInstance) {
     return ok(request, {saved: true});
   });
 
-  app.post('/api/v1/enterprise/leave', async (request, reply) => {
-    const user = await workspaceUser(request);
+  app.post<{Body:{currentPassword?:string}}>('/api/v1/enterprise/leave', {schema:{body:body({currentPassword:{type:'string',minLength:1,maxLength:1024}},[])}}, async (request, reply) => {
+    const user = await getSessionUser(request);
+    if(!user) throw new HttpError(401,'UNAUTHENTICATED','请重新登录');
+    if(!user.workspaceId) throw new HttpError(409,'NO_ENTERPRISE','当前账号没有可退出的企业');
+    const workspaceId=user.workspaceId;
     csrf(request);
-    if (user.isPlatformAdmin) throw new HttpError(403, 'PLATFORM_IDENTITY_PROTECTED');
     await withTransaction(async client => {
-      const organizationId = await lockEnterprise(client, user.workspaceId);
+      const organizationId = await lockEnterprise(client, workspaceId);
+      await assertActiveAccount(client,user.id);
       const membership = (await client.query<{id: string; role: string}>(
         "SELECT id,role FROM memberships WHERE user_id=$1 AND workspace_id=$2 AND status='active' FOR UPDATE", [user.id, user.workspaceId])).rows[0];
       if (!membership) throw new HttpError(403, 'WORKSPACE_ACCESS_DENIED');
@@ -127,8 +132,14 @@ export function registerEnterpriseSelfServiceRoutes(app: FastifyInstance) {
       if ((await client.query('SELECT 1 FROM billing_accounts WHERE organization_id=$1 AND owner_user_id=$2', [organizationId, user.id])).rowCount) {
         throw new HttpError(409, 'BILLING_OWNER_HANDOVER_REQUIRED', '请先交接企业管理及订阅负责人，再退出企业');
       }
+      if(membership.role==='tenant_admin'||membership.role==='platform_admin') {
+        const identity=(await client.query<{password_hash:string|null}>('SELECT password_hash FROM users WHERE id=$1',[user.id])).rows[0];
+        if(!request.body?.currentPassword || !await verifyPassword(request.body.currentPassword,identity.password_hash))
+          throw new HttpError(400,'INVALID_CURRENT_PASSWORD','管理员退出企业需要验证当前密码');
+      }
       await client.query("UPDATE memberships SET status='removed' WHERE id=$1", [membership.id]);
       await client.query('UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [user.id]);
+      await lifecycleJob(client,user.id,'access_cleanup',{reason:'WORKSPACE_ACCESS_REVOKED',workspaceId:user.workspaceId});
       await audit(client, user.workspaceId, user.id, 'enterprise.member.leave', 'membership', membership.id, request.requestId);
     });
     setSession(reply, await createSession(user.id, null));

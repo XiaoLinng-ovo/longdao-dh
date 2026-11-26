@@ -172,6 +172,7 @@ test('two references produce three distinct five-second videos and resume only t
     assert.equal(batch.completed,3);assert.equal(batch.status,'completed');assert.equal(creates,5,'successful clips and saved provider jobs must never be resubmitted');assert.equal(chats,6,'resuming outputs must not regenerate scripts');
     const outputs=(await query("SELECT a.id AS asset_id,a.duration_seconds,v.metadata FROM video_materials v JOIN assets a ON a.id=v.asset_id WHERE v.workspace_id=$1 AND v.metadata->>'generationTaskId' IS NOT NULL",[workspace]))!.rows;
     assert.equal(outputs.length,3);assert.ok(outputs.every(v=>Math.abs(Number(v.duration_seconds)-5)<0.15));
+    assert.ok(outputs.every(v=>v.metadata.mediaValidation?.status==='passed'&&v.metadata.mediaValidation?.version===1&&v.metadata.artifactRole==='final'));
     const library=await call('GET','/api/v1/resource-center/items?category=ai-video');
     assert.equal(library.total,3,'real final outputs are automatically indexed after persistence');
     assert.deepEqual(new Set(library.items.map((i:any)=>i.assetId)),new Set(outputs.map(i=>i.asset_id)));

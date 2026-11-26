@@ -5,7 +5,8 @@ import { mkdir,writeFile } from 'node:fs/promises';
 import { buildApp } from '../apps/server/src/app.ts';
 import { query,withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
-import { archiveAsset,archiveCompletedGeneration,archiveGenerationTask } from '../apps/server/src/modules/resource-center-service.ts';
+import { archiveAsset,archiveCompletedGeneration } from '../apps/server/src/modules/resource-center-service.ts';
+import { legacyGenerationPlaceholder as archiveGenerationTask } from './resource-legacy-fixture.mts';
 import { applyResourceBackfill,previewResourceBackfill } from '../apps/server/src/modules/resource-center-backfill.ts';
 import { resourceProjection } from '../apps/server/src/modules/resource-center.ts';
 import { billingTestDatabase } from './billing-test-database.mts';
@@ -28,17 +29,20 @@ test('resource center phase four/five: tasks, management, backfill and 10k query
   try{
     await query('INSERT INTO organizations(id,name) VALUES($1,$2)',[org,'Resource QA']);
     for(const id of [workspace,foreign])await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)',[id,org,'Resource QA']);
-    for(const [id,role] of [[owner,'platform_admin'],[peer,'brand_operator'],[reviewer,'reviewer']]){
+    for(const [id,role] of [[owner,'brand_operator'],[peer,'brand_operator'],[reviewer,'reviewer']]){
       await query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)',[id,id+'@fixture.invalid','QA']);
       await query('INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,$3)',[id,workspace,role]);tokens.set(id,(await createSession(id,workspace)).token);
     }
+    await query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'all_features',now()+interval '30 days')",[org,owner]);
     let taskId:string,resourceId:string,final:string;
-    await t.test('final queued tasks have private placeholders, progress and exact links; internal tasks are excluded',async()=>{
+    await t.test('legacy placeholders never enter resource endpoints; active tasks are discovered independently',async()=>{
       taskId=await task();resourceId=(await withTransaction(c=>archiveGenerationTask(c,workspace,taskId)))!;
       const internal=await task('queued','storyboard');assert.equal(await withTransaction(c=>archiveGenerationTask(c,workspace,internal)),undefined);
-      let item=await api('GET','items/'+resourceId);assert.equal(item.status,'processing');assert.equal(item.subtype,'ai-original');assert.equal(item.workspaceUrl,'/generation-tasks?taskId='+taskId);
+      await api('GET','items/'+resourceId,undefined,owner,404);
+      assert.equal((await api('GET','items?category=ai-video')).total,0);
+      assert.deepEqual((await api('GET','active-generations')).items,[{id:taskId}]);
       await query(`UPDATE generation_tasks SET status='running',progress=42,provider_result='{"metadata":{"progressInfo":{"kind":"indeterminate","stage":"正在生成"}}}' WHERE id=$1`,[taskId]);
-      item=await api('GET','items/'+resourceId);assert.equal(item.progress,42);assert.equal(item.progressInfo.kind,'indeterminate');
+      assert.equal((await api('GET','generation/'+taskId)).progress,42);
       await api('GET','items/'+resourceId,undefined,peer,404);await api('GET','generation/'+taskId,undefined,peer,404);
     });
     await t.test('partial outputs from failed/cancelled tasks survive sync; version differs from variant',async()=>{
@@ -52,7 +56,7 @@ test('resource center phase four/five: tasks, management, backfill and 10k query
       await query(`UPDATE generation_tasks SET status='cancelled' WHERE id=$1`,[taskId]);
       assert.equal((await api('GET','items/'+resourceId)).status,'ready');
       const cancelled=await task('cancelled');const placeholder=await withTransaction(c=>archiveGenerationTask(c,workspace,cancelled));
-      assert.equal((await api('GET','items/'+placeholder)).status,'cancelled');
+      await api('GET','items/'+placeholder,undefined,owner,404);
     });
     await t.test('deleted or foreign-owned workbenches fall back to the owned task detail',async()=>{
       const batch=randomUUID(),item=randomUUID(),material=randomUUID();
@@ -69,7 +73,10 @@ test('resource center phase four/five: tasks, management, backfill and 10k query
     });
     await t.test('rename and bulk management are personal, bounded and partially successful; background sync never restores',async()=>{
       await api('PATCH','items/'+resourceId,{title:'我的成片'});assert.equal((await api('GET','items/'+resourceId)).title,'我的成片');
-      await api('PATCH','items/'+resourceId,{title:'越权'},peer,404);await api('POST','manage',{ids:[resourceId],action:'hide'},reviewer,403);
+      // Final videos are enterprise-shared; peers can set their own names, not the creator's state.
+      await api('PATCH','items/'+resourceId,{title:'同事的个人名称'},peer);
+      assert.equal((await api('GET','items/'+resourceId)).title,'我的成片');
+      await api('POST','manage',{ids:[resourceId],action:'hide'},reviewer,403);
       const missing=randomUUID(),result=await api('POST','manage',{ids:[resourceId,missing],action:'hide'});
       assert.deepEqual(result.succeeded,[resourceId]);assert.deepEqual(result.failed,[{id:missing,code:'RESOURCE_NOT_FOUND'}]);
       await withTransaction(c=>archiveCompletedGeneration(c,workspace,taskId));await api('GET','items/'+resourceId,undefined,owner,404);
@@ -80,7 +87,7 @@ test('resource center phase four/five: tasks, management, backfill and 10k query
     });
     await t.test('hiding an active task also hides outputs first archived afterwards',async()=>{
       const id=await task(),placeholder=await withTransaction(c=>archiveGenerationTask(c,workspace,id));
-      await api('POST','manage',{ids:[placeholder],action:'hide'});const output=await asset();
+      await query('INSERT INTO resource_user_state(workspace_id,user_id,resource_id,hidden_at) VALUES($1,$2,$3,now())',[workspace,owner,placeholder]);const output=await asset();
       await query('UPDATE generation_tasks SET output_asset_id=$2 WHERE id=$1',[id,output]);
       const [rid]=await withTransaction(c=>archiveCompletedGeneration(c,workspace,id));await api('GET','items/'+rid,undefined,owner,404);
       await api('POST','manage',{ids:[rid],action:'restore'});await withTransaction(c=>archiveCompletedGeneration(c,workspace,id));

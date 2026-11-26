@@ -78,6 +78,14 @@ describe('SettingsPage', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByText('选品数据源')).not.toBeInTheDocument();
   });
+  it('opens global SMTP without depending on enterprise settings', async () => {
+    const enterprise = vi.spyOn(settingsClient, 'get').mockRejectedValue(Error('Enterprise settings unavailable'));
+    vi.spyOn(settingsClient, 'getSmtp').mockResolvedValue({ host: 'smtp.example.test', port: 465, secure: true, username: 'sender@example.test', sender: 'sender@example.test', senderName: 'Test', replyTo: '', password: { configured: true, masked: '********' }, source: 'settings', configuration: { complete: true, passwordReadable: true, issues: [] }, checks: { available: true, connection: null, testEmail: null } });
+    renderSettings('/settings/smtp');
+    expect(await screen.findByLabelText('SMTP 主机')).toHaveValue('smtp.example.test');
+    expect(enterprise).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 
   it('preserves hidden advertising rules when saving the fission limit', async () => {
     const original = (await settingsClient.get()).sections['business-rules'];

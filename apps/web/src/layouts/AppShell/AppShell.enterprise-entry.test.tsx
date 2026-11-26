@@ -10,7 +10,7 @@ vi.mock('../../services/appeals-api',()=>({appealsApi:{notifications:vi.fn(async
 
 const auth = vi.hoisted(() => ({
   mode: 'server',
-  session: { id: 'member', displayName: '员工', email: 'member@example.test', workspaceId: 'workspace' },
+  session: { id: 'member', displayName: '员工', email: 'member@example.test', workspaceId: 'workspace' as string | null },
   logout: vi.fn(),
 }));
 vi.mock('../../features/auth/auth-session', () => ({ useAuthSession: () => auth }));
@@ -32,6 +32,7 @@ function show(role: Role = 'brand_operator') {
 beforeEach(() => {
   vi.clearAllMocks();
   auth.mode = 'server';
+  auth.session.workspaceId = 'workspace';
   vi.mocked(prepareWorkflowLeave).mockResolvedValue(undefined);
 });
 
@@ -65,5 +66,17 @@ describe('enterprise account menu entry', () => {
   it('does not expose the real invitation flow in local demo mode', () => {
     auth.mode = 'mock';show();
     expect(screen.queryByRole('link', { name: '加入企业' })).not.toBeInTheDocument();
+  });
+  it('keeps global settings discoverable for independent platform administrators', () => {
+    auth.session.workspaceId = null;
+    show('platform_admin');
+    const navigation = screen.getByRole('navigation', { name: '主导航' });
+    expect(within(navigation).getByRole('link', { name: '设置' })).toHaveAttribute('href', '/settings');
+    expect(within(navigation).queryByRole('link', { name: '资源中心' })).not.toBeInTheDocument();
+  });
+  it('does not grant global settings to an unassigned ordinary account', () => {
+    auth.session.workspaceId = null;
+    show();
+    expect(within(screen.getByRole('navigation', { name: '主导航' })).queryByRole('link', { name: '设置' })).not.toBeInTheDocument();
   });
 });

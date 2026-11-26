@@ -4,10 +4,11 @@ import { taskProductBrief } from '../modules/creation-product-brief.js';
 import { generationExecutionToken, withGenerationExecution } from '../infrastructure/generation-execution.js';
 import { restoreGenerationInput } from '../modules/generation-input-snapshot.js';
 import {recordVideoFingerprint} from '../modules/resource-video-identity.js';
-import {extractVideoPoster} from '../infrastructure/video-ingest.js';
+import {extractVideoPoster,inspectVideoFile} from '../infrastructure/video-ingest.js';
 import { archiveGenerationOrDefer } from '../modules/resource-center-recovery.js';
 import { runWithTaskFailureLogging } from './task-failure-logging.js';
 import { assertGenerationAccess, progressPercentage, referenceAnalysisProgress, saveGenerationProgress, saveGenerationStage, type MeasuredProgress } from './generation-progress.js';
+import { assertRestoreTaskAccess } from '../infrastructure/account-closure-access.js';
 import { withTaskAccess } from '../infrastructure/task-access-context.js';
 import type { PoolClient } from 'pg';
 import { isDatabaseConfigured, query, withTransaction } from '../infrastructure/postgres.js';
@@ -418,6 +419,11 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
     return { taskId, workspaceId, action: 'skipped', reason: 'DATABASE_NOT_CONFIGURED' };
   }
 
+  try { await assertRestoreTaskAccess(taskId); }
+  catch (error) {
+    if (!(error instanceof HttpError) || error.statusCode !== 403) throw error;
+    return { taskId, workspaceId, action: 'skipped', errorCode: error.code };
+  }
   const started = await query<GenerationTaskRow>(
     `UPDATE generation_tasks
         SET status = 'running',
@@ -453,9 +459,11 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
   }
 
   try {
+    await assertRestoreTaskAccess(taskId);
     const allowed=await query(`SELECT 1 FROM generation_tasks t JOIN workspaces w ON w.id=t.workspace_id JOIN organizations o ON o.id=w.organization_id
       LEFT JOIN user_access_policies p ON p.user_id=t.created_by LEFT JOIN memberships m ON m.user_id=t.created_by AND m.workspace_id=t.workspace_id
       WHERE t.id=$1 AND t.workspace_id=$2 AND o.status='active' AND COALESCE(p.status,'active')='active' AND COALESCE(p.can_use_platform,true)
+      AND EXISTS(SELECT 1 FROM users u WHERE u.id=t.created_by AND u.lifecycle_status='active')
       AND (m.status='active' OR EXISTS(SELECT 1 FROM platform_administrators a WHERE a.user_id=t.created_by))`,[taskId,workspaceId]);
     if(!allowed?.rowCount) throw new HttpError(403,'TASK_ENTERPRISE_ACCESS_REVOKED','企业或任务创建者已停用，任务停止执行');
     await withTransaction(c=>requireTaskFunding(c,taskId,workspaceId));
@@ -1233,11 +1241,20 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
       }): Promise<{ assetId: string; rendered: boolean; durationSeconds: number }> => {
         try {
           const media = await input.render();
+          if(input.assetType==='video'){
+            const checked=await inspectVideoFile(media.buffer,{requireCompatible:true});
+            if(media.byteSize!==checked.byteSize)throw new Error('GENERATION_VIDEO_SIZE_MISMATCH');
+            Object.assign(input.metadata,{artifactRole:'final',mediaValidation:{version:1,status:'passed',
+              checksum:checked.checksum,byteSize:checked.byteSize,width:checked.width,height:checked.height,
+              durationSeconds:checked.durationSeconds,checkedAt:new Date().toISOString()}});
+          }
           if (input.assetType === 'video' && parameters.durationSeconds === 5 && Math.abs(media.durationSeconds - 5) > 0.15) {
             throw new Error('成片时长与所选 5 秒不一致');
           }
           {
             await storage.putObject({ objectKey: input.objectKey, body: media.buffer, mimeType: media.mimeType, bucket: storageBucket, cacheControl: 'public, max-age=31536000, immutable' });
+            const receipt=await storage.inspectObject(storageBucket,input.objectKey);
+            if(receipt?.byteSize!==media.buffer.length)throw new Error('GENERATION_MEDIA_WRITE_INCOMPLETE');
           }
           const assetId = await insertAsset('generated', input.assetType, input.objectKey, input.metadata, media);
           if(input.assetType==='video'){

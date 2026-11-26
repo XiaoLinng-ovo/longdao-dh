@@ -3,12 +3,12 @@ import { findNavigationItem, navigationItems } from './navigation';
 import { isHiddenModulePath } from '../../app/module-visibility';
 
 describe('平台导航与单超级管理员入口', () => {
-  it('任务与成本入口不再显示视频审批名称', () => {
-    expect(findNavigationItem('/review-center')?.label).toBe('任务与成本');
+  it('移除任务与成本入口', () => {
+    expect(findNavigationItem('/review-center')).toBeUndefined();
   });
 
-  it('任务与成本入口仅向平台管理员开放', () => {
-    expect(findNavigationItem('/review-center')?.roles).toEqual(['platform_admin']);
+  it('任务诊断归属平台管理且仅管理员可见', () => {
+    expect(findNavigationItem('/platform-admin/tasks')?.roles).toEqual(['platform_admin']);
   });
 
   it('不暴露工作空间、成员管理或站内角色切换入口', () => {
@@ -56,7 +56,6 @@ describe('平台导航与单超级管理员入口', () => {
       '/admin/appeals',
       '/billing',
       '/platform-billing',
-      '/review-center',
       '/resource-center',
       '/platform-admin',
       '/enterprises',

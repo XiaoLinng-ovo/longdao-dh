@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { query } from './postgres.js';
+import { query, withTransaction } from './postgres.js';
 import { HttpError, workspaceUser } from './http.js';
 import { getSessionUser } from './session.js';
 
@@ -107,12 +107,28 @@ export async function idempotencyOnSend(request: FastifyRequest, reply: FastifyR
   }
 
   try {
-    await query(
+    const persist = async (execute: typeof query, status: number, body: unknown) => execute(
       `UPDATE idempotency_records
           SET response_status=$7, response_body=$8::jsonb, expires_at=now() + interval '24 hours', created_at=now()
         WHERE workspace_id=$1 AND user_id=$2 AND http_method=$3 AND request_path=$4 AND idempotency_key=$5 AND request_hash=$6`,
-      [meta.workspaceId, meta.userId, meta.method, meta.path, meta.key, meta.requestHash, reply.statusCode, JSON.stringify(responseBody)],
+      [meta.workspaceId, meta.userId, meta.method, meta.path, meta.key, meta.requestHash, status, JSON.stringify(body)],
     );
+    const table = meta.path === '/api/v1/enterprise/invitations' ? 'enterprise_invitations'
+      : meta.path === '/api/v1/platform-billing/invitations' ? 'billing_invitations' : null;
+    const data = responseBody && typeof responseBody === 'object' ? (responseBody as { data?: { id?: unknown } }).data : undefined;
+    if (table && typeof data?.id === 'string' && /^[a-f0-9-]{36}$/i.test(data.id)) {
+      await withTransaction(async client => {
+        // Serialize the late response writer with closure; it must not resurrect a cleared cache.
+        await client.query('SELECT pg_advisory_xact_lock(86718672)');
+        const revoked = (await client.query(
+          'SELECT 1 FROM ' + table + ' WHERE id=$1 AND ' + (table === 'enterprise_invitations'
+            ? 'revoked_at IS NOT NULL' : 'expires_at<=now()'), [data.id])).rowCount;
+        const execute: typeof query = (text, values) => client.query(text, values);
+        await persist(execute, revoked ? 410 : reply.statusCode, revoked
+          ? { data: null, error: { code: 'INVITATION_INVALID', message: '邀请已失效，请重新创建邀请' } }
+          : responseBody);
+      });
+    } else await persist(query, reply.statusCode, responseBody);
   } catch (error) {
     request.log.error({ err: error }, 'failed to persist idempotency response');
   }

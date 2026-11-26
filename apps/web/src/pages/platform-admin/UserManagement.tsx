@@ -1,19 +1,22 @@
+import { AccountPolicyDialog } from './AccountPolicyDialog';
+import { useOptionalAuthSession } from '../../features/auth/auth-session';
+import { useAccountFeedback } from '../../components/useAccountFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
-import { useRef, useState, type KeyboardEvent } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Building2, ChevronLeft, ChevronRight, CircleCheck, Clock3, Film, Pencil, Save, Search, ShieldCheck, Users, X } from 'lucide-react';
 import { platformDataClient } from '../../services/data/platform-data-client';
 import type { PlatformAdminUser, PlatformAdminUserUpdateInput } from '../../features/workspace/types';
 
 const roleLabels: Record<string, string> = {
-  brand_operator: '品牌运营', agency_operator: '机构运营', platform_admin: '平台管理员',
+  tenant_admin:'企业管理员',reviewer:'审核人员',brand_operator: '品牌运营', agency_operator: '机构运营', platform_admin: '平台管理员',
 };
 const detailTabs = [{ id: 'overview', label: '账号概览' }, { id: 'permissions', label: '权限与额度' }, { id: 'workspace', label: '工作空间' }] as const;
 type DetailTab = typeof detailTabs[number]['id'];
-type PolicyDraft = Pick<PlatformAdminUser, 'status' | 'canUsePlatform' | 'canGenerateVideo'>;
+type PolicyDraft = Pick<PlatformAdminUser, 'canGenerateVideo'>;
 
 function policyDraft(user: PlatformAdminUser): PolicyDraft {
-  return { status: user.status, canUsePlatform: user.canUsePlatform, canGenerateVideo: user.canGenerateVideo };
+  return { canGenerateVideo: user.canGenerateVideo };
 }
 
 function formatDate(value: string): string {
@@ -22,8 +25,9 @@ function formatDate(value: string): string {
 }
 
 function StatusBadge({ user }: { user: PlatformAdminUser }) {
+  if(user.lifecycleStatus&&user.lifecycleStatus!=='active')return <span className="admin-user-status is-restricted">{user.lifecycleStatus==='closed'?'已注销':'注销处理中'}</span>;
   const active = user.status === 'active' && user.canUsePlatform;
-  return <span className={`admin-user-status ${active ? 'is-active' : 'is-restricted'}`}><span aria-hidden="true" />{user.status === 'suspended' ? '已暂停' : active ? '启用' : '访问受限'}</span>;
+  return <span className={`admin-user-status ${active ? 'is-active' : 'is-restricted'}`}><span aria-hidden="true" />{user.status === 'suspended' ? '已停用' : active ? '启用' : '访问受限'}</span>;
 }
 
 function Avatar({ user }: { user: PlatformAdminUser }) {
@@ -34,8 +38,11 @@ function generationBillingLabel(user: PlatformAdminUser) {
   return user.role === 'platform_admin' ? '管理员' : '企业时长订阅';
 }
 
-export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
+export function UserManagement({ users: initialUsers }: { users: PlatformAdminUser[] }) {
   const queryClient = useQueryClient();
+  const auth=useOptionalAuthSession();
+  const {notify,toast}=useAccountFeedback();
+  const [policyTarget,setPolicyTarget]=useState<PlatformAdminUser|null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
@@ -45,22 +52,28 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
   const [tab, setTab] = useState<DetailTab>('overview');
   const [drafts, setDrafts] = useState<Record<string, PolicyDraft>>({});
   const [feedback, setFeedback] = useState<Record<string, { text: string; error?: boolean }>>({});
+  const pageApi=platformDataClient.admin?.users.page;
+  const directory=useQuery({queryKey:['platform-admin-users','page',page,pageSize,search,statusFilter,roleFilter],
+    queryFn:()=>pageApi!({page,pageSize,search,status:statusFilter,role:roleFilter}),enabled:Boolean(pageApi),refetchInterval:30000});
+  const users=pageApi?(directory.data?.items??[]):initialUsers;
+  useEffect(()=>{if(directory.error)notify(directory.error instanceof Error?directory.error.message:'用户列表加载失败',true);},[directory.error,notify]);
 
   const detailRef = useRef<HTMLElement>(null);
   const keyword = search.trim().toLocaleLowerCase();
   const filteredUsers = users.filter(user =>
-    (!statusFilter || (statusFilter === 'restricted' ? !user.canUsePlatform && user.status === 'active' : user.status === statusFilter)) &&
+    (!statusFilter || (['closed','closure_pending'].includes(statusFilter)?user.lifecycleStatus===statusFilter:(!user.lifecycleStatus||user.lifecycleStatus==='active')&&(statusFilter === 'restricted' ? !user.canUsePlatform && user.status === 'active' : user.status === statusFilter))) &&
     (!roleFilter || user.role === roleFilter) &&
     (!keyword || [user.id, user.displayName, user.email, user.workspaceName, roleLabels[user.role] ?? user.role].some(value => value?.toLocaleLowerCase().includes(keyword)))
   );
-  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
-  const currentPage = Math.min(page, totalPages);
+  const total=pageApi?(directory.data?.total??0):filteredUsers.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const currentPage = pageApi?(directory.data?.page??page):Math.min(page, totalPages);
   const offset = (currentPage - 1) * pageSize;
-  const pageUsers = filteredUsers.slice(offset, offset + pageSize);
+  const pageUsers = pageApi?users:filteredUsers.slice(offset, offset + pageSize);
   const selectedUser = selectedId === null ? undefined : users.find(user => user.id === (selectedId ?? users[0]?.id));
   const draft = selectedUser ? drafts[selectedUser.id] ?? policyDraft(selectedUser) : undefined;
   const dirty = Boolean(selectedUser && draft && JSON.stringify(draft) !== JSON.stringify(policyDraft(selectedUser)));
-  const roles = [...new Set(users.map(user => user.role))];
+  const roles = pageApi?Object.keys(roleLabels):[...new Set(users.map(user => user.role))];
   const updateMutation = useMutation({
     mutationFn: ({ userId, input }: { userId: string; input: PlatformAdminUserUpdateInput; submitted: PolicyDraft }) => platformDataClient.admin!.users.update(userId, input),
     onSuccess: async (saved, variables) => {
@@ -75,9 +88,10 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
         return next;
       });
       setFeedback(current => ({ ...current, [variables.userId]: { text: '权限与额度已保存' } }));
-      await queryClient.invalidateQueries({ queryKey: ['platform-admin-users'], exact: true });
+      notify('权限与额度已保存');
+      await queryClient.invalidateQueries({ queryKey: ['platform-admin-users'] });
     },
-    onError: (error, variables) => setFeedback(current => ({ ...current, [variables.userId]: { text: error instanceof Error ? error.message : '保存失败，请重试', error: true } })),
+    onError: (error, variables) => {const text=error instanceof Error?error.message:'保存失败，请重试';setFeedback(current => ({ ...current, [variables.userId]: {text,error:true} }));notify(text,true);},
   });
 
   const selectUser = (user: PlatformAdminUser) => {
@@ -110,18 +124,20 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
   };
 
   return <>
+    {toast}
+    {policyTarget&&<AccountPolicyDialog user={policyTarget} onClose={()=>setPolicyTarget(null)} onSaved={message=>notify(message)}/>}
 
     <dl className="platform-admin-overview admin-users-overview">
-      <div><dt><Users size={14} aria-hidden="true" />全部账号</dt><dd>{users.length}</dd></div>
-      <div><dt><CircleCheck size={14} aria-hidden="true" />可用账号</dt><dd>{users.filter(user => user.status === 'active' && user.canUsePlatform).length}</dd></div>
-      <div><dt><Film size={14} aria-hidden="true" />视频生成已开通</dt><dd>{users.filter(user => user.status === 'active' && user.canUsePlatform && user.canGenerateVideo).length}</dd></div>
-      <div><dt><ShieldCheck size={14} aria-hidden="true" />平台管理员</dt><dd>{users.filter(user => user.role === 'platform_admin').length}</dd></div>
+      <div><dt><Users size={14} aria-hidden="true" />全部账号</dt><dd>{directory.data?.summary.total??users.length}</dd></div>
+      <div><dt><CircleCheck size={14} aria-hidden="true" />可用账号</dt><dd>{directory.data?.summary.available??users.filter(user => user.status === 'active' && user.canUsePlatform).length}</dd></div>
+      <div><dt><Film size={14} aria-hidden="true" />视频生成已开通</dt><dd>{directory.data?.summary.generating??users.filter(user => user.status === 'active' && user.canUsePlatform && user.canGenerateVideo).length}</dd></div>
+      <div><dt><ShieldCheck size={14} aria-hidden="true" />平台管理员</dt><dd>{directory.data?.summary.administrators??users.filter(user => user.role === 'platform_admin').length}</dd></div>
     </dl>
     <div className={`admin-users-layout${selectedUser ? ' has-detail' : ''}`}>
       <div className="admin-users-directory">
         <div className="platform-admin-filters admin-users-filters">
           <label className="platform-admin-search"><Search size={16} aria-hidden="true" /><input type="search" aria-label="搜索用户" placeholder="搜索姓名、邮箱、用户 ID、工作空间" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} /></label>
-          <select aria-label="筛选账号状态" value={statusFilter} onChange={event => { setStatusFilter(event.target.value); setPage(1); }}><option value="">全部状态</option><option value="active">正常</option><option value="suspended">已暂停</option><option value="restricted">访问受限</option></select>
+          <select aria-label="筛选账号状态" value={statusFilter} onChange={event => { setStatusFilter(event.target.value); setPage(1); }}><option value="">全部状态</option><option value="active">正常</option><option value="suspended">已停用</option><option value="restricted">访问受限</option><option value="closure_pending">注销处理中</option><option value="closed">已注销</option></select>
           <select aria-label="筛选用户角色" value={roleFilter} onChange={event => { setRoleFilter(event.target.value); setPage(1); }}><option value="">全部角色</option>{roles.map(role => <option key={role} value={role}>{roleLabels[role] ?? role}</option>)}</select>
           <button className="btn ghost admin-user-icon-button" type="button" aria-label="清除筛选" title="清除筛选" onClick={clearFilters} disabled={!search && !statusFilter && !roleFilter}><X size={15} aria-hidden="true" /></button>
         </div>
@@ -134,10 +150,10 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
             <td><small className="admin-user-date">{formatDate(user.createdAt)}</small></td>
             <td><button className="admin-user-view" type="button" aria-label={`查看 ${user.email}`} aria-pressed={selectedUser?.id === user.id} aria-controls="admin-user-detail" onClick={event => { event.stopPropagation(); selectUser(user); }}>查看<ChevronRight size={13} aria-hidden="true" /></button></td>
           </tr>)}
-          {!filteredUsers.length && <tr><td colSpan={6} className="platform-admin-empty">{users.length ? '没有符合条件的用户' : '暂无注册用户'}</td></tr>}
+          {!pageUsers.length && <tr><td colSpan={6} className="platform-admin-empty">{directory.isFetching?'正在加载用户':directory.error?'用户列表加载失败，请刷新重试':search||statusFilter||roleFilter?'没有符合条件的用户':'暂无注册用户'}</td></tr>}
         </tbody></table></div>
         <nav className="platform-admin-pagination admin-users-pagination" aria-label="用户列表分页">
-          <span role="status">共 {filteredUsers.length} 个结果 · {filteredUsers.length ? offset + 1 : 0}–{Math.min(offset + pageSize, filteredUsers.length)} 条</span>
+          <span role="status">共 {total} 个结果 · {total ? offset + 1 : 0}–{Math.min(offset + pageSize, total)} 条</span>
           <div><label>每页 <select aria-label="每页用户数" value={pageSize} onChange={event => { setPageSize(Number(event.target.value)); setPage(1); }}><option value={10}>10</option><option value={20}>20</option><option value={50}>50</option></select> 条</label>
             <button className="btn ghost platform-admin-page-button" type="button" aria-label="上一页" title="上一页" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={16} aria-hidden="true" /></button>
             <span>{currentPage} / {totalPages}</span>
@@ -164,8 +180,8 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
             <form id="admin-user-policy-form" className="admin-user-policy-form" aria-label="用户权限设置" onSubmit={event => { event.preventDefault(); save(); }}>
               <fieldset disabled={updateMutation.isPending}>
                 <h5>账号与操作权限</h5>
-                <label className="admin-user-field"><span>账号状态</span><select value={draft.status} onChange={event => editDraft({ status: event.target.value as PlatformAdminUser['status'] })} aria-label={`${selectedUser.email} 状态`}><option value="active">正常</option><option value="suspended">已暂停</option></select></label>
-                <label className="admin-user-permission"><span>平台访问</span><input type="checkbox" aria-label={`${selectedUser.email} 平台访问`} checked={draft.canUsePlatform} onChange={event => editDraft({ canUsePlatform: event.target.checked })} /></label>
+                <div className="admin-user-field"><span>账号状态</span><StatusBadge user={selectedUser}/></div>
+                <div className="admin-user-permission"><span>平台访问</span><span>{selectedUser.canUsePlatform?'允许访问':'已限制'}</span></div>
                 <label className="admin-user-permission"><span>视频生成</span><input type="checkbox" aria-label={`${selectedUser.email} 视频生成`} checked={draft.canGenerateVideo} onChange={event => editDraft({ canGenerateVideo: event.target.checked })} /></label>
               </fieldset>
             </form>
@@ -179,6 +195,7 @@ export function UserManagement({ users }: { users: PlatformAdminUser[] }) {
         </div>
         <OperationProgress active={updateMutation.isPending} title="正在保存用户权限与额度" />
         <footer className="admin-user-detail-footer">
+          <button className="btn outline account-danger" type="button" disabled={selectedUser.id===auth?.session?.id||Boolean(selectedUser.lifecycleStatus&&selectedUser.lifecycleStatus!=='active')} title={selectedUser.id===auth?.session?.id?'不能停用当前管理员账号':undefined} onClick={()=>setPolicyTarget({...selectedUser})}>{selectedUser.status==='suspended'||!selectedUser.canUsePlatform?'恢复账号':'停用账号'}</button>
           {feedback[selectedUser.id]?.text && <p role={feedback[selectedUser.id].error ? 'alert' : 'status'} className={feedback[selectedUser.id].error ? 'platform-admin-error' : 'platform-admin-success'}>{feedback[selectedUser.id].text}</p>}
           {tab === 'permissions' ? <div className="admin-user-detail-actions"><button className="btn outline" type="button" disabled={!dirty || updateMutation.isPending} onClick={() => { setDrafts(current => { const next = { ...current }; delete next[selectedUser.id]; return next; }); setFeedback(current => ({ ...current, [selectedUser.id]: { text: '' } })); }}><X size={14} aria-hidden="true" />放弃修改</button><button className="btn primary" type="submit" form="admin-user-policy-form" disabled={updateMutation.isPending}><Save size={14} aria-hidden="true" />{updateMutation.isPending ? '保存中…' : '保存'}</button></div> : <button className="btn outline admin-user-edit" type="button" onClick={() => setTab('permissions')}><Pencil size={14} aria-hidden="true" />编辑权限与额度</button>}
         </footer>

@@ -490,6 +490,8 @@ export interface PlatformAssetStatusInput {
 
 export interface GenerationTask {
   id: string;
+  productName?: string;
+  videoTitle?: string;
   type: string;
   status: string;
   progress: number;
@@ -650,6 +652,7 @@ export interface PlatformAdminUser {
   displayName: string;
   createdAt: string;
   status: PlatformUserStatus;
+  lifecycleStatus?: 'active' | 'closure_pending' | 'closed';
   canUsePlatform: boolean;
   canGenerateVideo: boolean;
   videoGenerationLimit: number | null;
@@ -659,7 +662,13 @@ export interface PlatformAdminUser {
   role: string;
 }
 
+export interface PlatformAdminUserPageInput {page:number;pageSize:number;search?:string;status?:string;role?:string}
+export interface PlatformAdminUserPage {items:PlatformAdminUser[];total:number;page:number;pageSize:number;summary:{total:number;available:number;generating:number;administrators:number}}
+
 export interface PlatformAdminUserUpdateInput {
+  reason?: string;
+  confirmTakeover?: boolean;
+  commandKey?: string;
   status?: PlatformUserStatus;
   canUsePlatform?: boolean;
   canGenerateVideo?: boolean;

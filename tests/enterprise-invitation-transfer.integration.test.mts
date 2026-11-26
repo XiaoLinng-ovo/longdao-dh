@@ -31,10 +31,12 @@ test('invitation transfers suspend only empty, administered source enterprises',
     const user=await makeUser(label),organizationId=randomUUID(),workspaceId=randomUUID(),secondWorkspaceId=randomUUID();
     await query('INSERT INTO organizations(id,name) VALUES($1,$2)',[organizationId,label]);
     await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$3,$4),($2,$3,$4)',[workspaceId,secondWorkspaceId,organizationId,label]);
-    await query('INSERT INTO memberships(user_id,workspace_id,role,status) VALUES($1,$2,$3,$4)',[user.id,workspaceId,role,status]);
+    await query('INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,$3)',[user.id,workspaceId,role]);
     await query(`INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until)
       VALUES($1,$2,'all_features',now()+interval '30 days')`,[organizationId,role==='tenant_admin'?user.id:targetAdmin]);
     const token=(await createSession(user.id,workspaceId)).token;
+    // Model an existing session becoming stale; disabled memberships cannot create new sessions.
+    if(status!=='active') await query('UPDATE memberships SET status=$3 WHERE user_id=$1 AND workspace_id=$2',[user.id,workspaceId,status]);
     const invitation=await issue(targetWorkspace,user.email,targetAdmin);
     const pending=await issue(secondWorkspaceId,label+'-pending@transfer.test',user.id);
     const billing=(await query('SELECT * FROM billing_accounts WHERE organization_id=$1',[organizationId]))!.rows[0];

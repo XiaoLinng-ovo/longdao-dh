@@ -1,15 +1,16 @@
-import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import { randomInt } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import nodemailer from 'nodemailer';
 import { query, withTransaction } from '../../infrastructure/postgres.js';
 import { resolveRegistrationInvitation } from './registration-invitation.js';
-import { getPlatformSmtpConfig } from '../settings/smtp.js';
+import { getPlatformSmtpConfig, smtpConfigurationIssues } from '../settings/smtp.js';
+import { getEmailVerificationKeyStatus, hashEmailVerificationValue, matchesEmailVerificationHash } from './email-verification-keys.js';
 
 export const REGISTRATION_CODE_PURPOSE = 'registration';
-export type AccountCodePurpose = 'email_change' | 'password_change' | 'password_reset';
+export type AccountCodePurpose = 'email_change' | 'password_change' | 'password_reset' | 'account_closure';
 type AccountCodeContext = { purpose: AccountCodePurpose; userId: string | null; currentEmail: string };
 const accountCodeLabels: Record<AccountCodePurpose, string> = {
-  email_change: '绑定新邮箱', password_change: '修改密码', password_reset: '重置密码',
+  email_change: '绑定新邮箱', password_change: '修改密码', password_reset: '重置密码', account_closure: '注销账号',
 };
 
 const CODE_DIGITS = 6;
@@ -75,17 +76,13 @@ function registrationCodeIpLimit() {
   return integerEnvironmentValue('EMAIL_CODE_IP_LIMIT', DEFAULT_IP_LIMIT, 1, 1000);
 }
 
-function verificationSecret() {
-  return process.env.EMAIL_VERIFICATION_SECRET?.trim() || process.env.SMTP_PASS?.trim() || process.env.SETTINGS_ENCRYPTION_KEY?.trim() || (process.env.NODE_ENV !== 'production' ? 'longdao-local-email-verification-key' : '');
-}
-
 async function smtpConfig(): Promise<SmtpConfig | null> {
   const config = await getPlatformSmtpConfig();
   const host = config.host.trim();
   const user = config.username.trim();
   const pass = config.password.trim();
   const from = config.sender.trim() || user;
-  if (!host || !from || Boolean(user) !== Boolean(pass)) return null;
+  if (smtpConfigurationIssues(config).length) return null;
   return { host, port: config.port, secure: config.secure, from: config.senderName ? { name: config.senderName, address: from } : from, replyTo: config.replyTo || undefined, auth: user && pass ? { user, pass } : undefined };
 }
 
@@ -94,19 +91,15 @@ export function normalizeRegistrationEmail(email: string) {
 }
 
 export function hasRegistrationVerificationSecret() {
-  return Boolean(verificationSecret());
+  return getEmailVerificationKeyStatus().configured;
 }
 
 export async function registrationEmailVerificationConfigured() {
-  return Boolean(verificationSecret() && await smtpConfig());
+  return Boolean(hasRegistrationVerificationSecret() && await smtpConfig());
 }
 
 export function hashRegistrationVerificationCode(email: string, code: string) {
-  const secret = verificationSecret();
-  if (!secret) throw new Error('EMAIL_VERIFICATION_SECRET_NOT_CONFIGURED');
-  return createHmac('sha256', secret)
-    .update(`${REGISTRATION_CODE_PURPOSE}:${normalizeRegistrationEmail(email)}:${code}`)
-    .digest('hex');
+  return hashEmailVerificationValue(`${REGISTRATION_CODE_PURPOSE}:${normalizeRegistrationEmail(email)}:${code}`);
 }
 
 function generatedRegistrationCode() {
@@ -114,11 +107,11 @@ function generatedRegistrationCode() {
 }
 
 export function hashAccountVerificationCode(email: string, code: string, context: AccountCodeContext) {
-  const secret = verificationSecret();
-  if (!secret) throw new Error('EMAIL_VERIFICATION_SECRET_NOT_CONFIGURED');
-  return createHmac('sha256', secret)
-    .update(JSON.stringify([context.purpose, context.userId, normalizeRegistrationEmail(context.currentEmail), normalizeRegistrationEmail(email), code]))
-    .digest('hex');
+  return hashEmailVerificationValue(accountCodeValue(email, code, context));
+}
+
+function accountCodeValue(email: string, code: string, context: AccountCodeContext) {
+  return JSON.stringify([context.purpose, context.userId, normalizeRegistrationEmail(context.currentEmail), normalizeRegistrationEmail(email), code]);
 }
 
 export async function issueAccountEmailCode(email: string, requestIp: string | null, context: AccountCodeContext) {
@@ -131,7 +124,7 @@ export async function issueAccountEmailCode(email: string, requestIp: string | n
   const issuance = await withTransaction(async client => {
     if (context.userId) {
       // Serialize issuance with security changes before locking any code rows.
-      const user = await client.query<{email:string}>('SELECT email FROM users WHERE id=$1 FOR UPDATE', [context.userId]);
+      const user = await client.query<{email:string}>("SELECT email FROM users WHERE id=$1 AND lifecycle_status='active' FOR UPDATE", [context.userId]);
       if (!user.rows[0] || normalizeRegistrationEmail(user.rows[0].email) !== normalizeRegistrationEmail(context.currentEmail)) return { kind: 'account_changed' as const };
     }
     if (requestIp) {
@@ -177,10 +170,25 @@ export async function notifyEmailChanged(oldEmail: string) {
     subject: '龙道智能带货平台账户邮箱已变更', text: '你的账户绑定邮箱刚刚发生变更。如非本人操作，请立即联系平台管理员处理。' });
 }
 
-function hashesMatch(expectedHex: string, actualHex: string) {
-  const expected = Buffer.from(expectedHex, 'hex');
-  const actual = Buffer.from(actualHex, 'hex');
-  return expected.length === actual.length && timingSafeEqual(expected, actual);
+export class AccountNotificationError extends Error {
+  constructor(public readonly uncertain: boolean) { super(uncertain ? 'ACCOUNT_NOTIFICATION_UNKNOWN' : 'ACCOUNT_NOTIFICATION_FAILED'); }
+}
+
+export async function notifyAccountLifecycle(email: string, subject: string, text: string, messageId?: string) {
+  let config: SmtpConfig | null;
+  let transport: ReturnType<typeof nodemailer.createTransport>;
+  try {
+    config = await smtpConfig();
+    if (!config) throw new Error('EMAIL_SERVICE_NOT_CONFIGURED');
+    transport = nodemailer.createTransport({...config,connectionTimeout:15000,greetingTimeout:15000,socketTimeout:20000});
+  } catch { throw new AccountNotificationError(false); }
+  try {
+    await transport.sendMail({from:config.from,replyTo:config.replyTo,to:email,subject:'龙道智能带货平台'+subject,text,messageId});
+  } catch (error) {
+    const responseCode = error && typeof error === 'object' && 'responseCode' in error ? Number(error.responseCode) : 0;
+    // A transport timeout after DATA does not prove rejection. Do not automatically resend it.
+    throw new AccountNotificationError(!(responseCode >= 400 && responseCode <= 599));
+  }
 }
 
 async function sendRegistrationCodeEmail(config: SmtpConfig, email: string, code: string, expiresInSeconds: number) {
@@ -341,8 +349,8 @@ export async function verifyRegistrationEmailCode(
     return { kind: 'expired' };
   }
 
-  const actualHash = context ? hashAccountVerificationCode(normalizedEmail, code, context) : hashRegistrationVerificationCode(normalizedEmail, code);
-  if (!hashesMatch(record.codeHash, actualHash)) {
+  const value = context ? accountCodeValue(normalizedEmail, code, context) : `${REGISTRATION_CODE_PURPOSE}:${normalizeRegistrationEmail(email)}:${code}`;
+  if (!matchesEmailVerificationHash(record.codeHash, value, record.expiresAt)) {
     const attempts = record.attempts + 1;
     await client.query(
       `UPDATE registration_email_verification_codes

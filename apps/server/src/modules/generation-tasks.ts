@@ -23,6 +23,8 @@ import { isLegacyRejectedVideoSubmission } from '../infrastructure/ai-providers/
 import { planOriginalShotRetry, applyOriginalShotRetry } from './original-shot-retry.js';
 
 type ListQuery = { page: number; pageSize: number; status?: string; statuses?: string; type?: string };
+const taskNames = `(SELECT p.title FROM products p WHERE p.id=generation_tasks.product_id AND p.workspace_id=generation_tasks.workspace_id) AS "productName",
+  (SELECT v.title FROM video_materials v WHERE v.id=generation_tasks.video_id AND v.workspace_id=generation_tasks.workspace_id) AS "videoTitle"`;
 const videoConfigurationUpdated = `(parameters->>'audioMode'='model-native' AND EXISTS(SELECT 1 FROM fission_original_shots s JOIN assets a ON a.id=s.asset_id AND a.workspace_id=s.workspace_id WHERE s.task_id=generation_tasks.id AND s.workspace_id=generation_tasks.workspace_id AND a.status='ready' AND a.deleted_at IS NULL)) AS "nativeShotsAvailable", CASE WHEN status='failed' AND (provider_result->'metadata'->'videoAttempt' IS NOT NULL
   OR error_code IN ('VIDEO_PROVIDER_HTTP_ERROR','VIDEO_SUBMISSION_UNCERTAIN')) THEN EXISTS (
   SELECT 1 FROM workspaces w
@@ -120,14 +122,15 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
           ? [status]
           : null;
       const statusFilter = normalizedStatuses?.length ? 'AND status=ANY($2::text[])' : 'AND ($2::text IS NULL OR status=$2)';
-      const values = [user.workspaceId, normalizedStatuses ?? status ?? null, user.id];
-      const count = await client.query(`SELECT count(*) FROM generation_tasks WHERE workspace_id=$1 AND created_by=$3 ${statusFilter}`, values);
-      const rows = await client.query(`SELECT ${fields}, ${videoConfigurationUpdated},
+      const typeFilter = 'AND ($4::text IS NULL OR task_type=$4)';
+      const values = [user.workspaceId, normalizedStatuses ?? status ?? null, user.id, type ?? null];
+      const count = await client.query(`SELECT count(*) FROM generation_tasks WHERE workspace_id=$1 AND created_by=$3 ${statusFilter} ${typeFilter}`, values);
+      const rows = await client.query(`SELECT ${fields}, ${videoConfigurationUpdated}, ${taskNames},
         (SELECT batch_id FROM fission_batch_tasks WHERE task_id=generation_tasks.id) AS "batchId",
         (SELECT item_id FROM fission_batch_tasks WHERE task_id=generation_tasks.id) AS "batchItemId",
         EXISTS(SELECT 1 FROM fission_batch_tasks bt JOIN fission_batches b ON b.id=bt.batch_id
           WHERE bt.task_id=generation_tasks.id AND b.deleted_at IS NOT NULL) AS "batchDeleted"
-        FROM generation_tasks WHERE workspace_id=$1 AND created_by=$3 ${statusFilter} ORDER BY created_at DESC,id DESC LIMIT $4 OFFSET $5`, [...values, pageSize, (page - 1) * pageSize]);
+        FROM generation_tasks WHERE workspace_id=$1 AND created_by=$3 ${statusFilter} ${typeFilter} ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6`, [...values, pageSize, (page - 1) * pageSize]);
       return pageResult(rows.rows.map(row => presentGeneration(row, user.role)), Number(count.rows[0].count), page, pageSize);
     });
     return ok(request, result);
@@ -135,7 +138,7 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string } }>('/api/v1/generation-tasks/:id', { schema: { params: idParams } }, async (request) => {
     const user = await workspaceUser(request);
-    const result = await query(`SELECT ${fields}, ${videoConfigurationUpdated} FROM generation_tasks WHERE id=$1 AND workspace_id=$2`, [request.params.id, user.workspaceId]);
+    const result = await query(`SELECT ${fields}, ${videoConfigurationUpdated}, ${taskNames} FROM generation_tasks WHERE id=$1 AND workspace_id=$2`, [request.params.id, user.workspaceId]);
     if (!result?.rows[0]) throw new HttpError(404, 'TASK_NOT_FOUND');
     return ok(request, presentGeneration(result.rows[0], user.role));
   });

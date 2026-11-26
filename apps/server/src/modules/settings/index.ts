@@ -1,12 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import { query, withTransaction } from '../../infrastructure/postgres.js';
-import { HttpError, audit, idParams, workspaceUser } from '../../infrastructure/http.js';
+import { HttpError, audit, idParams, platformUser, workspaceUser } from '../../infrastructure/http.js';
 import { isDatabaseConfigured } from '../../infrastructure/postgres.js';
 import { isRedisConfigured, getRedisClient } from '../../infrastructure/redis.js';
 import { getObjectStorage } from '../../infrastructure/storage.js';
 import { getQueue, queueNames } from '../../infrastructure/jobs/queues.js';
 import { ok } from '../../types.js';
-import { getPlatformSmtpStatus, savePlatformSmtpConfig, sendSmtpTestEmail, verifySmtpConnection } from './smtp.js';
+import { getPlatformSmtpStatus, savePlatformSmtpConfig, sendSmtpTestEmail, verifySmtpConnection, SmtpCheckError } from './smtp.js';
 import {
   defaultSettings,
   getWorkspaceSettings,
@@ -78,31 +78,39 @@ async function systemStatus() {
 }
 
 export async function registerSettingsRoutes(app: FastifyInstance) {
+  function smtpError(error: unknown, fallback: 'SMTP_VERIFY_FAILED' | 'SMTP_TEST_FAILED'): never {
+    const code = error instanceof SmtpCheckError ? error.code : fallback;
+    const message = code === 'SMTP_DIAGNOSTICS_REQUIRED' ? '邮箱测试功能待更新，请联系平台管理员'
+      : code === 'SMTP_RESULT_UNRECORDED' ? '邮箱测试已执行，但结果暂时无法确认，请先核对状态，不要重复发送'
+      : code === 'SMTP_VERIFY_FAILED' ? 'SMTP 连接测试失败，请检查邮箱配置或稍后重试'
+      : '测试邮件发送失败，请检查邮箱配置或稍后重试';
+    throw new HttpError(503, code, message);
+  }
   app.get('/api/v1/settings/smtp', async (request) => {
-    await workspaceUser(request, ['platform_admin']);
+    await platformUser(request);
     return ok(request, await getPlatformSmtpStatus());
   });
 
   app.put<{ Body: { host: string; port: number; secure: boolean; username: string; sender: string; senderName?: string; replyTo?: string; password?: string } }>('/api/v1/settings/smtp', {
     schema: { body: { type: 'object', additionalProperties: false, required: ['host','port','secure','username','sender'], properties: { host: { type:'string', maxLength:255 }, port: {type:'integer',minimum:1,maximum:65535}, secure:{type:'boolean'}, username:{type:'string',maxLength:254}, sender:{type:'string',maxLength:254}, senderName:{type:'string',maxLength:100}, replyTo:{type:'string',maxLength:254}, password:{type:'string',maxLength:2000} } } },
   }, async (request) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformUser(request);
     await savePlatformSmtpConfig({ ...request.body, replyTo: request.body.replyTo ?? '', password: request.body.password ?? '' }, user.id, request.requestId, user.workspaceId);
     return ok(request, await getPlatformSmtpStatus());
   });
 
   app.post('/api/v1/settings/smtp/verify', async (request) => {
-    await workspaceUser(request, ['platform_admin']);
-    try { await verifySmtpConnection(); return ok(request, { ok: true, message: 'SMTP 连接测试成功' }); }
-    catch (error) { throw new HttpError(503, 'SMTP_VERIFY_FAILED', error instanceof Error ? error.message : 'SMTP_VERIFY_FAILED'); }
+    await platformUser(request);
+    try { const checks = await verifySmtpConnection(); return ok(request, { ok: true, message: 'SMTP 连接测试成功', checks }); }
+    catch (error) { smtpError(error, 'SMTP_VERIFY_FAILED'); }
   });
 
   app.post<{ Body: { to: string } }>('/api/v1/settings/smtp/test', {
     schema: { body: { type:'object', additionalProperties:false, required:['to'], properties:{ to:{type:'string',format:'email',maxLength:254} } } },
   }, async (request) => {
-    await workspaceUser(request, ['platform_admin']);
-    try { await sendSmtpTestEmail(request.body.to); return ok(request, { target: request.body.to, ok: true, message: '测试邮件已发送' }); }
-    catch (error) { throw new HttpError(503, 'SMTP_TEST_FAILED', error instanceof Error ? error.message : 'SMTP_TEST_FAILED'); }
+    await platformUser(request);
+    try { const checks = await sendSmtpTestEmail(request.body.to); return ok(request, { target: request.body.to, ok: true, message: '测试邮件已发送', checks }); }
+    catch (error) { smtpError(error, 'SMTP_TEST_FAILED'); }
   });
   app.get('/api/v1/settings/public', async (request) => {
     const user = await workspaceUser(request);

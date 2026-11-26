@@ -4,6 +4,7 @@ import { joinPersonalVideoGroup,updateVideoGroupState } from './resource-video-i
 import { HttpError } from '../infrastructure/http.js';
 import { resolveSharedVideo } from './product-selection/shared-catalogue.js';
 import { resourceRetentionDays } from './resource-retention.js';
+import { readyGenerationVideoSql } from './resource-generation-outputs.js';
 
 type ArchiveSource = {
   workspaceId: string; userId: string; type: 'upload' | 'manual' | 'favorite' | 'like' | 'snapshot' | 'generation';
@@ -152,18 +153,9 @@ export async function revokeVideoMarkSource(client: PoolClient, workspaceId: str
     [workspaceId,userId,materialId,type]);
 }
 
-export async function archiveGenerationTask(client: PoolClient, workspaceId: string, taskId: string) {
-  const task=(await client.query<{userId:string;createdAt:string;renderMode:string}>(
-    `SELECT created_by AS "userId",created_at AS "createdAt",parameters->>'renderMode' AS "renderMode"
-      FROM generation_tasks WHERE workspace_id=$1 AND id=$2 AND created_by IS NOT NULL
-      AND task_type IN ('product-video','batch-fission') FOR UPDATE`,[workspaceId,taskId])).rows[0];
-  if(!task)return;
-  return archive(client,{workspaceId,userId:task.userId,type:'generation',sourceId:taskId,slot:'task',createdAt:task.createdAt},
-    {key:'generation-task:'+taskId,category:'ai-video',title:'视频生成任务',taskId,subtype:task.renderMode??'rendered-video'});
-}
-
 export async function archiveCompletedGeneration(client: PoolClient, workspaceId: string, taskId: string) {
-  await archiveGenerationTask(client,workspaceId,taskId);
+  // Serialize repair and background indexing without manufacturing a task-only resource.
+  await client.query('SELECT id FROM generation_tasks WHERE workspace_id=$1 AND id=$2 FOR UPDATE',[workspaceId,taskId]);
   const result = await client.query<{
     userId:string; assetId:string; title:string; metadata:Record<string,unknown>; createdAt:string;
   }>(
@@ -176,7 +168,7 @@ export async function archiveCompletedGeneration(client: PoolClient, workspaceId
        ORDER BY created_at,id LIMIT 1) v ON true
      WHERE t.workspace_id=$1 AND t.id=$2 AND t.created_by IS NOT NULL
        AND t.task_type IN ('product-video','batch-fission')
-       AND a.asset_type='video' AND a.status='ready' AND a.byte_size>0 AND a.deleted_at IS NULL`,
+       AND ${readyGenerationVideoSql()}`,
     [workspaceId,taskId]);
   const ids: string[] = [];
   for (const row of result.rows) {

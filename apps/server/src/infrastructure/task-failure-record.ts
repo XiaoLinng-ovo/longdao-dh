@@ -17,7 +17,7 @@ export function redactFailureText(value: string): string {
     .replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+/gi, '[REDACTED_AUTH]')
     .replace(/\bsk[-_][a-z0-9_-]+/gi, '[REDACTED_KEY]')
     .replace(/\bdata:[^\s]+/gi, '[REDACTED_DATA]')
-    .replace(/("?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization|cookie|session|prompt|transcript)"?\s*[:=]\s*)[^\r\n]*/gi, '$1[REDACTED]')
+    .replace(/("?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization|cookie|session|prompt|transcript|verification[_-]?code|otp|phone|display[_-]?name)"?\s*[:=]\s*)[^\r\n]*/gi, '$1[REDACTED]')
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[REDACTED_EMAIL]')
     .slice(0, 1500);
 }

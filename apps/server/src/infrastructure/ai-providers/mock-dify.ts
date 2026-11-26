@@ -14,8 +14,6 @@ export const mockDifyProvider: AiProvider = {
         videoAssetId: 'mock-video-asset',
       },
       providerRequestId,
-      costAmountNumber: 0,
-      costCurrency: 'CNY',
       rawResponse: {
         provider: 'mock-dify',
         deterministic: true,

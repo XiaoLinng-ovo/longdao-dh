@@ -10,6 +10,9 @@
   box-shadow: none;
 }
 .app .page-card.run-monitor:hover { border-color: var(--run-border); box-shadow: none; }
+.app .generation-tasks-page .generation-task-table .generation-col-output { width: 230px; }
+.app .generation-tasks-page .generation-task-table > tbody > tr > td:first-child > strong { font-family: var(--font-sans, sans-serif); font-size: 13px; }
+.app .generation-tasks-page .generation-task-table > tbody > tr > td:first-child > div:not(.generation-task-id-wrap) { font-family: var(--font-sans, sans-serif); font-size: 12px; }
 .app .run-monitor .page-header { margin-bottom: 20px; }
 .app .run-monitor .page-header h2 { color: var(--run-text); font-size: 20px; line-height: 1.4; }
 .app .run-monitor .page-header .eyebrow { color: var(--run-muted); font-size: 11px; }

@@ -72,6 +72,8 @@ import type {
   AiModelTestModelsInput,
   AiModelTestModelsResult,
   PlatformAdminUser,
+  PlatformAdminUserPage,
+  PlatformAdminUserPageInput,
   PlatformAdminUserUpdateInput,
   PlatformAiConfig,
   PlatformAiCapability,
@@ -278,6 +280,7 @@ export interface PlatformDataResourceMap {
   admin?: {
     users: {
       list(): Promise<PlatformAdminUser[]>;
+      page?(input:PlatformAdminUserPageInput):Promise<PlatformAdminUserPage>;
       update(userId: string, input: PlatformAdminUserUpdateInput): Promise<PlatformAdminUser>;
     };
     aiConfig: {
@@ -480,6 +483,7 @@ export function createPlatformDataClient(options: PlatformDataClientOptions = {}
     admin: adminApi ? {
       users: {
         list: () => adminApi.users.list(),
+        ...(adminApi.users.page?{page:(input:PlatformAdminUserPageInput)=>adminApi.users.page!(input)}:{}),
         update: (userId, input) => adminApi.users.update(userId, input),
       },
       aiConfig: {

@@ -81,4 +81,27 @@ describe('SmtpSettingsPanel', () => {
     const view = render(<SmtpSettingsPanel notify={vi.fn()} />);view.unmount();
     await act(async () => reject(Error('late failure')));expect(failureNotify).not.toHaveBeenCalled();
   });
+  it('separates complete configuration from untested connection and email submission', async () => {
+    vi.spyOn(settingsClient, 'getSmtp').mockResolvedValue({ ...saved, configuration: { complete: true, passwordReadable: true, issues: [] }, checks: { available: true, connection: null, testEmail: null } });
+    render(<SmtpSettingsPanel notify={vi.fn()} />);
+    expect(await screen.findByText('已完整')).toBeInTheDocument();
+    expect(screen.getAllByText('未测试')).toHaveLength(2);
+  });
+  it('shows a persisted test timestamp but hides old results while editing', async () => {
+    vi.spyOn(settingsClient, 'getSmtp').mockResolvedValue({ ...saved, configuration: { complete: true, passwordReadable: true, issues: [] }, checks: { available: true, connection: { status: 'passed', checkedAt: '2026-11-26T01:02:03.000Z', errorCode: null }, testEmail: null } });
+    render(<SmtpSettingsPanel notify={vi.fn()} />);
+    expect(await screen.findByText('已通过')).toBeInTheDocument();
+    expect(screen.getByText(/2026.*11.*26/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('SMTP 主机'), { target: { value: 'new.example.com' } });
+    expect(screen.queryByText('已通过')).not.toBeInTheDocument();
+    expect(screen.getAllByText('待保存后测试')).toHaveLength(2);
+  });
+  it('updates only the tested status after a successful connection check', async () => {
+    const checks = { available: true, connection: { status: 'passed' as const, checkedAt: '2026-11-26T01:02:03.000Z', errorCode: null }, testEmail: null };
+    vi.spyOn(settingsClient, 'verifySmtp').mockResolvedValue({ ok: true, message: '连接测试通过', checks });
+    setup();
+    fireEvent.click(await screen.findByRole('button', { name: '测试连接' }));
+    expect(await screen.findByText('已通过')).toBeInTheDocument();
+    expect(screen.getByText('未测试')).toBeInTheDocument();
+  });
 });

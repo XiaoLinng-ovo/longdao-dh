@@ -29,10 +29,13 @@ export function parseInvitationCode(value:string) {
 }
 export const invitationStatus=(invitation:Invitation)=>invitation.usedAt?'accepted':invitation.revokedAt?'revoked':new Date(invitation.expiresAt).getTime()<=Date.now()?'expired':'pending';
 export const invitationStatusLabel={pending:'待接受',accepted:'已接受',expired:'已过期',revoked:'已撤销'} as const;
+export class AuthRequestError extends Error {
+  constructor(message:string,public readonly status:number,public readonly code?:string){super(message);}
+}
 export async function authRequest<T=unknown>(path:string,body?:unknown,method='POST'):Promise<T> {
   const csrf=document.cookie.split(';').map(s=>s.trim()).find(s=>s.startsWith('ld_csrf='))?.slice(8);
   const response=await fetch(`${apiBaseUrl.replace(/\/$/,'')}/api/auth/${path}`,{method,credentials:'include',headers:{'Content-Type':'application/json',...(csrf?{'x-csrf-token':decodeURIComponent(csrf)}:{})},body:JSON.stringify(body)});
   const result=await response.json();
-  if(!response.ok||result.error) throw new Error(result.error?.message??'请求失败');
+  if(!response.ok||result.error) throw new AuthRequestError(result.error?.message??'请求失败',response.status,result.error?.code);
   return result.data;
 }

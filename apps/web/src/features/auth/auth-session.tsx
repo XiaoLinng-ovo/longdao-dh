@@ -62,8 +62,9 @@ export function AuthSessionProvider({ children, auth = serverAuth }: AuthSession
     void refreshSession();
     const storage=(event:StorageEvent)=>{if(event.key===SESSION_CHANGE_KEY)void refreshSession(true);};
     const focus=()=>{void refreshSession();};
+    const timer=window.setInterval(()=>{if(document.visibilityState==='visible')void refreshSession();},30000);
     window.addEventListener('storage',storage);window.addEventListener('focus',focus);
-    return () => {sequence.current++;window.removeEventListener('storage',storage);window.removeEventListener('focus',focus);};
+    return () => {clearInterval(timer);sequence.current++;window.removeEventListener('storage',storage);window.removeEventListener('focus',focus);};
   }, [refreshSession]);
 
   const clearError = useCallback(() => setError(''), []);

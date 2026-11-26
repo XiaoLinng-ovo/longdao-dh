@@ -40,6 +40,7 @@ test('video resources: verified dedup, covers, lineage and private management',{
       await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'brand_operator')",[id,ws]);
       const session=await createSession(id,ws);if(id===user)token=session.token;else peerToken=session.token;
     }
+    await query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'all_features',now()+interval '30 days')",[org,user]);
     const a=await asset(),b=await asset(),different=await asset(otherBytes);let group:any;
     await t.test('dry run is read-only; identical content groups, same titles and forged hashes do not',async()=>{
       await indexVideoAsset(ws,a.id,false);assert.equal((await query('SELECT count(*)::int n FROM video_fingerprints'))!.rows[0].n,0);

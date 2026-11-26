@@ -11,7 +11,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataQueryKeys } from '../../services/data/query-hooks';
 import { usePlatformDataContext } from '../../services/data/platform-data-provider';
 import type { GenerationVersion,GenerationTask } from '../../features/workspace/types';
-import { GenerationProgress, GenerationStatus } from '../../components/GenerationStatus';
+import { GenerationProgress } from '../../components/GenerationStatus';
+import { taskFailure, taskStatusLabels } from './task-failure';
+import { GenerationOutputSummary } from './GenerationOutputSummary';
+import { watchGenerationArchive } from '../../app/useGenerationArchiveNotifications';
+import { useResourceScope } from '../resource-center/useSavedResourceAssets';
 import { fissionBatchApi, type BatchPlan } from '../../services/fission-batch-api';
 import '../content-fission/fission-batch.css';
 
@@ -139,6 +143,7 @@ function TaskIdentifier({ id }: { id: string }) {
 
 export function GenerationTasksPage() {
   const { client } = usePlatformDataContext();
+  const archiveScope=useResourceScope();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const linkedTaskId = searchParams.get('taskId');
@@ -187,7 +192,11 @@ export function GenerationTasksPage() {
     queryFn: () => client.generationTasks.list(listInput),
     placeholderData: (previous) => previous,
     enabled:!linkedTaskId,
+    refetchInterval:query=>query.state.data?.some(task=>['queued','running'].includes(task.status))?3000:false,
   });
+  const observedTasks=(linkedTaskId?(linkedTask.data?[linkedTask.data]:[]):listQuery.data??[])
+    .filter(task=>['product-video','batch-fission'].includes(task.type)&&['queued','running'].includes(task.status)).map(task=>task.id).sort().join(',');
+  useEffect(()=>{for(const id of observedTasks.split(',').filter(Boolean))watchGenerationArchive(id,archiveScope);},[observedTasks,archiveScope]);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: generationTasksKey });
@@ -291,11 +300,11 @@ export function GenerationTasksPage() {
             </colgroup>
             <thead>
               <tr>
-                <th>任务 ID</th>
+                <th>商品 / 视频</th>
                 <th>类型</th>
                 <th>状态</th>
                 <th>进度</th>
-                <th>输出资产</th>
+                <th>结果</th>
                 <th>更新时间</th>
                 <th>操作</th>
               </tr>
@@ -304,11 +313,11 @@ export function GenerationTasksPage() {
               {tasks.map((task) => (
                 <Fragment key={task.id}>
                   <tr data-run-state={task.status}>
-                    <td><TaskIdentifier id={task.id} /></td>
+                    <td><strong>{task.productName || '未关联商品'}</strong><div>{task.videoTitle || '未关联参考视频'}</div><TaskIdentifier id={task.id} /></td>
                     <td><span title={task.type}>{TASK_TYPE_OPTIONS.find(option => option.value === task.type)?.label ?? task.type}</span></td>
-                    <td><GenerationStatus status={task.status} /></td>
+                    <td><span className={'tag ' + (task.status === 'failed' ? 'warning' : '')}>{taskStatusLabels[task.status] ?? '未知状态'}</span></td>
                     <td><GenerationProgress value={task.progress} status={task.status} progressInfo={task.progressInfo} /></td>
-                    <td>{task.outputAssetId || '—'}</td>
+                    <td>{task.status === 'failed' ? taskFailure(task).message : task.outputAssetId ? '结果已保存' : '—'}</td>
                     <td>{new Date(task.updatedAt).toLocaleString('zh-CN')}</td>
                     <td><div className="run-actions">
                       <AppealEntry taskId={task.id}/>
@@ -319,17 +328,19 @@ export function GenerationTasksPage() {
                       {task.nativeShotsAvailable&&<button className="btn ghost small" type="button" onClick={()=>setNativeReviewTask(task)}><Headphones size={16}/>查看已生成镜头</button>}
                       <button className="btn ghost small" type="button" onClick={() => task.batchId && task.batchItemId
                         ? batchRetryMutation.mutate({ batchId: task.batchId, itemId: task.batchItemId })
-                        : retryMutation.mutate(task.id)} disabled={task.status !== 'failed' || task.batchDeleted || batchRetryMutation.isPending || retryMutation.isPending} title={task.batchDeleted ? '创作记录已删除，无法重试' : undefined}>重试</button>
+                        : retryMutation.mutate(task.id)} disabled={task.status !== 'failed' || task.batchDeleted || taskFailure(task).blocked || batchRetryMutation.isPending || retryMutation.isPending} title={task.batchDeleted ? '创作记录已删除，无法重试' : taskFailure(task).blocked ? taskFailure(task).message : undefined}>重试</button>
                     </div></td>
                   </tr>
                   {expandedTaskId === task.id && (
                     <tr className="run-version-row">
                       <td colSpan={7}>
                         <dl className="generation-task-references">
+                          <div><dt>输出资产 ID</dt><dd>{task.outputAssetId || '—'}</dd></div>
                           <div><dt>商品 ID</dt><dd>{task.productId || '—'}</dd></div>
                           <div><dt>素材 ID</dt><dd>{task.videoId || '—'}</dd></div>
                         </dl>
                         <GenerationVersionList taskId={task.id} />
+                        {['product-video','batch-fission'].includes(task.type)&&<GenerationOutputSummary taskId={task.id}/>}
                       </td>
                     </tr>
                   )}
@@ -350,19 +361,17 @@ export function GenerationTasksPage() {
         </div>
       )}
 
-      {tasks.some((task) => task.errorMessage) && (
+      {tasks.some((task) => task.status === 'failed') && (
         <section className="notice-panel error" role="alert">
           <div className="notice-panel-heading"><strong>错误任务</strong></div>
           <div className="generation-error-list">
-            {tasks.filter((task) => task.errorMessage).map((task) => (
+            {tasks.filter((task) => task.status === 'failed').map((task) => (
               <article className="generation-error-item" key={task.id}>
                 <div className="generation-error-meta">
-                  <span className="generation-error-id">{task.id}</span>
-                  <span className="generation-error-code">{task.errorCode || 'TASK_FAILED'}</span>
+                  <span className="generation-error-id">{task.productName || task.videoTitle || '未关联商品的任务'}</span>
                 </div>
-                <p>{task.errorMessage}</p>
+                <p>{taskFailure(task).message}</p>
                 {['ORIGINAL_NATIVE_SCRIPT_MISMATCH','ORIGINAL_NATIVE_RECOGNITION_UNCERTAIN'].includes(task.errorCode??'')&&task.status==='failed'&&!task.batchDeleted&&<button className="btn outline small" type="button" onClick={()=>setNativeReviewTask(task)}><Headphones size={16}/>核听原声</button>}
-                {task.videoAttempt ? <p>视频模型：{task.videoAttempt.model}{task.videoAttempt.sourceName ? ` · ${task.videoAttempt.sourceName}` : ''}{task.videoAttempt.sourceRevision ? ` · v${task.videoAttempt.sourceRevision}` : ''} · 阶段：{({ submit: '提交', poll: '查询进度', download: '下载' } as Record<string, string>)[task.videoAttempt.stage] ?? task.videoAttempt.stage}{task.videoAttempt.httpStatus ? ` · HTTP ${task.videoAttempt.httpStatus}` : ''}{task.videoAttempt.upstreamCode ? ` · ${task.videoAttempt.upstreamCode}` : ''}{task.videoAttempt.upstreamRequestId ? ` · 请求号 ${task.videoAttempt.upstreamRequestId}` : ''}</p> : null}
                 {task.videoConfigurationUpdated ? <p>此错误发生后视频配置已有更新，历史失败不代表新配置的执行结果。</p> : null}
               </article>
             ))}

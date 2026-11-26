@@ -117,7 +117,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       });
     } catch (error) {
       if (error instanceof RegistrationEmailDeliveryError) {
-        request.log.error(error);
+        request.log.error({ err: error }, 'Registration email delivery failed');
         return fail(request, reply, 502, 'EMAIL_DELIVERY_FAILED', '验证码邮件发送失败，请检查邮箱服务配置或稍后重试');
       }
       throw error;
@@ -254,7 +254,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
                   WHERE m.user_id=u.id AND m.status='active' AND o.status='active' AND m.role<>'platform_admin' ORDER BY m.created_at LIMIT 1) END AS role,
               COALESCE(p.status, 'active') AS status, COALESCE(p.can_use_platform, true) AS "canUsePlatform"
          FROM users u LEFT JOIN user_access_policies p ON p.user_id=u.id
-        WHERE lower(u.email) = lower($1) LIMIT 1`, [request.body.email.trim()]);
+        WHERE lower(u.email) = lower($1) AND u.lifecycle_status='active' LIMIT 1`, [request.body.email.trim()]);
     const user = result?.rows[0];
     if (!user || !await verifyPassword(request.body.password, user.passwordHash)) return fail(request, reply, 401, 'INVALID_CREDENTIALS', '邮箱或密码错误，请重新输入');
     if (user.status !== 'active' || !user.canUsePlatform) return fail(request, reply, 403, 'PLATFORM_ACCESS_DENIED', '当前账号已被管理员暂停使用');

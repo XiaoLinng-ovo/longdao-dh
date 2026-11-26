@@ -10,7 +10,13 @@ import { apiBaseUrl, apiMode } from './api-config';
 import { createHttpClient, type HttpClient } from './data/http-client';
 
 export type SmtpSettingsInput = { host: string; port: number; secure: boolean; username: string; sender: string; senderName: string; replyTo: string; password?: string };
-export type SmtpSettingsSnapshot = Omit<SmtpSettingsInput, 'password'> & { password: { configured: boolean; masked: string }; source: 'settings' | 'environment' };
+export type SmtpCheckResult = { status: 'passed' | 'failed'; checkedAt: string; errorCode: string | null };
+export type SmtpChecks = { available: boolean; connection: SmtpCheckResult | null; testEmail: SmtpCheckResult | null };
+export type SmtpSettingsSnapshot = Omit<SmtpSettingsInput, 'password'> & {
+  password: { configured: boolean; masked: string }; source: 'settings' | 'environment';
+  configuration?: { complete: boolean; passwordReadable: boolean; issues: string[] };
+  checks?: SmtpChecks;
+};
 
 export interface SettingsClient {
   get(): Promise<BackendSettingsSnapshot>;
@@ -23,8 +29,8 @@ export interface SettingsClient {
   test(target: 'database' | 'redis' | 'storage'): Promise<BackendSettingsTestResult>;
   getSmtp(): Promise<SmtpSettingsSnapshot>;
   saveSmtp(input: SmtpSettingsInput): Promise<SmtpSettingsSnapshot>;
-  verifySmtp(): Promise<{ ok: boolean; message: string }>;
-  testSmtp(to:string): Promise<{target:string;ok:boolean;message:string}>;
+  verifySmtp(): Promise<{ ok: boolean; message: string; checks?: SmtpChecks }>;
+  testSmtp(to:string): Promise<{target:string;ok:boolean;message:string;checks?: SmtpChecks}>;
   getApiCredentials(): Promise<BackendApiCredentialsSnapshot>;
   updateApiCredential(provider: 'juliang_baiying' | 'doubao_search' | 'douyin_marketing', input: {
     enabled?: boolean;

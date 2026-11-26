@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { sharedCatalogueWorkspaceId } from './product-selection/shared-catalogue.js';
 import { archiveAsset, archiveCompletedGeneration, archiveMaterial } from './resource-center-service.js';
+import { readyGenerationVideoSql } from './resource-generation-outputs.js';
 
 /** Read-only ownership audit. Historical writes are deliberately a separate rollout step. */
 export async function previewResourceBackfill(client:PoolClient,workspaceId?:string) {
@@ -32,11 +33,7 @@ export async function previewResourceBackfill(client:PoolClient,workspaceId?:str
         AND (a.id=t.output_asset_id OR EXISTS(SELECT 1 FROM generation_versions gv
           WHERE gv.task_id=t.id AND a.id=ANY(gv.output_asset_ids)))
       WHERE ($1::uuid IS NULL OR t.workspace_id=$1) AND t.created_by IS NOT NULL
-        AND t.task_type IN ('product-video','batch-fission') AND a.asset_type='video'
-        AND a.status='ready' AND a.byte_size>0 AND a.deleted_at IS NULL
-      UNION
-      SELECT t.workspace_id,t.created_by,'generation-task','task:'||t.id,t.id,'task' FROM generation_tasks t
-        WHERE ($1::uuid IS NULL OR t.workspace_id=$1) AND t.created_by IS NOT NULL AND t.task_type IN ('product-video','batch-fission')
+        AND t.task_type IN ('product-video','batch-fission') AND ${readyGenerationVideoSql()}
       UNION
       SELECT s.workspace_id,s.created_by,'snapshot','asset:'||si.image_asset_id,s.id,si.source_slot FROM selection_snapshots s
         JOIN selection_snapshot_items si ON si.snapshot_id=s.id WHERE ($1::uuid IS NULL OR s.workspace_id=$1)
@@ -94,6 +91,9 @@ export async function applyResourceBackfill(client:PoolClient,workspaceId:string
       UNION ALL
       SELECT 'task:'||t.id,'generation',t.created_by,t.id,'',NULL::uuid,t.created_at FROM generation_tasks t
         WHERE t.workspace_id=$1 AND t.created_by IS NOT NULL AND t.task_type IN ('product-video','batch-fission')
+          AND EXISTS(SELECT 1 FROM assets a WHERE a.workspace_id=t.workspace_id AND ${readyGenerationVideoSql()}
+            AND (a.id=t.output_asset_id OR EXISTS(SELECT 1 FROM generation_versions gv
+              WHERE gv.task_id=t.id AND a.id=ANY(gv.output_asset_ids))))
       UNION ALL
       SELECT 'snapshot:'||s.id||':'||si.source_slot,'snapshot',s.created_by,s.id,si.source_slot,si.image_asset_id,si.created_at
         FROM selection_snapshots s JOIN selection_snapshot_items si ON si.snapshot_id=s.id

@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useFailureState } from '../../app/useFailureFeedback';
 import { Mail, PlugZap, Save } from 'lucide-react';
-import { settingsClient, type SmtpSettingsInput, type SmtpSettingsSnapshot } from '../../services/settings-client';
+import { settingsClient, type SmtpCheckResult, type SmtpSettingsInput, type SmtpSettingsSnapshot } from '../../services/settings-client';
 import './SmtpSettingsPanel.css';
 
 function draftFrom(config: SmtpSettingsSnapshot): SmtpSettingsInput {
   return { host: config.host, port: config.port, secure: config.secure, username: config.username,
     sender: config.sender, senderName: config.senderName, replyTo: config.replyTo, password: '' };
+}
+
+function CheckStatus({ label, result, pending = false }: { label: string; result?: SmtpCheckResult | null; pending?: boolean }) {
+  const text = pending ? '待保存后测试' : !result ? '未测试' : result.status === 'passed' ? '已通过' : '未通过';
+  return <div><dt>{label}</dt><dd data-state={pending ? 'pending' : result?.status ?? 'pending'}>{text}
+    {!pending && result && <time dateTime={result.checkedAt}>{new Date(result.checkedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}</time>}
+  </dd></div>;
 }
 
 export function SmtpSettingsPanel({ notify }: { notify(message: string): void }) {
@@ -56,13 +63,29 @@ export function SmtpSettingsPanel({ notify }: { notify(message: string): void })
     reportError('');
     try {
       const result = mode === 'verify' ? await settingsClient.verifySmtp() : await settingsClient.testSmtp(to.trim());
-      if (alive.current) notify(result.message);
-    } catch (cause) { if (alive.current) reportError(cause); }
+      if (alive.current) {
+        if (result.checks) setConfig(current => current ? { ...current, checks: result.checks } : current);
+        notify(result.message);
+      }
+    } catch (cause) {
+      if (alive.current) {
+        reportError(cause);
+        try {
+          const latest = await settingsClient.getSmtp();
+          if (alive.current) setConfig(current => current ? { ...current, checks: latest.checks } : current);
+        } catch { /* Keep the primary action error visible if refreshing also fails. */ }
+      }
+    }
     finally { if (alive.current) setAction(null); }
   };
 
   return <div className="smtp-settings-panel">
     {error && <p className="form-error" role="alert">{error}</p>}
+    <dl className="smtp-status" aria-label="邮箱服务状态">
+      <div><dt>配置完整性</dt><dd data-state={config.configuration?.complete ? 'passed' : 'pending'}>{dirty ? '有未保存更改' : !config.configuration ? '待核验' : config.configuration.complete ? '已完整' : config.configuration.passwordReadable ? '待补齐' : '密码读取异常'}</dd></div>
+      <CheckStatus label="SMTP 连接" result={config.checks?.connection} pending={dirty} />
+      <CheckStatus label="测试邮件提交" result={config.checks?.testEmail} pending={dirty} />
+    </dl>
     <section className="smtp-card" aria-labelledby="smtp-config-title">
       <header className="smtp-card-header">
         <div><h3 id="smtp-config-title">SMTP 设置</h3><p>配置用于发送验证码的邮件服务</p></div>

@@ -1,4 +1,3 @@
-import { archiveGenerationTask } from './resource-center-service.js';
 import { creationAssetAccess } from './creation-privacy.js';
 import { captureGenerationInput } from './generation-input-snapshot.js';
 import type { PoolClient } from 'pg';
@@ -130,7 +129,6 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
         VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14::jsonb) RETURNING ${generationTaskFields}`,
         [user.workspaceId, body.inputAssetId ?? null, body.type, effectiveProductId, body.videoId ?? null, body.idempotencyKey, parameters, body.provider ?? null, body.model ?? null, body.promptVersion ?? null, timeoutSeconds, maxRetries, user.id, inputSnapshot ? JSON.stringify(inputSnapshot) : null]);
       const task = result.rows[0];
-      await archiveGenerationTask(client,user.workspaceId,task.id);
       if (batch) await client.query(
         'INSERT INTO fission_batch_tasks(task_id,batch_id,item_id,workspace_id,stage,variant,revision) VALUES($1,$2,$3,$4,$5,$6,$7)',
         [task.id,batch.batchId,batch.itemId,user.workspaceId,batch.stage,batch.variant,batch.revision]);

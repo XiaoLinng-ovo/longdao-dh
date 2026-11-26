@@ -61,8 +61,9 @@ export function registerAccountRoutes(app: FastifyInstance) {
     }
     const profile = await withTransaction(async client => {
       const result = await client.query<Profile>(`UPDATE users SET display_name=COALESCE($2,display_name),
-        phone=CASE WHEN $3::boolean THEN $4 ELSE phone END,updated_at=now() WHERE id=$1
+        phone=CASE WHEN $3::boolean THEN $4 ELSE phone END,updated_at=now() WHERE id=$1 AND lifecycle_status='active'
         RETURNING id,email,display_name AS "displayName",phone`, [user.id,displayName ?? null,phone !== undefined,phone || null]);
+      if(!result.rowCount)throw new HttpError(403,'ACCOUNT_CLOSED','账号已停止使用');
       if (user.workspaceId) await audit(client,user.workspaceId,user.id,'auth.profile.update','user',user.id,request.requestId);
       return result.rows[0];
     });
@@ -81,7 +82,7 @@ export function registerAccountRoutes(app: FastifyInstance) {
         if (email === user!.email.toLowerCase()) return fail(request, reply, 400, 'EMAIL_UNCHANGED', '请输入与当前绑定邮箱不同的新邮箱');
         if ((await query('SELECT id FROM users WHERE lower(email)=$1', [email]))?.rowCount) return fail(request, reply, 409, 'EMAIL_ALREADY_EXISTS', '该邮箱已被绑定');
       }
-      const resetUser = purpose === 'password_reset' ? (await query<{id:string}>('SELECT id FROM users WHERE lower(email)=$1', [email]))?.rows[0] : null;
+      const resetUser = purpose === 'password_reset' ? (await query<{id:string}>("SELECT id FROM users WHERE lower(email)=$1 AND lifecycle_status='active'", [email]))?.rows[0] : null;
       try {
         const result = await issueAccountEmailCode(email, request.ip, {purpose,userId:user?.id ?? resetUser?.id ?? null,currentEmail:user?.email ?? email});
         if (result.kind === 'account_changed') return fail(request, reply, 409, 'ACCOUNT_CHANGED', '账户信息已变更，请刷新页面后重试');
@@ -116,7 +117,7 @@ export function registerAccountRoutes(app: FastifyInstance) {
         let outcome: {kind:string;profile?:Profile};
         try {
           outcome = await withTransaction(async client => {
-            const current = (await client.query<Profile & {passwordHash:string|null}>('SELECT id,email,display_name AS "displayName",phone,password_hash AS "passwordHash" FROM users WHERE id=$1 FOR UPDATE', [target.id])).rows[0];
+            const current = (await client.query<Profile & {passwordHash:string|null}>("SELECT id,email,display_name AS \"displayName\",phone,password_hash AS \"passwordHash\" FROM users WHERE id=$1 AND lifecycle_status='active' FOR UPDATE", [target.id])).rows[0];
             if (!current || current.email.toLowerCase() !== target.email.toLowerCase()) return {kind:'invalid'};
             if (purpose === 'email_change') {
               await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`registration-email:${email}`]);

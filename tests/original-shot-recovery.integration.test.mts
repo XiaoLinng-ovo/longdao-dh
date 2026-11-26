@@ -328,6 +328,8 @@ test('task-wide recovery preflight is read-only and precedes new paid work', { s
       await query('UPDATE products SET metadata=$2::jsonb WHERE id=$1',[productId,JSON.stringify({fissionProductBrief:{...brief,appearance:'New appearance after submission',revision:'new-revision'}})]);
       child.mock.method(storage, 'isConfigured', () => true);
       child.mock.method(storage, 'ensureBucket', async () => storage.defaultBucket);
+      child.mock.method(storage, 'inspectObject', async (_bucket: string, key: string) =>
+        objects.has(key) ? { byteSize: objects.get(key)!.length } : null);
       child.mock.method(storage, 'putObject', async request => {
         const bytes = Buffer.from(request.body); objects.set(request.objectKey, bytes);
         return { bucket: storage.defaultBucket, objectKey: request.objectKey, byteSize: bytes.length };

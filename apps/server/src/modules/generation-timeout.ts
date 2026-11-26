@@ -5,6 +5,7 @@ import { isRedisConfigured } from '../infrastructure/redis.js';
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxEventTypes, outboxIdempotencyKey, outboxTopics } from '../infrastructure/outbox/events.js';
 import { processGenerationJob } from '../workers/generation.js';
+import { canResumeAccountTask, lockAccountLifecycle } from './account-lifecycle.js';
 
 export type TimeoutSweepResult = {
   scanned: number;
@@ -53,6 +54,7 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
   const result: TimeoutSweepResult = { scanned: 0, retried: 0, failed: 0, requeued: 0, inlineProcessed: 0 };
 
   const outcome = await withTransaction(async (client: PoolClient) => {
+    await lockAccountLifecycle(client);
     const locked = await client.query<TimeoutRow>(
       `SELECT id,
               workspace_id AS "workspaceId",
@@ -86,11 +88,12 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
     const rows = locked.rows ?? [];
     const requeue: RequeueTarget[] = [];
     for (const task of rows) {
-      const canRetry = !task.referenceAnalysis && !task.billed && task.retryCount < task.maxRetries;
+      const accountAllowed = await canResumeAccountTask(client, task.id);
+      const canRetry = accountAllowed && !task.referenceAnalysis && !task.billed && task.retryCount < task.maxRetries;
       const fromStatus = task.status;
       const toStatus = canRetry ? 'queued' : 'failed';
-      const errorCode = task.referenceAnalysis && task.interrupted ? 'GENERATION_WORKER_INTERRUPTED' : 'GENERATION_TIMEOUT';
-      const errorMessage = task.referenceAnalysis
+      const errorCode = !accountAllowed ? 'ACCOUNT_ACCESS_REVOKED' : task.referenceAnalysis && task.interrupted ? 'GENERATION_WORKER_INTERRUPTED' : 'GENERATION_TIMEOUT';
+      const errorMessage = !accountAllowed ? '账号或企业访问权限已撤销，已保留上游任务凭据，不再自动重新提交' : task.referenceAnalysis
         ? task.interrupted ? '参考分析执行进程已中断（超过 2 分钟无心跳）。已保留完成的检查点，请重试；不会自动重复提交模型'
           : '参考分析超过执行时限（最长 10 分钟）仍未完成，已停止等待并保留检查点。请检查模型/语音服务后重试，不会自动重复提交模型'
         : canRetry

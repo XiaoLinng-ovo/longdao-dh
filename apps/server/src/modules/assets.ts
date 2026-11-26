@@ -194,7 +194,7 @@ export async function registerAssetRoutes(app: FastifyInstance) {
       return ok(request, signed);
     } catch (error) {
       if (error instanceof HttpError) throw error;
-      request.log.error(error);
+      request.log.error({ err: error }, 'Asset upload URL creation failed');
       reply.code(503);
       throw storageOperationError(error);
     }

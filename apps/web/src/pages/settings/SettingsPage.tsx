@@ -274,7 +274,9 @@ function PasswordChangeCard({ Card, onSave, saving, minLength }: {
 export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) {
   const { section: routeSection } = useParams<{ section?: string }>();
   const section = parseSection(routeSection);
-  const { session } = useAuthSession();
+  const needsWorkspaceSettings = section !== 'smtp';
+  const { session, mode } = useAuthSession();
+  const visibleNavigation = mode === 'server' && !session?.workspaceId ? settingsNavigation.filter(item => item.key === 'smtp') : settingsNavigation;
   const isPlatformAdmin = (session?.role ?? role) === 'platform_admin';
   const [snapshot, setSnapshot] = useState<BackendSettingsSnapshot>();
   const [loading, setLoading] = useState(false);
@@ -298,8 +300,8 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
   }, []);
 
   useEffect(() => {
-    if (isPlatformAdmin) void loadSettings();
-  }, [isPlatformAdmin, loadSettings]);
+    if (isPlatformAdmin && needsWorkspaceSettings) void loadSettings();
+  }, [isPlatformAdmin, loadSettings, needsWorkspaceSettings]);
 
   const activeItem = useMemo(() => settingsNavigation.find((item) => item.key === section) ?? settingsNavigation[0], [section]);
   const save = async (target: BackendSettingsSection, values: Record<string, unknown>) => {
@@ -367,7 +369,7 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
     <PageHeader eyebrow="系统设置" title="账号与平台设置" />
     <div className="settings-shell">
       <aside className="settings-nav" aria-label="设置分页">
-        {settingsNavigation.map((item) => (
+        {visibleNavigation.map((item) => (
           <Link key={item.key} className={item.key === section ? 'active' : ''} to={`/settings/${item.key}`}>
             <span>{item.icon}</span>
             <div><strong>{item.label}</strong></div>
@@ -380,8 +382,8 @@ export function SettingsPage({ role, notify, Card, Status }: SettingsPageProps) 
 
         </div>
         <OperationProgress active={Boolean(savingSection || changingPassword || testingTarget)} title={testingTarget ? '正在测试服务连接' : changingPassword ? '正在修改密码' : '正在保存设置'} />
-        {loading && <OperationProgress title="正在加载后端设置..." />}
-        {loadError && !loading && <div className="state-page error" role="alert">{loadError}</div>}
+        {needsWorkspaceSettings && loading && <OperationProgress title="正在加载后端设置..." />}
+        {needsWorkspaceSettings && loadError && !loading && <div className="state-page error" role="alert">{loadError}</div>}
         {actionError && <p className="form-error" role="alert">{actionError}</p>}
         {snapshot && section === 'overview' && <OverviewPanel snapshot={snapshot} Card={Card} Status={Status} role={role} session={session} canManage />}
         {snapshot && section === 'general' && (

@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { verifyRelease, hashFile } from './production-artifacts.mjs';
+import { accountAcceptance, accountAdmissionBlockers, requiresAccountAdmission } from './account-lifecycle-admission.mjs';
 
 export const requiredAcceptance = ['web-tests', 'server-tests', 'typecheck', 'browser-desktop', 'browser-mobile',
   'failure-feedback', 'upload-retry', 'permissions', 'database-restore', 'media-restore', 'rollback-rehearsal'];
@@ -21,7 +22,9 @@ export function evaluateReleaseGate({ release, audit, preflight, acceptance }, n
     const matching = checks.filter(check => check.name === name);
     if (matching.length !== 1 || matching[0].status !== 'passed' || !matching[0].evidenceSha256?.match(/^[a-f0-9]{64}$/)) blockers.push('ACCEPTANCE_REQUIRED:' + name);
   }
+  blockers.push(...accountAdmissionBlockers(release, acceptance));
   return { checkedAt: new Date(now).toISOString(), release: release.id, releaseDigest: release.digest,
+    ...(requiresAccountAdmission(release) ? { accountLifecycleAdmission: blockers.length ? 'blocked' : 'passed' } : {}),
     status: blockers.length ? 'blocked' : 'passed', blockers, deploymentPerformed: false,
     limits: ['Local evidence is not a signed attestation.', 'This command never migrates, stops, deploys or restores production.'] };
 }
@@ -30,6 +33,7 @@ export async function verifyReleaseAdmission(release, gatePath) {
   const report=JSON.parse(await readFile(gatePath,'utf8'));
   if(report.status!=='passed'||report.release!==release.id||report.releaseDigest!==release.digest
     || !Array.isArray(report.blockers)||report.blockers.length||!Number.isFinite(Date.parse(report.checkedAt))||Date.parse(report.checkedAt)>Date.now())throw Error('MATCHING_RELEASE_GATE_REQUIRED');
+  if(requiresAccountAdmission(release) && report.accountLifecycleAdmission!=='passed')throw Error('ACCOUNT_LIFECYCLE_ADMISSION_REQUIRED');
   return report;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -45,6 +49,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [audit, preflight, acceptance] = await Promise.all(['audit', 'preflight', 'acceptance'].map(async key => JSON.parse(await readFile(args[key], 'utf8'))));
     for (const check of acceptance.checks ?? []) {
       if (!check.evidenceFile || await hashFile(check.evidenceFile) !== check.evidenceSha256) throw Error('ACCEPTANCE_EVIDENCE_CHECKSUM_FAILED');
+      if (accountAcceptance.includes(check.name)) check.accountEvidence = JSON.parse(await readFile(check.evidenceFile, 'utf8'));
     }
     const report = evaluateReleaseGate({ release, audit, preflight, acceptance });
     await writeFile(args.output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });

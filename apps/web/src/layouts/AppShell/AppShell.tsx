@@ -37,7 +37,7 @@ export function AppShell({ children, role, state, notify, resetPlatformState }: 
   const workspaceName = useGlobalStore((store) => store.currentWorkspace?.name ?? '龙道数据集团');
   const current = findNavigationItem(location.pathname);
   const hasWorkspace = mode !== 'server' || Boolean(session?.workspaceId);
-  const availableItems = navigationItems.filter(item => item.path !== '/account' && (hasWorkspace || ['/enterprises', '/platform-billing','/appeals','/messages','/admin/appeals'].includes(item.path)));
+  const availableItems = navigationItems.filter(item => item.path !== '/account' && (hasWorkspace || (role === 'platform_admin' && item.path === '/settings') || ['/enterprises', '/platform-billing','/appeals','/messages','/admin/appeals'].includes(item.path)));
   const workflowItems = availableItems.filter((item) => item.step);
   const customFissionItems = availableItems.filter((item) => item.customFission && (!item.roles || item.roles.includes(role)));
   const overviewItems = availableItems.filter((item) => !item.step && !item.customFission && (!item.roles || item.roles.includes(role)));

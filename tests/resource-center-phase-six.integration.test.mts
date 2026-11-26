@@ -5,7 +5,8 @@ import { buildApp } from '../apps/server/src/app.ts';
 import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { outboxTopics, outboxEventTypes } from '../apps/server/src/infrastructure/outbox/events.ts';
-import { archiveCompletedGeneration, archiveGenerationTask } from '../apps/server/src/modules/resource-center-service.ts';
+import { archiveCompletedGeneration } from '../apps/server/src/modules/resource-center-service.ts';
+import { legacyGenerationPlaceholder as archiveGenerationTask } from './resource-legacy-fixture.mts';
 import { billingTestDatabase } from './billing-test-database.mts';
 
 test('resource phase six: personal diagnosis and non-billing index repair',{skip:!process.env.DATABASE_URL,timeout:120000},async t=>{
@@ -43,10 +44,10 @@ test('resource phase six: personal diagnosis and non-billing index repair',{skip
     const dead=await event(mine);
     await t.test('diagnosis is read-only, private and excludes internal/unready outputs and secret errors',async()=>{
       const before=await counts(),health=await api('GET','health');
-      assert.deepEqual(health.generation,{tasks:1,missingSources:2,exhaustedTasks:1});
+      assert.deepEqual(health.generation,{tasks:1,missingSources:1,exhaustedTasks:1,missingOutputTasks:0});
       const page=await api('GET','health/issues?kind=generation');assert.equal(page.items.length,1);assert.equal(page.items[0].id,mine);assert.equal(page.items[0].attempts,5);
       assert.ok(!JSON.stringify(page).includes('SECRET'));assert.deepEqual(await counts(),before);
-      assert.equal((await api('GET','health',undefined,peer)).generation.tasks,1);
+      assert.equal((await api('GET','health',undefined,peer)).generation.tasks,0);
       for(const id of [other,remote,internal,randomUUID()])await api('POST','generation/'+id+'/repair',{},owner,404);
       await api('GET','health',undefined,'anonymous',401);
       await api('POST','generation/'+mine+'/repair',{},reviewer,403);
@@ -56,7 +57,7 @@ test('resource phase six: personal diagnosis and non-billing index repair',{skip
       const before=await counts(),original=(await query('SELECT * FROM generation_tasks WHERE id=$1',[mine]))!.rows[0];
       assert.deepEqual(await api('POST','generation/'+mine+'/repair',{}),{taskId:mine,repaired:true});
       const after=await counts();for(const name of ['generation_tasks','billing_ledger','assets'])assert.equal(after[name],before[name]);
-      assert.equal(after.resource_item_sources-before.resource_item_sources,2);
+      assert.equal(after.resource_item_sources-before.resource_item_sources,1);
       assert.deepEqual((await query('SELECT * FROM generation_tasks WHERE id=$1',[mine]))!.rows[0],original);
       const e=(await query('SELECT status,last_error FROM outbox_events WHERE id=$1',[dead]))!.rows[0];assert.deepEqual(e,{status:'published',last_error:null});
       assert.equal((await api('GET','health')).generation.tasks,0);
@@ -66,7 +67,7 @@ test('resource phase six: personal diagnosis and non-billing index repair',{skip
     });
     await t.test('hidden state and personal names survive repair and hidden tasks pass diagnosis',async()=>{
       const hidden=await task();const placeholder=await withTransaction(c=>archiveGenerationTask(c,ws,hidden));
-      await api('PATCH','items/'+placeholder,{title:'我的任务名称'});await api('POST','manage',{ids:[placeholder],action:'hide'});
+      await query(`INSERT INTO resource_user_state(workspace_id,user_id,resource_id,title_override,hidden_at) VALUES($1,$2,$3,'我的任务名称',now())`,[ws,owner,placeholder]);
       assert.equal((await api('GET','health')).generation.tasks,0);
       const asset=await output(hidden);assert.equal((await api('GET','health')).generation.missingSources,1);
       await api('POST','generation/'+hidden+'/repair',{});
@@ -76,7 +77,7 @@ test('resource phase six: personal diagnosis and non-billing index repair',{skip
       assert.equal(stored.title_override,'我的任务名称');assert.ok(stored.hidden_at);
     });
     await t.test('keyset pages are bounded/disjoint and parameters are validated',async()=>{
-      for(let i=0;i<4;i++)await task();
+      for(let i=0;i<4;i++){const id=await task();await output(id);}
       const one=await api('GET','health/issues?kind=generation&pageSize=2');assert.equal(one.items.length,2);assert.ok(one.pageInfo.hasMore);
       const two=await api('GET','health/issues?kind=generation&pageSize=2&after='+one.pageInfo.nextCursor);
       assert.equal(two.items.length,2);assert.equal(new Set([...one.items,...two.items].map((row:any)=>row.id)).size,4);
@@ -92,7 +93,7 @@ test('resource phase six: personal diagnosis and non-billing index repair',{skip
       const page=await api('GET','health/issues?kind=snapshot');assert.equal(page.items.length,1);assert.equal(page.items[0].id,mine);assert.deepEqual(await counts(),before);
     });
     await t.test('failed projection rolls back sources, audit and event publication together',async()=>{
-      const id=await task(),e=await event(id),before=await counts();
+      const id=await task();await output(id);const e=await event(id),before=await counts();
       await query(`CREATE FUNCTION phase_six_index_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture index failure'; END $$`);
       await query('CREATE TRIGGER phase_six_fail BEFORE INSERT ON resource_item_sources FOR EACH ROW EXECUTE FUNCTION phase_six_index_failure()');
       try {await api('POST','generation/'+id+'/repair',{},owner,500);}finally{await query('DROP TRIGGER phase_six_fail ON resource_item_sources');await query('DROP FUNCTION phase_six_index_failure()');}
@@ -101,7 +102,7 @@ test('resource phase six: personal diagnosis and non-billing index repair',{skip
     await t.test('concurrent repairs and background archive converge without duplicate sources',async()=>{
       const id=await task();await output(id);await event(id);
       await Promise.all([api('POST','generation/'+id+'/repair',{}),api('POST','generation/'+id+'/repair',{}),withTransaction(c=>archiveCompletedGeneration(c,ws,id))]);
-      assert.equal((await query(`SELECT count(*)::int AS n FROM resource_item_sources WHERE source_id=$1 AND source_type='generation'`,[id]))!.rows[0].n,2);
+      assert.equal((await query(`SELECT count(*)::int AS n FROM resource_item_sources WHERE source_id=$1 AND source_type='generation'`,[id]))!.rows[0].n,1);
     });
   }finally{await app.close();await dispose();}
 });

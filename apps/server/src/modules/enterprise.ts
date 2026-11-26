@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { changeAccountPolicy } from './account-lifecycle.js';
 import { encryptSecret, decryptSecret } from './settings/secrets.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { PoolClient } from 'pg';
@@ -80,18 +81,11 @@ export async function registerEnterpriseRoutes(app:FastifyInstance) {
        WHERE m.user_id=u.id AND m.status<>'removed' ORDER BY m.created_at LIMIT 1) AS "enterpriseName"
       FROM users u LEFT JOIN user_access_policies p ON p.user_id=u.id ORDER BY u.created_at DESC LIMIT 1000`))?.rows??[]});
   });
-  app.patch<{Params:{id:string};Body:{status:'active'|'suspended'}}>('/api/v1/platform/accounts/:id',{
-    schema:{params:idParams,body:objectBody({status:{enum:['active','suspended']}},['status'])}},async request=>{
+  app.patch<{Params:{id:string};Body:{status:'active'|'suspended';reason?:string;confirmTakeover?:boolean;commandKey?:string}}>('/api/v1/platform/accounts/:id',{
+    schema:{params:idParams,body:objectBody({status:{enum:['active','suspended']},reason:{type:'string',minLength:1,maxLength:500},confirmTakeover:{type:'boolean'},commandKey:uuidSchema},['status'])}},async request=>{
     const user=await platformUser(request);
-    if(user.id===request.params.id) throw new HttpError(409,'CANNOT_EDIT_SELF');
-    await withTransaction(async client=>{
-      await client.query('SELECT pg_advisory_xact_lock(86718672)');
-      if(!(await client.query('SELECT 1 FROM users WHERE id=$1 FOR UPDATE',[request.params.id])).rowCount) throw new HttpError(404,'ACCOUNT_NOT_FOUND');
-      if(request.body.status==='suspended') await protectLastAdmin(client,request.params.id);
-      await client.query(`INSERT INTO user_access_policies(user_id,status) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET status=$2,updated_at=now()`,[request.params.id,request.body.status]);
-      if(request.body.status==='suspended') await client.query('UPDATE sessions SET revoked_at=now() WHERE user_id=$1',[request.params.id]);
-      await platformAudit(client,request,user.id,'enterprise.account.status',request.params.id);
-    });return ok(request,{updated:true});
+    await changeAccountPolicy(user.id,request.params.id,request.body,request.requestId);
+    return ok(request,{updated:true});
   });
   app.get('/api/v1/platform/enterprises',async request=>{
     await platformUser(request);
@@ -300,7 +294,7 @@ export async function registerEnterpriseRoutes(app:FastifyInstance) {
       const invitation=(await client.query<InvitationDetails>(invitationSelect+' WHERE i.id=$1 FOR UPDATE OF i',[candidate.id])).rows[0];
       let account=(await client.query<{id:string;passwordHash:string|null}>('SELECT id,password_hash AS "passwordHash" FROM users WHERE lower(email)=$1 FOR UPDATE',[email])).rows[0];
       if(account?.passwordHash&&sessionUser?.id!==account.id&&!await verifyPassword(request.body.password??'',account.passwordHash)) throw new HttpError(403,'EXISTING_PASSWORD_REQUIRED','该邮箱已有账号，请填写原登录密码');
-      if(account&&(await client.query('SELECT 1 FROM platform_administrators WHERE user_id=$1 UNION ALL SELECT 1 FROM user_access_policies WHERE user_id=$1 AND (status<>\'active\' OR NOT can_use_platform)',[account.id])).rowCount) throw new HttpError(403,'ACCOUNT_UNAVAILABLE','此账号不可加入企业，请联系平台管理员');
+      if(account&&(await client.query('SELECT 1 FROM users WHERE id=$1 AND lifecycle_status<>\'active\' UNION ALL SELECT 1 FROM platform_administrators WHERE user_id=$1 UNION ALL SELECT 1 FROM user_access_policies WHERE user_id=$1 AND (status<>\'active\' OR NOT can_use_platform)',[account.id])).rowCount) throw new HttpError(403,'ACCOUNT_UNAVAILABLE','此账号不可加入企业，请联系平台管理员');
       const status=invitationStatus(invitation);
       if(status!=='pending') {
         if(status==='accepted'&&account&&(invitation.email!==null||invitation.acceptedBy===account.id)&&(sessionUser?.id===account.id||Boolean(account.passwordHash))&&invitation.organizationStatus==='active'&&(await client.query("SELECT 1 FROM memberships WHERE user_id=$1 AND workspace_id=$2 AND status='active'",[account.id,invitation.workspaceId])).rowCount) return {userId:account.id,workspaceId:invitation.workspaceId};

@@ -14,8 +14,6 @@ export const mockOpenAiProvider: AiProvider = {
         videoAssetId: 'mock-video-asset',
       },
       providerRequestId,
-      costAmountNumber: 0.01,
-      costCurrency: 'CNY',
       rawResponse: {
         provider: 'mock-openai',
         deterministic: true,

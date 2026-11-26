@@ -48,6 +48,7 @@ export function ResourceArchiveHealth({scope,onClose}:{scope:string;onClose():vo
     {health.data&&!health.isError&&<dl className="rc-health-summary">
       <div><dt>待补来源索引</dt><dd>{health.data.generation.missingSources}</dd></div>
       <div><dt>补偿重试已耗尽</dt><dd>{health.data.generation.exhaustedTasks}</dd></div>
+      <div><dt>任务完成但成片不可用</dt><dd>{health.data.generation.missingOutputTasks??0}</dd></div>
       <div><dt>快照图片失败</dt><dd>{health.data.snapshots.failed}</dd></div>
       <div><dt>快照缺图 / 待处理</dt><dd>{health.data.snapshots.missing} / {health.data.snapshots.pending}</dd></div>
     </dl>}
@@ -67,12 +68,13 @@ export function ResourceArchiveHealth({scope,onClose}:{scope:string;onClose():vo
     <ul className="rc-health-list">{items.map(item=><li key={item.id}>
       <div className="rc-health-description"><h4>{'name' in item?item.name:'生成任务 '+item.id.slice(0,8)}</h4>
         {'name' in item?<p>失败 {item.failed} · 缺图 {item.missing} · 待处理 {item.pending}</p>:
-          <p>{taskStatuses[item.status]??'未知状态'} · 缺少 {item.missingSources} 条索引 · {item.recoveryExhausted?'自动补偿已停止':'待补偿 '+item.recoveryEvents+' 项'}</p>}
+          <p>{taskStatuses[item.status]??'未知状态'} · {item.outputMissing?'成片缺失或不可用，待核查':'缺少 '+item.missingSources+' 条索引 · '+(item.recoveryExhausted?'自动补偿已停止':'待补偿 '+item.recoveryEvents+' 项')}</p>}
         <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString('zh-CN',{hour12:false})}</time></div>
       <div className="rc-health-controls">{'name' in item?
         <Link className="btn outline small" to={'/product-selection?snapshot='+encodeURIComponent(item.id)} onClick={onClose}><ArrowUpRight size={15}/>查看快照</Link>:
         <><Link className="btn outline small" to={'/generation-tasks?taskId='+encodeURIComponent(item.id)} onClick={onClose}><ArrowUpRight size={15}/>查看任务</Link>
-        {canManageResources(role)&&<button className="btn outline small" disabled={busy} onClick={()=>{setConfirm(item);setError('');}}><Wrench size={15}/>修复索引</button>}</>}
+        {item.outputMissing&&<span role="status">无有效成片，需核查任务</span>}
+        {canManageResources(role)&&!item.outputMissing&&<button className="btn outline small" disabled={busy} onClick={()=>{setConfirm(item);setError('');}}><Wrench size={15}/>修复索引</button>}</>}
       </div>
     </li>)}</ul>
     {issues.hasNextPage&&<div className="rc-pagination"><button className="btn outline" disabled={busy||issues.isFetching} onClick={()=>void issues.fetchNextPage()}><ChevronDown size={16}/>{issues.isFetchingNextPage?'加载中':'加载更多条目'}</button></div>}

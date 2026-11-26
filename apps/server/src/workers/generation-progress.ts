@@ -1,13 +1,16 @@
 import { query } from '../infrastructure/postgres.js';
 import { HttpError } from '../infrastructure/http.js';
 import { assertGenerationExecution, generationExecutionToken } from '../infrastructure/generation-execution.js';
+import { assertRestoreTaskAccess } from '../infrastructure/account-closure-access.js';
 
 export async function assertGenerationAccess(taskId:string,workspaceId:string) {
+  await assertRestoreTaskAccess(taskId);
   await assertGenerationExecution(taskId, workspaceId);
   const allowed=await query(`SELECT 1 FROM generation_tasks t JOIN workspaces w ON w.id=t.workspace_id JOIN organizations o ON o.id=w.organization_id
+    JOIN users u ON u.id=t.created_by
     LEFT JOIN user_access_policies p ON p.user_id=t.created_by LEFT JOIN memberships m ON m.user_id=t.created_by AND m.workspace_id=t.workspace_id
     WHERE t.id=$1 AND t.workspace_id=$2 AND t.status='running' AND o.status='active'
-    AND COALESCE(p.status,'active')='active' AND COALESCE(p.can_use_platform,true)
+    AND u.lifecycle_status='active' AND COALESCE(p.status,'active')='active' AND COALESCE(p.can_use_platform,true)
     AND m.status='active'
     AND (m.role='platform_admin' AND EXISTS(SELECT 1 FROM platform_administrators a WHERE a.user_id=t.created_by)
       OR EXISTS(SELECT 1 FROM billing_accounts b WHERE b.organization_id=w.organization_id AND b.status='active' AND b.subscription_until>now()))`,[taskId,workspaceId]);

@@ -41,6 +41,7 @@ import { registerSettingsRoutes } from './modules/settings/index.js';
 import { registerPlatformAdminRoutes } from './modules/platform-admin.js';
 import { HttpError, workspaceUser, platformUser } from './infrastructure/http.js';
 import { registerEnterpriseRoutes } from './modules/enterprise.js';
+import { registerAccountLifecycleRoutes } from './modules/account-lifecycle-routes.js';
 import { hasSessionCookie, readCsrfCookie, CSRF_HEADER, getSessionUser } from './infrastructure/session.js';
 import { creationPrivacyGuard } from './modules/creation-privacy.js';
 import { idempotencyOnSend, idempotencyPreHandler } from './infrastructure/idempotency.js';
@@ -56,9 +57,14 @@ import {registerGenerationAppealRoutes} from './modules/generation-appeals.js';
 import {registerAppealFinanceRoutes} from './modules/appeal-finance.js';
 import {registerAppealAttachmentRoutes} from './modules/appeal-attachments.js';
 import {registerGenerationAnomalyRoutes} from './modules/generation-anomalies.js';
+import { registerGenerationDiagnosticRoutes } from './modules/generation-diagnostics.js';
+import { privateRequestLog, privateErrorLog } from './infrastructure/private-log-serializers.js';
 
 export function buildApp({ downloadFissionProductImage, paymentService }: { downloadFissionProductImage?: Parameters<typeof registerFissionBatchRoutes>[1]; paymentService?: PaymentService } = {}): FastifyInstance {
-  const app = Fastify({ logger: { redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body', 'res.headers["set-cookie"]'] } });
+  const app = Fastify({ logger: {
+    redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body', 'res.headers["set-cookie"]'],
+    serializers: { req: privateRequestLog, err: privateErrorLog },
+  } });
   registerTaskFailureHttpLogging(app);
 
   const configuredOrigins = (process.env.WEB_ORIGIN ?? 'http://127.0.0.1:4174')
@@ -138,7 +144,7 @@ export function buildApp({ downloadFissionProductImage, paymentService }: { down
 
   app.addHook('preHandler', async (request) => {
     const path = request.url.split('?')[0];
-    if (path.startsWith('/api/v1/platform/') || path.startsWith('/api/v1/platform-billing') || /^\/api\/v1\/admin\/(users(?:\/|$)|ai-config$)/.test(path)) await platformUser(request);
+    if (path === '/api/v1/analytics/ai-cost' || path.startsWith('/api/v1/platform/') || path.startsWith('/api/v1/platform-billing') || /^\/api\/v1\/admin\/(users(?:\/|$)|ai-config$)/.test(path) || /^\/api\/v1\/settings\/smtp(?:\/(?:verify|test))?$/.test(path)) await platformUser(request);
     else if (/^\/api\/v1\/my\/(appeals|notifications)(\/|$)/.test(path)) {
       if(!await getSessionUser(request))throw new HttpError(401,'UNAUTHENTICATED');
     } else if (path.startsWith('/api/v1/') && path !== '/api/v1/openapi.json') await workspaceUser(request);
@@ -164,7 +170,7 @@ export function buildApp({ downloadFissionProductImage, paymentService }: { down
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) return fail(request, reply, error.statusCode, error.code, error.message);
-    if (error instanceof StorageOperationError) { request.log.error(error); return fail(request, reply, error.statusCode, error.code, error.message); }
+    if (error instanceof StorageOperationError) { request.log.error({ err: error }, 'Storage request failed'); return fail(request, reply, error.statusCode, error.code, error.message); }
     const databaseError = error as { code?: string; message?: string };
     if (databaseError.code === 'P0001') {
       if (databaseError.message === 'VIDEO_GENERATION_QUOTA_EXCEEDED') return fail(request, reply, 429, databaseError.message, '成功视频与进行中任务已达到三次额度，失败任务会释放名额');
@@ -176,7 +182,7 @@ export function buildApp({ downloadFissionProductImage, paymentService }: { down
     if (known.validation) return fail(request, reply, 400, 'INVALID_REQUEST');
     if (known.statusCode === 415) return fail(request, reply, 415, 'UNSUPPORTED_MEDIA_TYPE', '请求内容格式不受支持，请刷新页面后重试');
     if (known.statusCode === 400 || known.statusCode === 413) return fail(request, reply, known.statusCode, 'INVALID_REQUEST');
-    request.log.error(error);
+    request.log.error({ err: error }, 'Request failed');
     return fail(request, reply, 500, 'INTERNAL_ERROR');
   });
 
@@ -191,6 +197,7 @@ export function buildApp({ downloadFissionProductImage, paymentService }: { down
   void registerContractRoutes(app);
   void registerAuthRoutes(app);
   void registerEnterpriseRoutes(app);
+  registerAccountLifecycleRoutes(app);
   void registerBillingRoutes(app);
   void registerPaymentRoutes(app, paymentService);
   void registerWorkspaceRoutes(app);
@@ -209,6 +216,7 @@ export function buildApp({ downloadFissionProductImage, paymentService }: { down
   void registerVideoMaterialRoutes(app);
   void registerVideoDownloadRoutes(app);
   void registerGenerationTaskRoutes(app);
+  void registerGenerationDiagnosticRoutes(app);
   void registerFissionPipelineRoutes(app);
   void registerFissionBatchRoutes(app, downloadFissionProductImage);
   void registerOriginalFissionRoutes(app, downloadFissionProductImage);

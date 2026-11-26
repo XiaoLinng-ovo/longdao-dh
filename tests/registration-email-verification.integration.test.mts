@@ -117,6 +117,8 @@ test('registration requires an emailed verification code and honors invitation p
     'SMTP_FROM',
     'SMTP_REPLY_TO',
     'EMAIL_VERIFICATION_SECRET',
+    'EMAIL_VERIFICATION_PREVIOUS_SECRET',
+    'EMAIL_VERIFICATION_PREVIOUS_SECRET_UNTIL',
     'EMAIL_CODE_TTL_SECONDS',
     'EMAIL_CODE_RESEND_SECONDS',
     'EMAIL_CODE_MAX_ATTEMPTS',
@@ -388,6 +390,26 @@ test('registration requires an emailed verification code and honors invitation p
       });
       assert.equal(reused.statusCode, 400, reused.body);
       assert.equal(reused.json().error.code, 'INVALID_REGISTRATION_INVITATION');
+    });
+    await t.test('an already issued code survives an explicit bounded key rotation and is still one-use', async () => {
+      const oldKey = process.env.EMAIL_VERIFICATION_SECRET!;
+      const address = email('key-rotation');
+      const code = await createRegistrationVerificationCode(address);
+      process.env.EMAIL_VERIFICATION_SECRET = 'new-dedicated-registration-rotation-test-secret';
+      process.env.EMAIL_VERIFICATION_PREVIOUS_SECRET = oldKey;
+      process.env.EMAIL_VERIFICATION_PREVIOUS_SECRET_UNTIL = new Date(Date.now() + 3_600_000).toISOString();
+      try {
+        const response = await inject('POST', '/api/auth/register', registrationPayload(address, code));
+        assert.equal(response.statusCode, 200, response.body);
+        const saved = (await query('SELECT consumed_at FROM registration_email_verification_codes WHERE email=$1', [address]))!.rows[0];
+        assert.ok(saved.consumed_at);
+        const repeated = await inject('POST', '/api/auth/register', registrationPayload(address, code));
+        assert.notEqual(repeated.statusCode, 200);
+      } finally {
+        process.env.EMAIL_VERIFICATION_SECRET = oldKey;
+        delete process.env.EMAIL_VERIFICATION_PREVIOUS_SECRET;
+        delete process.env.EMAIL_VERIFICATION_PREVIOUS_SECRET_UNTIL;
+      }
     });
   } finally {
     await app.close();

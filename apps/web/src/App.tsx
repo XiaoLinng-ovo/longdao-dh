@@ -12,10 +12,14 @@ const AuthenticatedApp = lazy(() => import('./app/AuthenticatedApp'));
 const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage').then(module => ({default:module.ForgotPasswordPage})));
 const JoinEnterprisePage = lazy(() => import('./pages/enterprise/JoinEnterprisePage').then(module=>({default:module.JoinEnterprisePage})));
 const EnterpriseOnboardingPage = lazy(() => import('./pages/enterprise/EnterpriseOnboardingPage').then(module=>({default:module.EnterpriseOnboardingPage})));
+const AccountClosureResult = lazy(() => import('./pages/enterprise/CloseAccountButton').then(module=>({default:module.AccountClosureResult})));
+const AccountClosureRequest = lazy(() => import('./pages/enterprise/CloseAccountButton').then(module=>({default:module.AccountClosureRequest})));
 
 function AppContent() {
   const { status, mode, session } = useAuthSession();
   const location = useLocation();
+  if (location.pathname === '/account-closure') return <Suspense fallback={<div className="state-page"><OperationProgress title="正在加载注销申请" /></div>}><AccountClosureResult /></Suspense>;
+  if (location.pathname === '/account-closure/request') return <Suspense fallback={<div className="state-page"><OperationProgress title="正在加载账户验证" /></div>}><AccountClosureRequest /></Suspense>;
   if (location.pathname === '/forgot-password') return <Suspense fallback={<div className="state-page"><OperationProgress title="正在加载账户验证" /></div>}><ForgotPasswordPage /></Suspense>;
   if (location.pathname === '/join-enterprise') return <Suspense fallback={<div className="state-page"><OperationProgress title="正在加载邀请" /></div>}><JoinEnterprisePage /></Suspense>;
   if (status === 'checking') return <div className="state-page"><OperationProgress title="正在连接服务" detail="正在校验登录会话…" /></div>;

@@ -1,9 +1,8 @@
 import { useFailureReporter, useFailureState } from '../../app/useFailureFeedback';
 import { useEffect, useRef, useState } from 'react';
-import { watchGenerationArchive } from '../../app/useGenerationArchiveNotifications';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDownToLine, ChevronDown, Database, Film, Image as ImageIcon, Play, RefreshCw, Search, ScanSearch, ShieldCheck, Sparkles, Upload } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useRole } from '../../features/auth/useRole';
 import { canManageResources } from './resource-permissions';
 import { ResourcePersonalTools } from './ResourcePersonalTools';
@@ -31,7 +30,7 @@ import './resource-center.css';
 const categories = [{ id: 'image', label: '图片', Icon: ImageIcon }, { id: 'video', label: '视频素材', Icon: Film }, { id: 'ai-video', label: 'AI视频', Icon: Sparkles }] as const;
 const sources = { upload: '自行上传', manual: '手动保存', favorite: '收藏', like: '喜欢', snapshot: '选品快照', generation: '裂变生成' } as const;
 const statuses = { ready: '已就绪', pending: '待入库', processing: '处理中', failed: '失败', cancelled:'已取消', unavailable: '不可用' } as const;
-function ResourceProgress({item}:{item:ResourceItem}){return item.taskStatus&&<div className="rc-generation-progress">{['queued','running'].includes(item.taskStatus)?<><span>{item.progressInfo?.stage||(item.taskStatus==='queued'?'排队中':'生成中')}</span><progress aria-label="生成进度" max={100} value={item.progressInfo?.kind==='indeterminate'?undefined:item.progress??0}/></>:<span>{item.status==='ready'&&['failed','cancelled'].includes(item.taskStatus)?'部分成片已保存，任务'+(item.taskStatus==='failed'?'失败':'已取消'):item.taskStatus==='succeeded'?'生成完成':statuses[item.status]}</span>}</div>;}
+function ResourceProgress({item}:{item:ResourceItem}){return item.taskStatus&&<div className="rc-generation-progress"><span>{item.status==='ready'&&['failed','cancelled'].includes(item.taskStatus)?'部分成片 · 任务'+(item.taskStatus==='failed'?'失败':'已取消'):item.status==='ready'?'成片已保存':statuses[item.status]}</span>{item.generationVersion&&<span>v{item.generationVersion}</span>}{item.generationTaskId&&<Link to={'/generation-tasks?taskId='+encodeURIComponent(item.generationTaskId)}>查看生成任务</Link>}</div>;}
 const date = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false });
 function sourceLabel(item: ResourceItem) { return [...new Set(item.sources.map(source => sources[source.type]))].join(' · '); }
 function dimensions(item: ResourceItem) { return item.width && item.height ? item.width + ' × ' + item.height : ''; }
@@ -72,7 +71,7 @@ function ResourcePreview({ itemId, scope, visibility, onClose }: { itemId: strin
       {error && <p role="alert" className="rc-error">{error}</p>}
       <dl className="rc-details"><div><dt>来源</dt><dd>{sourceLabel(item)}</dd></div><div><dt>状态</dt><dd>{statuses[item.status]}</dd></div><div><dt>保存时间</dt><dd>{date(item.savedAt)}</dd></div>{dimensions(item) && <div><dt>尺寸</dt><dd>{dimensions(item)}</dd></div>}{duration(item) && <div><dt>时长</dt><dd>{duration(item)}</dd></div>}{item.variantIndex !== null && <div><dt>成片序号</dt><dd>{item.variantIndex}</dd></div>}{item.generationVersion&&<div><dt>版本</dt><dd>{item.generationVersion}</dd></div>}</dl>
       <details><summary>保存来源（{item.sources.length}）{(item.duplicateCount??1)>1?' · 已合并 '+item.duplicateCount+' 个记录':''}</summary><ul>{item.sources.map(source=><li key={source.type+source.id+source.slot}>{sources[source.type]} · {source.context?.title||source.slot||'资源'} · {date(source.createdAt)}</li>)}</ul></details>
-      <ResourceRetention item={item} now={now}/><ResourceProgress item={item}/>{item.taskError&&<p className="rc-error" role="alert">{item.taskError}</p>}
+      <ResourceRetention item={item} now={now}/><ResourceProgress item={item}/>
       <ResourcePersonalTools key={item.id} item={item}/>{item.batchId&&<CreationAttemptHistory batchId={item.batchId}/>}
       <details className="rc-technical"><summary>技术信息</summary><dl className="rc-details"><div><dt>格式</dt><dd>{item.mimeType ?? '未知'}</dd></div><div><dt>大小</dt><dd>{item.byteSize ? (item.byteSize / 1024 / 1024).toFixed(2) + ' MB' : '未知'}</dd></div>{item.productId && <div><dt>商品 ID</dt><dd>{item.productId}</dd></div>}</dl></details>
       <footer><ResourceMarks item={item}/>{[...new Set(item.sources.filter(source=>source.type==='snapshot').map(source=>source.id))].map(id=><Link key={id} className="btn outline" to={"/product-selection?snapshot="+encodeURIComponent(id)}>返回选品快照</Link>)}{item.permittedActions.openWorkspace && <Link className="btn outline" to={item.workspaceUrl??"/creation-history"}>返回工作台</Link>}{item.permittedActions.download && <button className="btn primary" disabled={downloading} onClick={() => void download()}><ArrowDownToLine size={16}/>{downloading ? '下载中' : '下载'}</button>}</footer>
@@ -102,7 +101,10 @@ function ResourceGallery({ scope }: { scope: string }) {
   const [healthOpen,setHealthOpen]=useState(false);
   const [storageOpen,setStorageOpen]=useState(false);
   const [similarityOpen,setSimilarityOpen]=useState(false);
-  const [filters, setFilters] = useState<ResourceFilters>({ category: 'image', sort: 'newest' });
+  const [searchParams]=useSearchParams();
+  const linkedTaskId=searchParams.get('taskId')||undefined;
+  const [filters, setFilters] = useState<ResourceFilters>({ category: linkedTaskId?'ai-video':'image', sort: 'newest',generationTaskId:linkedTaskId });
+  useEffect(()=>{setFilters(current=>({...current,generationTaskId:linkedTaskId,...(linkedTaskId?{category:'ai-video' as const}:{})}));},[linkedTaskId]);
   const [search, setSearch] = useState('');
   const [productSearch, setProductSearch] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
@@ -135,9 +137,6 @@ function ResourceGallery({ scope }: { scope: string }) {
   useEffect(() => { if (expiredIds) void queryClient.invalidateQueries({queryKey: resourceCenterKey}); }, [expiredIds, queryClient]);
   const reportedTotal = resources.data?.pages[0]?.total;
   const total = reportedTotal === undefined ? undefined : Math.max(0, reportedTotal - (loadedItems.length - items.length));
-  const activeTasks=items.filter(item=>item.generationTaskId&&['queued','running'].includes(item.taskStatus??'')).map(item=>item.generationTaskId!).sort().join(',');
-  useEffect(()=>{for(const id of activeTasks.split(',').filter(Boolean))watchGenerationArchive(id,scope);},[activeTasks,scope]);
-  useEffect(()=>{void queryClient.invalidateQueries({queryKey:[...resourceCenterKey,scope,'summary']});},[activeTasks,scope,queryClient]);
   const managementLock=useRef(false);
   const manage=async()=>{if(managementLock.current||!selected.size||selected.size>100)return;managementLock.current=true;setManaging(true);setError('');const abort=new AbortController();controller.current=abort;
     try{const result=await resourceCenterApi.manage([...selected],filters.visibility==='hidden'?'restore':'hide',abort.signal);
@@ -189,12 +188,12 @@ function ResourceGallery({ scope }: { scope: string }) {
       {error && <p className="rc-error" role="alert">{error}</p>}{warning && <p className="rc-warning" role="alert">{warning}</p>}
       {summary.isError && <p className="rc-error" role="alert">分类数量暂不可用。<button className="btn outline small" onClick={() => void summary.refetch()}>重试数量</button></p>}
       <div className="rc-management"><label>资源范围<select aria-label="资源范围" value={filters.visibility??'visible'} onChange={event=>setFilters(current=>({...current,visibility:event.target.value as 'visible'|'hidden'}))}><option value="visible">我的资源</option><option value="hidden">已移出</option></select></label>{canManage&&<><label><input type="checkbox" aria-label="选择当前已加载资源" disabled={!items.length||managing} checked={items.length>0&&items.slice(0,100).every(item=>selected.has(item.id))} onChange={event=>setSelected(event.target.checked?new Set(items.slice(0,100).map(item=>item.id)):new Set())}/>已加载项（最多100项）</label><span>已选 {selected.size} 项</span><button className="btn outline small" disabled={!selected.size||selected.size>100||managing} onClick={()=>filters.visibility==='hidden'?void manage():setConfirmManage(true)}>{filters.visibility==='hidden'?'恢复所选':'移出所选'}</button></>}</div>
-      <div className="rc-results"><span>{total === undefined ? categoryLabel : '共 ' + total + ' 项'}</span>{resources.isFetching && !resources.isLoading && <span role="status">正在更新</span>}</div>
+      <div className="rc-results"><span>{total === undefined ? categoryLabel : '共 ' + total + ' 项'}</span>{linkedTaskId&&<Link to="/resource-center">查看全部资源</Link>}<Link to="/generation-tasks">生成任务</Link>{resources.isFetching && !resources.isLoading && <span role="status">正在更新</span>}</div>
       <section role="tabpanel" id="rc-gallery" aria-labelledby={'rc-tab-' + filters.category}>
         {resources.isLoading && <OperationProgress title="正在加载资源"/>}
         {resources.isError && <div className="rc-empty" role="alert"><p>资源加载失败，请稍后重试。</p><button className="btn outline" onClick={() => void resources.refetch()}><RefreshCw size={16}/>重试</button></div>}
         {!resources.isLoading && !resources.isError && !items.length && <div className="rc-empty" role="status"><ImageIcon size={36}/><h3>暂无{categoryLabel}</h3>{filters.q || filters.source || filters.status || filters.from || filters.to || filters.productId ? <button className="btn outline" onClick={() => { setFilters({ category: filters.category, sort: 'newest' }); setSearch(''); setProductSearch(''); setFrom(''); setTo(''); }}>清除筛选</button> : filters.category !== 'ai-video' && <button className="btn outline" onClick={() => setUpload(filters.category as 'image' | 'video')}><Upload size={16}/>{filters.category === 'image' ? '上传图片' : '上传视频'}</button>}</div>}
-        <div className="rc-grid">{items.map(item => <article key={item.id} className="rc-item">
+    <div className="rc-grid">{items.map(item => <article key={item.id} className="rc-item">
           <button className="rc-cover" title={'查看 ' + item.title} aria-label={'查看 ' + item.title} onClick={() => setPreviewId(item.id)}><ResourceCover key={item.coverUrl} item={item} retryKey={coverRetryKey}/>{item.category !== 'image' && item.permittedActions.preview && <span className="rc-play"><Play size={24}/></span>}<span className={'rc-status rc-status-' + item.status}>{statuses[item.status]}</span>{duration(item) && <span className="rc-duration">{duration(item)}</span>}</button>
           <div className="rc-item-body">{canManage&&<label className="rc-select"><input type="checkbox" aria-label={"选择 "+item.title} checked={selected.has(item.id)} disabled={managing||(!selected.has(item.id)&&selected.size>=100)} onChange={event=>setSelected(current=>{const next=new Set(current);if(event.target.checked)next.add(item.id);else next.delete(item.id);return next;})}/>选择</label>}<ResourceName item={item} canRename={canManage}/><ResourceProgress item={item}/><ResourceRetention item={item} now={now}/><div className="rc-item-footer"><time dateTime={item.savedAt}>{date(item.savedAt)}</time><span className="rc-item-tools"><ResourceMarks item={item}/>{item.permittedActions.download && <button className="icon-btn" title={'下载 ' + item.title} aria-label={'下载 ' + item.title} disabled={Boolean(downloadId)} onClick={() => void download(item)}><ArrowDownToLine size={17}/></button>}</span></div></div>
         </article>)}</div>

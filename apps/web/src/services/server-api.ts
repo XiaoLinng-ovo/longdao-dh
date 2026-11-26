@@ -84,6 +84,8 @@ import type {
   AdflowIntelligence,
   AdflowIntelligenceInput,
   PlatformAdminUser,
+  PlatformAdminUserPage,
+  PlatformAdminUserPageInput,
   PlatformAdminUserUpdateInput,
   PlatformAiConfig,
   PlatformAiCapability,
@@ -114,6 +116,7 @@ type ServerApi = Omit<MockApi, 'productSelection'> & {
   admin: {
     users: {
       list(): Promise<PlatformAdminUser[]>;
+      page?(input:PlatformAdminUserPageInput):Promise<PlatformAdminUserPage>;
       update(userId: string, input: PlatformAdminUserUpdateInput): Promise<PlatformAdminUser>;
     };
     aiConfig: {
@@ -297,6 +300,8 @@ type ServerGenerationVersion = {
   createdAt: string;
 };
 type ServerGenerationTask = {
+    productName?: string | null;
+    videoTitle?: string | null;
     id: string;
     workspaceId: string;
     type: string;
@@ -917,6 +922,8 @@ function mapAsset(record: ServerAsset): PlatformAsset {
 function mapGenerationTask(record: ServerGenerationTask): GenerationTask {
   return {
     id: record.id,
+    productName: record.productName ?? undefined,
+    videoTitle: record.videoTitle ?? undefined,
     type: record.type,
     status: record.status,
     progress: asNumber(record.progress),
@@ -2294,6 +2301,7 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
     },
     admin: {
       users: {
+        page: input => request<PlatformAdminUserPage>('/api/v1/admin/users?'+new URLSearchParams(Object.entries(input).map(([key,value])=>[key,String(value)]))),
         list: async () => {
           const data = await request<{ items: PlatformAdminUser[] }>('/api/v1/admin/users');
           return data.items ?? [];

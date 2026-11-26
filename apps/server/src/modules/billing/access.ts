@@ -9,6 +9,8 @@ export async function subscriptionAccessGuard(request:FastifyRequest) {
   if(/^\/api\/v1\/(billing|platform-billing|platform|enterprise)(\/|$)/.test(path))return;
   if(/^\/api\/v1\/admin\/(users(?:\/|$)|ai-config$)/.test(path))return;
   if(/^\/api\/v1\/my\/(appeals|notifications)(\/|$)/.test(path))return;
+  // Global SMTP is authenticated as platform governance, not a tenant subscription.
+  if(/^\/api\/v1\/settings\/smtp(?:\/(?:verify|test))?$/.test(path))return;
   const user=await workspaceUser(request);
   if(user.isPlatformAdmin && user.role==='platform_admin')return;
   // Stopping work must remain available after expiry.

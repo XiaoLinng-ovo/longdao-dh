@@ -23,6 +23,12 @@ beforeEach(()=>{
 });
 afterEach(()=>vi.restoreAllMocks());
 describe('archive health',()=>{
+  it('routes missing-output tasks to investigation without offering index repair',async()=>{
+    vi.mocked(resourceCenterApi.healthIssues).mockResolvedValue(page([{...task,status:'succeeded',missingSources:0,outputMissing:true}]));
+    setup();await screen.findByText('无有效成片，需核查任务');
+    expect(screen.queryByRole('button',{name:'修复索引'})).not.toBeInTheDocument();
+    expect(screen.getByRole('link',{name:'查看任务'})).toHaveAttribute('href','/generation-tasks?taskId=task-one');
+  });
   it('reads scoped health without mutation or a historical success toast',async()=>{
     setup();await screen.findByText('自动补偿已停止',{exact:false});
     expect(resourceCenterApi.health).toHaveBeenCalledWith(expect.any(AbortSignal));

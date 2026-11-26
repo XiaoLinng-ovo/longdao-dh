@@ -149,7 +149,8 @@ test('OpenAI 兼容协议契约：成功响应同时暴露 structured 与顶层�
       shots: [],
     });
     assert.equal(refs.title, '实测标题');
-    assert.equal(result.costAmountNumber, 0.0024);
+    assert.equal(result.costAmountNumber, undefined);
+    assert.equal(result.costCurrency, undefined);
   } finally {
     globalThis.fetch = originalFetch;
   }

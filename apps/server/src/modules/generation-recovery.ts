@@ -1,10 +1,12 @@
 import { withTransaction } from '../infrastructure/postgres.js';
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
 import { outboxTopics, outboxEventTypes } from '../infrastructure/outbox/events.js';
+import { canResumeAccountTask, lockAccountLifecycle } from './account-lifecycle.js';
 
 // Recover execution, not a rejected provider request. Paid shot checkpoints remain intact.
 export async function recoverInterruptedGenerations(limit = 50) {
   return withTransaction(async client => {
+    await lockAccountLifecycle(client);
     const tasks = await client.query<{ id: string; workspaceId: string; recoveries: number; snapshot: unknown }>(
       `SELECT id, workspace_id AS "workspaceId", execution_recoveries AS recoveries, input_snapshot AS snapshot
          FROM generation_tasks WHERE status='running'
@@ -14,14 +16,15 @@ export async function recoverInterruptedGenerations(limit = 50) {
          ORDER BY updated_at LIMIT $1 FOR UPDATE SKIP LOCKED`, [limit]);
     let recovered = 0, failed = 0;
     for (const task of tasks.rows) {
-      const safe = Boolean(task.snapshot) && task.recoveries < 3;
-      const code = task.snapshot ? 'GENERATION_RECOVERY_EXHAUSTED' : 'GENERATION_INPUT_SNAPSHOT_REQUIRED';
+      const accountAllowed = await canResumeAccountTask(client, task.id);
+      const safe = accountAllowed && Boolean(task.snapshot) && task.recoveries < 3;
+      const code = !accountAllowed ? 'ACCOUNT_ACCESS_REVOKED' : task.snapshot ? 'GENERATION_RECOVERY_EXHAUSTED' : 'GENERATION_INPUT_SNAPSHOT_REQUIRED';
       await client.query(
         `UPDATE generation_tasks SET status=$2, execution_token=NULL, execution_heartbeat_at=NULL,
           execution_recoveries=execution_recoveries+CASE WHEN $2='queued' THEN 1 ELSE 0 END,
           started_at=NULL, updated_at=now(), error_code=$3, error_message=$4 WHERE id=$1`,
         [task.id, safe ? 'queued' : 'failed', safe ? null : code,
-          safe ? null : task.snapshot ? '执行进程连续中断，已保留镜头检查点，请检查服务后手动重试'
+          safe ? null : !accountAllowed ? '账号或企业访问权限已撤销，已保留上游任务凭据，不再自动恢复' : task.snapshot ? '执行进程连续中断，已保留镜头检查点，请检查服务后手动重试'
             : '执行进程已中断；历史任务缺少固定输入快照，已保留供应商检查点，请核对后手动恢复']);
       await client.query(
         `INSERT INTO generation_task_events(task_id,actor_type,action,from_status,to_status,details)

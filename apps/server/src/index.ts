@@ -6,13 +6,28 @@ import { closeRedis } from './infrastructure/redis.js';
 import { closeQueues } from './infrastructure/jobs/queues.js';
 import { startTaskFailureLogging } from './infrastructure/task-failure-logs.js';
 import { createGracefulShutdown } from './infrastructure/graceful-shutdown.js';
+import { assertClosureRecoveryReady } from './infrastructure/account-closure-access.js';
 
 loadRootEnv();
+
+// A restored database must reconcile with the independent ledger before ANY worker or listener starts.
+try { await assertClosureRecoveryReady(); }
+catch { console.error('ACCOUNT_CLOSURE_RECOVERY_REQUIRED: startup blocked before workers/listener.'); process.exit(1); }
 
 const app = buildApp();
 const port = Number(process.env.PORT ?? 4000);
 const host = process.env.HOST ?? '0.0.0.0';
 const stopTaskFailureLogging = startTaskFailureLogging();
+let lifecycleWork:Promise<unknown>|undefined;
+let lifecycleTimer:NodeJS.Timeout|undefined;
+if(process.env.DATABASE_URL && process.env.ACCOUNT_LIFECYCLE_WORKER_ENABLED!=='false') {
+  const {sweepAccountLifecycle}=await import('./workers/account-lifecycle.js');
+  const sweep=()=>{
+    if(lifecycleWork)return;
+    lifecycleWork=sweepAccountLifecycle().catch(error=>app.log.error(error,'Account lifecycle sweep failed')).finally(()=>{lifecycleWork=undefined;});
+  };
+  lifecycleTimer=setInterval(sweep,15000);lifecycleTimer.unref();
+}
 
 let closeWorkers: (() => Promise<void>) | undefined;
 if (process.env.ENABLE_WORKERS === 'true') {
@@ -29,6 +44,8 @@ function drainWorkers() {
   return workerDrain ??= Promise.all([stopVideoDownloads?.(), closeWorkers?.()]);
 }
 app.addHook('onClose', async () => {
+  if(lifecycleTimer)clearInterval(lifecycleTimer);
+  await lifecycleWork;
   await drainWorkers();
   await closeQueues();
   await closeRedis();
@@ -63,6 +80,6 @@ try {
     app.log.warn('Video download worker disabled: DATABASE_URL is missing or ENABLE_VIDEO_DOWNLOADS=false');
   }
 } catch (error) {
-  app.log.error(error);
+  app.log.error(error, 'Server startup failed');
   process.exit(1);
 }

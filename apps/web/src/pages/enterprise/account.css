@@ -1,4 +1,11 @@
 .enterprise-page.enterprise-account{max-width:880px;width:100%;gap:28px}
+.account-progress{margin:12px 0;display:grid;gap:0;font-size:13px}
+.account-progress>div{display:grid;grid-template-columns:100px minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid #e2e7eb}
+.account-progress dt{color:#64717b}.account-progress dd{margin:0;overflow-wrap:anywhere}.account-progress dd span{display:block;line-height:1.7}
+.account-closure-entry{padding:16px 0;border-bottom:1px solid #dfe4e8;overflow-wrap:anywhere}
+.account-governance-row>div{min-width:0}.account-governance-row code{white-space:normal;overflow-wrap:anywhere;font-size:12px}
+.account-dialog code{overflow-wrap:anywhere;font-size:12px}
+@media(max-width:420px){.account-progress>div{grid-template-columns:76px minmax(0,1fr);gap:8px}}
 .enterprise-account .account-section{padding:0 0 24px}
 .account-overview{margin:0}
 .account-overview>div{display:grid;grid-template-columns:112px minmax(0,1fr) 80px;gap:20px;align-items:center;min-height:68px;padding:16px 0;border-bottom:1px solid #e2e7eb;font-size:14px}
@@ -32,6 +39,15 @@
 .app .role-pill{display:inline-flex;align-items:center;gap:6px}
 .profile-logout{display:flex;align-items:center;justify-content:center;gap:8px}
 .account-section h3{display:flex;align-items:center;gap:8px}
+.account-lifecycle-actions{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}
+.account-governance-row{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:16px 0;border-bottom:1px solid #e4e9ed;flex-wrap:wrap}
+.account-governance-row>div{min-width:0;overflow-wrap:anywhere}
+.account-danger{color:#b42338!important;border-color:#dbabb3!important;background:#fff!important}
+.account-danger:hover{background:#fff3f4!important}
+.account-dialog p{overflow-wrap:anywhere;line-height:1.7;font-size:13px}
+.account-dialog .account-confirm-check{display:flex;align-items:center;gap:8px}
+.account-dialog .account-confirm-check input{width:16px;height:16px;flex:0 0 16px}
+.account-dialog input,.account-dialog select,.account-dialog textarea{min-width:0;max-width:100%;box-sizing:border-box}
 .account-section .enterprise-form{max-width:760px}
 .account-current-email{margin:0 0 18px;font-size:13px;overflow-wrap:anywhere}
 .account-form-actions{display:flex;justify-content:flex-start}

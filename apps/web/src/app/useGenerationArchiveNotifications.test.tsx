@@ -4,11 +4,29 @@ import { beforeEach,afterEach,describe,it,expect,vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { useGenerationArchiveNotifications,watchGenerationArchive } from './useGenerationArchiveNotifications';
 import { resourceCenterApi,type ResourceItem } from '../services/resource-center-api';
-vi.mock('../services/resource-center-api',async original=>({...await original<typeof import('../services/resource-center-api')>(),resourceCenterApi:{generation:vi.fn()}}));
+vi.mock('../services/resource-center-api',async original=>({...await original<typeof import('../services/resource-center-api')>(),resourceCenterApi:{generation:vi.fn(),activeGenerations:vi.fn()}}));
 const result=(status:string,ids:string[])=>({id:'t1',status,items:ids.map(id=>({id}) as ResourceItem)});
 function setup(){const cache=new QueryClient(),notify=vi.fn();const wrapper=({children}:{children:ReactNode})=><QueryClientProvider client={cache}>{children}</QueryClientProvider>;return{notify,...renderHook(({scope})=>useGenerationArchiveNotifications(scope,notify),{initialProps:{scope:'w1'},wrapper})};}
-beforeEach(()=>{vi.resetAllMocks();vi.useFakeTimers();});afterEach(()=>vi.useRealTimers());
+beforeEach(()=>{sessionStorage.clear();vi.resetAllMocks();vi.mocked(resourceCenterApi.activeGenerations).mockResolvedValue({items:[],hasMore:false});vi.useFakeTimers();});afterEach(()=>vi.useRealTimers());
 describe('generation archive notifications',()=>{
+  it('restores an observed task that completed while the page was reloading without replaying old outputs',async()=>{
+    sessionStorage.setItem('generation-archive-watch-v1:w1',JSON.stringify([{id:'t1',ready:['old'],started:Date.now(),failureReported:false}]));
+    vi.mocked(resourceCenterApi.generation).mockResolvedValue(result('succeeded',['old','new']));
+    const {notify}=setup();await act(async()=>{});
+    expect(notify).toHaveBeenCalledWith('1 条生成视频已保存到资源中心',{duration:3500});
+  });
+  it('restores active task watching after reload without resource placeholders',async()=>{
+    vi.mocked(resourceCenterApi.activeGenerations).mockResolvedValue({items:[{id:'t1'}],hasMore:false});
+    vi.mocked(resourceCenterApi.generation).mockResolvedValueOnce(result('running',[])).mockResolvedValue(result('succeeded',['fresh']));
+    const {notify}=setup();await act(async()=>{});
+    expect(resourceCenterApi.generation).toHaveBeenCalledWith('t1',expect.any(AbortSignal));
+    await act(async()=>vi.advanceTimersByTimeAsync(3000));expect(notify).toHaveBeenCalledWith('1 条生成视频已保存到资源中心',{duration:3500});
+  });
+  it('does not label hidden or expired saved outputs as missing',async()=>{
+    vi.mocked(resourceCenterApi.generation).mockResolvedValue({...result('succeeded',[]),savedCount:1,outputState:'saved'});
+    const {notify}=setup();await act(async()=>watchGenerationArchive('t1','w1',true));
+    await act(async()=>vi.advanceTimersByTimeAsync(180000));expect(notify).not.toHaveBeenCalled();
+  });
   it('does not read or replay historical completed tasks without live observation',()=>{setup();expect(resourceCenterApi.generation).not.toHaveBeenCalled();});
   it('keeps an existing baseline, deduplicates events and never replays temporarily hidden output',async()=>{
     vi.mocked(resourceCenterApi.generation).mockResolvedValueOnce(result('running',['old'])).mockResolvedValueOnce(result('running',['old','new'])).mockResolvedValueOnce(result('running',[])).mockResolvedValue(result('succeeded',['old','new']));
