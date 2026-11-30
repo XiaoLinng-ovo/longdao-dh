@@ -56,9 +56,9 @@ export function CreationHistoryPage(){
       ]);
     });
   };
-  if(apiMode!=='server')return <section className="state-page"><h2>创作记录</h2><p>请连接服务端后查看已保存的创作。</p></section>;
+  if(apiMode!=='server')return <section className="state-page"><p>请连接服务端后查看已保存的创作。</p></section>;
   return <div className="page creation-history-page">
-    <header className="page-header"><div><h2>创作记录</h2><span className="history-scope">我的创作 · 当前企业</span></div><div className="inline-actions"><button className="icon-btn" title="刷新记录" aria-label="刷新记录" disabled={!preparations&&records.isFetching} onClick={()=>{if(preparations)void client.invalidateQueries({queryKey:['creation-preparations']});else void records.refetch();}}><RefreshCw size={17}/></button><Link className="btn primary" to="/product-selection"><Plus size={16}/>新建创作</Link></div></header>
+    <header className="page-header history-toolbar"><div className="inline-actions"><button className="icon-btn" title="刷新记录" aria-label="刷新记录" disabled={!preparations&&records.isFetching} onClick={()=>{if(preparations)void client.invalidateQueries({queryKey:['creation-preparations']});else void records.refetch();}}><RefreshCw size={17}/></button><Link className="btn primary" to="/product-selection"><Plus size={16}/>新建创作</Link></div></header>
     <div className="history-tabs" role="tablist" aria-label="记录范围">{[false,true].map(value=><button key={String(value)} role="tab" aria-selected={!preparations&&archived===value} onClick={()=>{setPreparations(false);setArchived(value);setPage(1);}}>{value?<Archive size={16}/>:<History size={16}/>} {value?'已归档':'创作记录'}</button>)}<button role="tab" aria-selected={preparations} onClick={()=>setPreparations(true)}>复刻准备</button></div>
     {preparations?<CreationPreparations/>:<>
     <form className="history-filters" onSubmit={event=>{event.preventDefault();setSearch(q.trim());setPage(1);}}>

@@ -37,6 +37,9 @@ describe('enterprise time subscription', () => {
   it('shows subscription, empty usage and hides balances and platform management', async () => {
     show();
     expect(await screen.findByText('使用中')).toBeInTheDocument();
+    expect(screen.queryByRole('heading',{name:'订阅中心'})).not.toBeInTheDocument();
+    expect(screen.queryByText(/企业 API Key 的模型费用/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'刷新企业订阅'})).toBeInTheDocument();
     expect(screen.getByText('暂无订阅任务记录')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '订阅管理' })).not.toBeInTheDocument();
     expect(screen.queryByText('85')).not.toBeInTheDocument();

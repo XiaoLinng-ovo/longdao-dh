@@ -1,5 +1,6 @@
 .creation-history-page { min-width: 0; }
-.history-scope,.history-table small { color: var(--text-secondary,#66736c); font-size: 12px; }
+.history-table small { color: var(--text-secondary,#66736c); font-size: 12px; }
+.creation-history-page .page-header.history-toolbar { align-items: flex-end; justify-content: flex-end; }
 .history-tabs { display: flex; gap: 20px; border-bottom: 1px solid #dce3df; margin-bottom: 18px; }
 .history-tabs button { display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; border-bottom: 2px solid transparent; padding: 12px 0; color: #657169; cursor: pointer; }
 .history-tabs button[aria-selected=true] { color: #167046; border-bottom-color: #167046; }

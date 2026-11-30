@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError, audit, platformUser, workspaceUser, uuidSchema } from '../infrastructure/http.js';
 import { ok } from '../types.js';
-import { aiCapabilities, capabilitySourceStatus, readPlatformCapabilities, validAiBaseUrl, type AiCapability, type CapabilityRow } from '../infrastructure/ai-providers/platform-config.js';
+import { aiCapabilities, capabilitySourceStatus, readPlatformCapabilities, readPlatformDefaultConfig, validAiBaseUrl, type AiCapability, type CapabilityRow } from '../infrastructure/ai-providers/platform-config.js';
 import { workspaceCapabilitySources } from './platform-ai-sources.js';
 import { changeAccountPolicy, type PolicyChange } from './account-lifecycle.js';
 
@@ -179,10 +179,7 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance) {
 
   app.get('/api/v1/admin/ai-config', async (request) => {
     await platformUser(request);
-    const result = await query<{ baseUrl: string; apiKey: string | null; model: string | null; enabled: boolean }>(
-      `SELECT base_url AS "baseUrl", api_key AS "apiKey", model, enabled FROM platform_ai_config WHERE id=true`,
-    );
-    const row = result?.rows[0] ?? { baseUrl: '', apiKey: null, model: null, enabled: false };
+    const row = await readPlatformDefaultConfig();
     return ok(request, { baseUrl: row.baseUrl, model: row.model, enabled: row.enabled, ...maskApiKey(row.apiKey) });
   });
 

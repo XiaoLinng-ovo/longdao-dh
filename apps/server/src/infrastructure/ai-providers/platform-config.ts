@@ -18,6 +18,14 @@ export function validAiBaseUrl(value: string) {
   } catch { return false; }
 }
 
+export async function readPlatformDefaultConfig() {
+  const result = await query<{ baseUrl: string; apiKey: string | null; model: string | null; enabled: boolean }>(
+    'SELECT base_url AS "baseUrl", api_key AS "apiKey", model, enabled FROM platform_ai_config WHERE id=true',
+  );
+  if (!result) throw new HttpError(503, 'PLATFORM_AI_DATABASE_REQUIRED', '平台模型配置需要 PostgreSQL，请检查数据库连接');
+  return result.rows[0] ?? { baseUrl: '', apiKey: null, model: null, enabled: false };
+}
+
 export async function readPlatformCapabilities(capability?: AiCapability, client?: PoolClient) {
   const sql = `SELECT p.capability, p.enabled, p.voice, p.source_config_id AS "sourceConfigId",
     c.name AS "sourceName", c.config_revision AS "sourceRevision",
@@ -28,7 +36,8 @@ export async function readPlatformCapabilities(capability?: AiCapability, client
     FROM platform_ai_capabilities p LEFT JOIN ai_model_configs c ON c.id=p.source_config_id
     WHERE ($1::text IS NULL OR p.capability=$1) AND p.capability=ANY($2::text[])`;
   const result = client ? await client.query<CapabilityRow>(sql, [capability ?? null, aiCapabilities]) : await query<CapabilityRow>(sql, [capability ?? null, aiCapabilities]);
-  return result?.rows ?? [];
+  if (!result) throw new HttpError(503, 'PLATFORM_AI_DATABASE_REQUIRED', '平台模型配置需要 PostgreSQL，请检查数据库连接');
+  return result.rows;
 }
 
 export function capabilitySourceStatus(row: CapabilityRow) {

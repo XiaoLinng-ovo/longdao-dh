@@ -38,6 +38,8 @@ describe('ProductRecreationPrep', () => {
     expect(within(imageCard).getByRole('group',{name:'主体参考图操作'})).toContainElement(screen.getByLabelText('上传复刻参考图'));
     expect(within(imageCard).getByText('0/4 张')).toBeInTheDocument();
     expect(within(videoCard).getByText('0 条')).toBeInTheDocument();
+    expect(screen.queryByText('尚未保存主体参考图')).not.toBeInTheDocument();
+    expect(screen.queryByText('尚未选择参考视频')).not.toBeInTheDocument();
   });
 
   it('saves reused image IDs to the current session without uploading', async () => {

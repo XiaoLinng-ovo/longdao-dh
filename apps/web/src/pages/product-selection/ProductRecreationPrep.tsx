@@ -180,7 +180,7 @@ function ScopedProductRecreationPrep({ recreationSessionId, selectedVideoIds, on
         {brief.imageAssetIds.length > 0 ? <div className="recreation-image-list" aria-label="已上传复刻参考图">{brief.imageAssetIds.map((assetId, index) => <div className="recreation-image" key={assetId}>
           <img src={`${apiBaseUrl.replace(/\/$/, '')}/api/v1/assets/${encodeURIComponent(assetId)}/content`} alt={`复刻参考图 ${index + 1}`} />
           <button type="button" className="recreation-image-remove" title={`移除复刻参考图 ${index + 1}`} aria-label={`移除复刻参考图 ${index + 1}`} disabled={imageBusy} onClick={() => void removeImage(assetId)}><X size={14} aria-hidden="true" /></button>
-        </div>)}</div> : <span className="recreation-prep-state">尚未保存主体参考图</span>}
+        </div>)}</div> : null}
       </article>
       <article className="recreation-prep-action" aria-label="参考视频">
         <header className="recreation-prep-card-heading">
@@ -217,7 +217,7 @@ function ScopedProductRecreationPrep({ recreationSessionId, selectedVideoIds, on
               {source?.error && <button className="btn outline small" type="button" onClick={() => setSourceRetry(current => current + 1)}>重试读取视频</button>}</div>
             {onSelectedVideoIdsChange && <button className="btn outline small" type="button" title="移出本次参考" aria-label={`移出参考视频 ${index + 1}`} disabled={videoBusy} onClick={() => onSelectedVideoIdsChange(videoIds.filter(value => value !== id))}><X size={14} aria-hidden="true" /></button>}
           </li>;
-        })}</ul> : <span className="recreation-prep-state">尚未选择参考视频</span>}
+        })}</ul> : null}
       </article>
     </div>
     {notice && <p className="recreation-prep-notice" role="status"><CheckCircle2 size={15} aria-hidden="true" />{notice}</p>}

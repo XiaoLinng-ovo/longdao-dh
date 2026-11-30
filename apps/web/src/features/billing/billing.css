@@ -1,5 +1,6 @@
 .billing-page { min-width: 0; color: #25272b; }
 .billing-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+.billing-heading.billing-toolbar { align-items: flex-end; justify-content: flex-end; }
 .billing-heading h2, .billing-dialog h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 22px; line-height: 1.4; }
 .billing-heading p { margin: 8px 0 0; color: #70757d; font-size: 13px; }
 .billing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

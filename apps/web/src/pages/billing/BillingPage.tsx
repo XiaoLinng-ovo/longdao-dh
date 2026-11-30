@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { CalendarClock, RefreshCw, ShoppingCart } from 'lucide-react';
+import { RefreshCw, ShoppingCart } from 'lucide-react';
 import { useFailureReporter } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useAuthSession } from '../../features/auth/auth-session';
@@ -56,7 +56,7 @@ export function BillingPage() {
     } catch (cause) { setMessage(reportFailure(cause)); }
     finally { setBusy(false); }
   }
-  if (mode !== 'server') return <section className="billing-page"><h2>订阅中心</h2><p>请连接正式服务后查看企业订阅。</p></section>;
+  if (mode !== 'server') return <section className="billing-page"><p>请连接正式服务后查看企业订阅。</p></section>;
   if (isPending) return <OperationProgress title="正在加载企业订阅…" />;
   if (error || !data) return <section><p role="alert">{error?.message ?? '订阅加载失败'}</p><button className="btn outline" onClick={() => void refetch()}>重试</button></section>;
   const personal = data.scope === 'personal';
@@ -66,7 +66,7 @@ export function BillingPage() {
   const tabs = personal ? [['usage', '我的任务']] : [['usage', '企业任务'], ['orders', '订阅订单'], ['products', '续费订阅'], ...(data.ledger.length ? [['ledger', '历史账本']] : [])];
   return <div className="billing-page">
     <OperationProgress active={busy} title="正在提交订阅订单" />
-    <header className="billing-heading"><h2><CalendarClock size={22} />订阅中心</h2><div className="billing-actions">
+    <header className="billing-heading billing-toolbar"><div className="billing-actions">
       {data.isPlatformOperator && <Link className="btn outline" to="/platform-billing">订阅管理</Link>}
       <button className="billing-icon" aria-label="刷新企业订阅" title="刷新" disabled={isFetching} onClick={() => void refetch()}><RefreshCw size={18} /></button>
     </div></header>
@@ -75,7 +75,6 @@ export function BillingPage() {
       <div><span>到期时间</span><strong className="billing-expiry">{dateTime(subscription?.subscriptionUntil ?? null)}</strong></div>
       <div><span>剩余有效时长</span><strong>{days}<small> 天</small></strong></div>
     </div>
-    <p className="billing-note">企业 API Key 的模型费用由企业与上游结算，平台不按任务扣费。内部语音包含在订阅中，受企业月度配额和并发限制。</p>
     {!data.freeGeneration && !subscription?.active && <p className="billing-warning" role="status">{personal ? '企业订阅未生效，请联系企业管理员续费。' : '订阅未生效，暂不能开始新业务任务；历史记录、企业配置和续费仍可访问。'}</p>}
     {message && <p role="status" className="billing-notice">{message}</p>}
     <div className="billing-tabs" role="tablist" aria-label="订阅视图">{tabs.map(([key, label]) => <button key={key} id={`billing-tab-${key}`} role="tab" aria-selected={tab === key} aria-controls="billing-panel" onClick={() => setTab(key)}>{label}</button>)}</div>
