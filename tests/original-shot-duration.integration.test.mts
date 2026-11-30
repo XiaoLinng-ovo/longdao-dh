@@ -7,6 +7,7 @@ import { billingTestDatabase } from './billing-test-database.mts';
 import { query } from '../apps/server/src/infrastructure/postgres.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { originalShot, videoExecutionFingerprint } from '../apps/server/src/modules/original-shot-service.ts';
+import { loadProductFactPack } from '../apps/server/src/modules/product-fact-records.ts';
 
 test('shot checkpoints submit exact five seconds and resume verified legacy-duration jobs without changing their execution config', { skip: !process.env.DATABASE_URL, timeout: 120000 }, async () => {
   const restoreDatabase = await billingTestDatabase();
@@ -83,6 +84,23 @@ test('shot checkpoints submit exact five seconds and resume verified legacy-dura
     assert.equal(creates, 2, 'retry reads the saved job instead of paying for another shot');
     assert.deepEqual(submittedSeconds, ['5', '5']);
     assert.equal(handlerError, undefined);
+
+    wrongMedia=false;
+    const productId=randomUUID(),factId=randomUUID();
+    await query("INSERT INTO products(id,workspace_id,title,status) VALUES($1,$2,'Cup','active')",[productId,workspaceId]);
+    await query("INSERT INTO product_fact_records(id,workspace_id,product_id,attribute,value,unit,fact_text,source_kind,source_ref,observed_at,valid_from,status) VALUES($1,$2,$3,'capacity','500','ml','500ml','catalog','fixture','2026-11-01','2026-11-01','verified')",[factId,workspaceId,productId]);
+    const snapshotBrief={...brief,revision:'fixture-confirmed'};
+    const pack=await loadProductFactPack(workspaceId,productId,snapshotBrief);
+    await query('UPDATE generation_tasks SET product_id=$2,parameters=$3::jsonb,input_snapshot=$4::jsonb WHERE id=$1',[taskId,productId,JSON.stringify({productFactPackFingerprint:pack.fingerprint}),JSON.stringify({brief:snapshotBrief,productFactPack:pack})]);
+    const protectedShot=await originalShot({...input,variantIndex:4});
+    assert.equal(creates,3,'current facts allow one new shot');
+    await query("UPDATE product_fact_records SET status='revoked',revision=2 WHERE id=$1",[factId]);
+    assert.equal((await originalShot({...input,variantIndex:4})).generatedAssetId,protectedShot.generatedAssetId,'revocation must not hide a paid cached shot');
+    await assert.rejects(()=>originalShot({...input,variantIndex:5}),{code:'PRODUCT_FACT_INSUFFICIENT'});
+    assert.equal(creates,3,'revoked facts must block a fresh paid POST');
+    await query('UPDATE generation_tasks SET input_snapshot=$2::jsonb WHERE id=$1',[taskId,JSON.stringify({brief:snapshotBrief})]);
+    await assert.rejects(()=>originalShot({...input,variantIndex:6}),{code:'PRODUCT_FACT_SNAPSHOT_INVALID'});
+    assert.equal(creates,3,'missing new-policy snapshot must not silently downgrade');
   } finally {
     const objects = await query<{ bucket: string; object_key: string }>('SELECT bucket,object_key FROM assets WHERE workspace_id=$1', [workspaceId]);
     for (const object of objects?.rows ?? []) await storage.deleteObject(object.bucket, object.object_key);

@@ -20,6 +20,13 @@ import { videoFrameCapabilities } from '../infrastructure/ai-providers/video-cap
 import { VideoDurationError } from '../infrastructure/ai-providers/video-duration.js';
 import { originalExecutionPolicies, type NativeAudioDirection } from '../infrastructure/original-execution.js';
 import { originalTransitionMode, type OriginalTransitionMode } from '../infrastructure/original-continuation.js';
+import { referenceAnalysisPolicy } from '../infrastructure/reference-analysis-policy.js';
+import { readReferenceRollout } from './reference-analysis-rollout.js';
+import { registerProductFactRoutes } from './product-fact-records.js';
+import { registerReferenceQualityDiagnostics } from './reference-quality-diagnostics.js';
+import { registerReferenceVideoDiagnostics } from './reference-video-diagnostics.js';
+import { registerOutputCandidateDiagnostics } from './output-candidate-diagnostics.js';
+import { registerQualityResilienceRoutes } from './quality-resilience-rollout.js';
 
 export const videoDurations = originalTargetDurations;
 export type VideoSettings = { configId: string; model: string; size: '720x1280' | '1280x720'; durationSeconds: number; transitionMode?: OriginalTransitionMode; audioMode?: 'model-native'; executionPolicy?: string; nativeAudio?: NativeAudioDirection };
@@ -107,6 +114,32 @@ export async function loadOriginalStoryboard(...args: [...Parameters<typeof load
   return plans[variant];
 }
 export async function registerOriginalFissionRoutes(app:FastifyInstance, imageDownloader?: Parameters<typeof readMainProductImage>[1]) {
+  await registerProductFactRoutes(app);
+  await registerReferenceQualityDiagnostics(app);
+  await registerReferenceVideoDiagnostics(app);
+  await registerOutputCandidateDiagnostics(app);
+  await registerQualityResilienceRoutes(app);
+  app.get('/api/v1/fission-pipeline/analysis-policy',async request=>{
+    const user=await workspaceUser(request);
+    return ok(request,{limits:referenceAnalysisPolicy,rollout:await readReferenceRollout(user.workspaceId),qualityPolicyVersion:1,canEdit:user.role==='platform_admin'});
+  });
+  app.put<{Body:{enabled:boolean;percentage:number;expectedRevision:number}}>('/api/v1/fission-pipeline/analysis-policy/rollout',{
+    schema:{body:{type:'object',additionalProperties:false,required:['enabled','percentage','expectedRevision'],properties:{enabled:{type:'boolean'},percentage:{type:'integer',minimum:0,maximum:100},expectedRevision:{type:'integer',minimum:0}}}},
+  },async request=>{
+    const user=await workspaceUser(request,['platform_admin']);
+    return ok(request,await withTransaction(async c=>{
+      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['analysis-rollout:'+user.workspaceId]);
+      const old=await readReferenceRollout(user.workspaceId,c);
+      if(old.revision!==request.body.expectedRevision)throw new HttpError(409,'ANALYSIS_ROLLOUT_CHANGED','灰度配置已变化，请刷新后重试');
+      await c.query(
+        `INSERT INTO reference_analysis_rollouts(workspace_id,enabled,percentage,updated_by) VALUES($1,$2,$3,$4)
+          ON CONFLICT(workspace_id) DO UPDATE SET enabled=EXCLUDED.enabled,percentage=EXCLUDED.percentage,
+          revision=reference_analysis_rollouts.revision+1,updated_by=EXCLUDED.updated_by,updated_at=now()`,
+        [user.workspaceId,request.body.enabled,request.body.percentage,user.id]);
+      await audit(c,user.workspaceId,user.id,'analysis.rollout.update','workspace',user.workspaceId,request.requestId);
+      return readReferenceRollout(user.workspaceId,c);
+    }));
+  });
   app.post<{Body:{durationSeconds:number;model?:string;transitionMode?:OriginalTransitionMode}}>('/api/v1/fission-pipeline/video-plan',{schema:{body:{type:'object',additionalProperties:false,required:['durationSeconds'],properties:{durationSeconds:{type:'integer',minimum:4,maximum:180},model:{type:'string',minLength:1,maxLength:200},transitionMode:{enum:['cut','tail-reference']}}}}},async request=>{
     const user=await workspaceUser(request);
     const platform=await getEnterpriseCapabilityConfig(user.workspaceId,'video_generation');

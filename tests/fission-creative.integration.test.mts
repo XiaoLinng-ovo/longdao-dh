@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
+import { mkdtempSync,readFileSync,rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildApp } from '../apps/server/src/app.ts';
 import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
@@ -12,30 +15,38 @@ import { dispatchFissionBatches } from '../apps/server/src/modules/fission-batch
 import { grantCredits } from '../apps/server/src/modules/billing/service.ts';
 import { processGenerationJob } from '../apps/server/src/workers/generation.ts';
 import { billingTestDatabase } from './billing-test-database.mts';
+import { encryptSecret } from '../apps/server/src/modules/settings/secrets.ts';
+import { ENTERPRISE_AI_ORIGIN } from '../apps/server/src/infrastructure/ai-providers/enterprise-config.ts';
+import { authorizeFissionSpendAccount,authorizeFissionTaskBudget } from '../apps/server/src/modules/fission-spend-commitments.ts';
 
-test('creative workflow: explicit billing, automatic reference gate, partial retry, editing and separate video approval', {
+test(process.env.FISSION_SPEND_RECOVERY_FIXTURE==='1'?'actual batch retry commit inherits the stopped task cash budget and paid shot provenance without model dispatch':'creative workflow: scoped briefs, enterprise billing, automatic reference gate, partial retry, editing and separate video approval', {
   skip: !process.env.DATABASE_URL, timeout: 180000,
 }, async () => {
   const dispose = await billingTestDatabase(), redis = process.env.REDIS_URL;
   delete process.env.REDIS_URL;
   const storage = getObjectStorage();
-  const saved = { putObject: storage.putObject, readObject: storage.readObject, headObject: storage.headObject, isConfigured: storage.isConfigured, ensureBucket: storage.ensureBucket, deleteObject: storage.deleteObject };
+  const saved = { putObject: storage.putObject, readObject: storage.readObject, headObject: storage.headObject, inspectObject:storage.inspectObject,checkObject:storage.checkObject,isConfigured: storage.isConfigured, ensureBucket: storage.ensureBucket, deleteObject: storage.deleteObject };
   const objects = new Map<string, Buffer>();
   storage.isConfigured = () => true;
   storage.headObject = async () => true;
+  storage.checkObject=async(_bucket,key)=>objects.has(key);
+  storage.inspectObject=async(_bucket,key)=>objects.has(key)?{byteSize:objects.get(key)!.length,mimeType:key.endsWith('.png')?'image/png':'video/mp4'}:null;
   storage.ensureBucket = async () => 'fixture';
   storage.deleteObject = async (_bucket, key) => { objects.delete(key); return true; };
   storage.putObject = async p => { const bytes = Buffer.from(p.body); objects.set(p.objectKey, bytes); return { bucket: 'fixture', objectKey: p.objectKey, byteSize: bytes.length }; };
   storage.readObject = async (_bucket, key) => { const bytes = objects.get(key); assert.ok(bytes, key); return bytes; };
   const ffmpeg = (args: string[]) => execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-v', 'error', ...args], { maxBuffer: 8 * 1024 * 1024, windowsHide: true, timeout: 20000 });
   const video = ffmpeg(['-f', 'lavfi', '-i', 'color=c=green:s=64x64:r=24:d=5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1']);
+  const fixtureDir=mkdtempSync(join(tmpdir(),'fission-creative-'));
+  ffmpeg(['-f','lavfi','-i','color=c=green:s=64x64:r=24:d=5','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=5','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-ac','2',join(fixtureDir,'native.mp4')]);
+  const nativeVideo=readFileSync(join(fixtureDir,'native.mp4'));
   const image = ffmpeg(['-f', 'lavfi', '-i', 'color=c=white:s=64x64', '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1']);
   const mainImage = ffmpeg(['-f', 'lavfi', '-i', 'color=c=blue:s=64x64', '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1']);
   const mainUrl = 'https://images.example/cup.png';
   const scriptRequests: string[][] = [], videoRequests: Buffer[] = [], imageDownloads: string[] = [];
   const wav = ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.7', '-ar', '24000', '-f', 'wav', 'pipe:1']);
-  const longWav = ffmpeg(['-f','lavfi','-i','sine=frequency=440:duration=6','-ar','24000','-f','wav','pipe:1']);
-  let failReference = true, failScript = true, referenceCalls = 0, scriptCalls = 0, videoCalls = 0, speechCalls = 0, overlongSpeech = false;
+  let failReference = true, failScript = true, referenceCalls = 0, scriptCalls = 0, videoCalls = 0, speechCalls = 0;
+  let nativeScript='';
   let writeUnsupportedClaim = false, failVideoDownload = false;
   const audits: any[] = [];
   const auditImages: string[][] = [];
@@ -63,28 +74,44 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
         scriptCalls++;
         scriptRequests.push(body.messages.flatMap((message: any) => Array.isArray(message.content) ? message.content : []).filter((part: any) => part.type === 'image_url').map((part: any) => part.image_url.url));
       }
-      if ((isReference && failReference) || (!isReference && failScript && scriptCalls >= 2)) {
+      if(isReference&&failReference){res.statusCode=400;res.end(JSON.stringify({error:{message:'Fixture reference rejected'}}));return;}
+      if (!isReference && failScript && scriptCalls >= 2) {
         res.end(JSON.stringify({ choices: [{ message: { content: '{}' } }] })); return;
       }
       const result = isReference ? { scene: 'Original reference room', creativeMethod: method,
         shots: [{ visual: 'Original green room', sourceStartSeconds: 0, sourceEndSeconds: 5, sellingPoint: 'Reference demonstration' }] }
         : { title: 'New desk scene ' + scriptCalls, creativeConcept: 'New product scene ' + scriptCalls, adaptationNotes: 'New design', publishCopy: 'Product copy',
-          shots: [{ index: 1, durationSeconds: 5, visual: 'A novel white desk ' + scriptCalls, videoPrompt: 'A white cup rotates in a new studio ' + scriptCalls,
+          shots: [{ index: 1, durationSeconds: 5, visual: 'A novel white desk ' + scriptCalls, videoPrompt: 'A novel white desk ' + scriptCalls,
             voiceover: writeUnsupportedClaim ? '永久保温' : '桌边水杯' + scriptCalls, sellingPoint: '容量500ml', factIds: [1] }] };
       if (!isReference) Object.assign(result, { adaptation: {strategyVersion:1,sourceDurationSeconds:JSON.parse(text).sourceDurationSeconds,targetDurationSeconds:5,coreObjective:'展示容量',selectedFactIds:[1],retainedMethods:['demonstration'],omittedMethods:[{method:'hookPattern',reason:'time-budget'},{method:'pacing',reason:'optional-expression'},{method:'conversion',reason:'time-budget'}],actionOutline:[{shotIndex:1,action:'缓缓转动杯身'}]} });
       if (!isReference) writeUnsupportedClaim = false;
       res.end(JSON.stringify({ id: randomUUID(), choices: [{ message: { content: JSON.stringify(result) } }] })); return;
     }
-    if (req.url === '/v1/audio/speech') { speechCalls++; const body=JSON.parse(Buffer.concat(chunks).toString()); res.setHeader('content-type', 'audio/wav'); res.end(overlongSpeech && String(body.input).includes('桌边水杯') ? longWav : wav); return; }
-    if (req.url === '/v1/videos' && req.method === 'POST') { videoCalls++; videoRequests.push(Buffer.concat(chunks)); res.end(JSON.stringify({ id: 'clip-' + videoCalls, status: 'completed', seconds: '5' })); return; }
+    if(req.url==='/v1/models'){res.end(JSON.stringify({data:[{id:'fixture-asr',capability:'transcription'},{id:'fixture-ocr',capability:'subtitle-ocr'}]}));return;}
+    if(req.url==='/v1/audio/transcriptions'){res.end(JSON.stringify({language:'zh',segments:[{start:.2,end:4.5,text:nativeScript,avg_logprob:-.1,no_speech_prob:.01}]}));return;}
+    if(req.url==='/v1/video/subtitles'){res.end(JSON.stringify({duration:5,model:'fixture-ocr',segments:[],coverage:{version:1,complete:true,processedSeconds:5,sampleInterval:.5,sampleCount:10,region:'lower-40-93-percent'}}));return;}
+    if(req.url==='/v1/sub2api/videos/pricing'){res.end(JSON.stringify({...JSON.parse(Buffer.concat(chunks).toString()),pricing_version:'mock-v1',billing_mode:'per_second',unit_price:'0.01',currency:'USD',amount:'0.05',quote_token:'mock-quote',expires_at:new Date(Date.now()+60000).toISOString()}));return;}
+    if (req.url === '/v1/audio/speech') { speechCalls++; res.setHeader('content-type', 'audio/wav'); res.end(wav); return; }
+    if (req.url === '/v1/videos' && req.method === 'POST') {
+      videoCalls++; videoRequests.push(Buffer.concat(chunks));
+      const form=await new Request(baseUrl,{method:'POST',headers:{'content-type':req.headers['content-type']!},body:Buffer.concat(chunks)}).formData();
+      nativeScript=JSON.parse(String(form.get('prompt'))).audio.spokenScript;
+      res.end(JSON.stringify({ id: 'clip-' + videoCalls, status: 'completed', seconds: '5' })); return;
+    }
     if (req.url?.endsWith('/content')) {
       if (failVideoDownload) { res.statusCode = 403; res.end(); return; }
-      res.setHeader('content-type', 'video/mp4'); res.end(video); return;
+      res.setHeader('content-type', 'video/mp4'); res.end(nativeVideo); return;
     }
-    res.end(JSON.stringify({ status: 'completed', seconds: '5' }));
+    res.end(JSON.stringify({ id:req.url?.split('/').at(-1),status: 'completed', seconds: '5' }));
   });
   await new Promise<void>(r => provider.listen(0, '127.0.0.1', r));
   const baseUrl = 'http://127.0.0.1:' + (provider.address() as any).port;
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=(input,init)=>{
+    const url=new URL(input instanceof Request?input.url:String(input));
+    assert.ok(url.origin===baseUrl||url.origin===ENTERPRISE_AI_ORIGIN,'Real supplier calls are forbidden');
+    return originalFetch(url.origin===ENTERPRISE_AI_ORIGIN?baseUrl+url.pathname+url.search:input,init);
+  };
   const app = buildApp({downloadFissionProductImage:async url=>{imageDownloads.push(url);return currentMainImage;}}); app.log.level = 'silent';
   const org = randomUUID(), workspace = randomUUID(), user = randomUUID(), product = randomUUID(), picture = randomUUID(), source = randomUUID(), asset = randomUUID();
   let token = '';
@@ -99,9 +126,16 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
       await c.query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [user, user + '@test.invalid', 'Operator']);
       await c.query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'brand_operator')", [user, workspace]);
       await c.query('INSERT INTO user_access_policies(user_id,can_generate_video) VALUES($1,false)', [user]);
-      await c.query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'trial',now()+interval '1 month')", [org, user]);
+      await c.query("INSERT INTO billing_accounts(organization_id,owner_user_id,plan_code,subscription_until) VALUES($1,$2,'all_features',now()+interval '1 month')", [org, user]);
       await grantCredits(c, { organizationId: org, workspaceId: workspace, actorId: user, credits: 1000, kind: 'gift', key: 'creative-fixture', note: 'Test' });
-      for (const [capability, model] of [['storyboard', 'fixture-story'], ['video_analysis', 'fixture-vision'], ['speech', 'fixture-speech']]) await c.query('INSERT INTO platform_ai_capabilities(capability,base_url,api_key,model,enabled) VALUES($1,$2,$3,$4,true)', [capability, baseUrl, 'local-fixture', model]);
+      for (const [capability, model] of [['storyboard', 'fixture-story'], ['video_analysis', 'fixture-vision'], ['speech', 'fixture-speech'],['transcription','fixture-asr'],['video_generation','seedance-2.0-mini']]) await c.query('INSERT INTO platform_ai_capabilities(capability,base_url,api_key,model,enabled) VALUES($1,$2,$3,$4,true)', [capability, baseUrl, 'local-fixture', model]);
+      await c.query('INSERT INTO enterprise_ai_settings(organization_id,enabled) VALUES($1,true)',[org]);
+      for(const [capability,model] of [['storyboard','fixture-story'],['video_analysis','fixture-vision'],['video_generation','seedance-2.0-mini']]){
+        const configId=randomUUID();
+        await c.query("INSERT INTO enterprise_ai_configs(id,organization_id,name,model,secret,key_suffix,enabled) VALUES($1,$2,$3,$4,$5::jsonb,'test',true)",[configId,org,capability,model,JSON.stringify(encryptSecret('mock-only-key'))]);
+        await c.query('INSERT INTO enterprise_ai_bindings(organization_id,capability,config_id) VALUES($1,$2,$3)',[org,capability,configId]);
+        await c.query('INSERT INTO enterprise_ai_config_versions(config_id,revision,model,secret) SELECT id,1,model,secret FROM enterprise_ai_configs WHERE id=$1',[configId]);
+      }
       const brief = { name: '白色水杯', facts: ['容量500ml'], appearance: 'White cylinder', prohibitedClaims: '', imageAssetIds: [picture], revision: randomUUID() };
       await c.query('INSERT INTO products(id,workspace_id,title,metadata) VALUES($1,$2,$3,$4::jsonb)', [product, workspace, 'Cup', JSON.stringify({ imageUrl: mainUrl, fissionProductBrief: brief })]);
       for (const [id, key, type, mime, bytes] of [[picture, 'product.png', 'image', 'image/png', image], [asset, 'source.mp4', 'video', 'video/mp4', video]] as const) {
@@ -113,19 +147,27 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     token = (await createSession(user, workspace)).token;
     const productPath = '/api/v1/fission-pipeline/products/' + product;
     const storedBrief = await call('GET', productPath);
-    const fallback = await call('PUT', productPath + '/images', { imageAssetIds: [] });
-    assert.equal(fallback.hasMainImage, true);
-    assert.notEqual(fallback.revision, storedBrief.revision);
-    const saved = await call('PUT', productPath, { ...fallback, mainImageUrl: 'https://untrusted.example/other.png' });
-    assert.deepEqual(saved.imageAssetIds, []);
-    assert.deepEqual(await call('GET', productPath), saved);
+    assert.deepEqual(storedBrief.facts,[],'catalog reads must not disclose a private legacy brief');
+    await call('PUT', productPath + '/images', { imageAssetIds: [] },409);
+    await call('PUT', productPath, { ...storedBrief, mainImageUrl: 'https://untrusted.example/other.png' },409);
+    const ownedBriefPath=(batchId:string,itemId:string)=>'/api/v1/fission-batches/'+batchId+'/items/'+itemId+'/product-brief';
+    const saveBrief=async(batchId:string,itemId:string,changes:Record<string,unknown>)=>{
+      const ownedPath=ownedBriefPath(batchId,itemId),current=await call('GET',ownedPath);
+      return call('PUT',ownedPath,{...current,...changes,expectedRevision:current.revision??null});
+    };
+    const initialBrief={name:'白色水杯',facts:['容量500ml'],appearance:'White cylinder',prohibitedClaims:'',imageAssetIds:[]};
     let batch = await call('POST', '/api/v1/fission-batches', { sourceIds: [source], requestKey: randomUUID() });
     const path = '/api/v1/fission-batches/' + batch.id;
-    batch = await call('PATCH', path + '/items/' + batch.items[0].id, { revision: 1, count: 2 });
+    const confirmedInitial=await saveBrief(batch.id,batch.items[0].id,initialBrief);
+    assert.equal(confirmedInitial.hasMainImage,true);assert.deepEqual(confirmedInitial.imageAssetIds,[]);
+    assert.deepEqual((await call('GET',productPath)).facts,[],'owned saves cannot write shared catalog facts');
+    batch=await call('GET',path);
+    batch = await call('PATCH', path + '/items/' + batch.items[0].id, { revision: batch.items[0].revision, count: 2 });
     await call('GET', path);
     assert.equal((await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n, 0);
     const plan = (stage: string) => call('POST', path + '/plan', { stage, itemIds: [batch.items[0].id], requestKey: randomUUID() });
-    const first = await plan('create'); assert.equal(first.specs.length, 2); assert.equal(first.maxCredits, 20);
+    const first = await plan('create'); assert.equal(first.specs.length, 2); assert.equal(first.maxCredits, 0);
+    assert.equal(first.costBreakdown.upstreamBilling,'enterprise-key');
     assert.equal((await query('SELECT count(*)::int AS n FROM billing_reservations'))!.rows[0].n, 0);
     await call('POST', path + '/commit', { operationId: first.operationId });
     await call('POST', path + '/commit', { operationId: first.operationId });
@@ -146,6 +188,7 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     assert.equal(scriptCalls, 0, 'failed reference cannot trigger a creative request');
     const failedReference = batch.items[0].tasks.find((t: any) => t.stage === 'transcript');
     assert.equal(failedReference.status, 'failed');
+    assert.ok(referenceCalls>0,JSON.stringify(batch.items[0].tasks));
     assert.equal(failedReference.progress, 60, 'reference failure keeps the last completed checkpoints');
     assert.equal(failedReference.progressInfo.kind, 'units');
     assert.ok(batch.items[0].tasks.some((t: any) => t.errorCode === 'REFERENCE_DEPENDENCY_FAILED'));
@@ -260,6 +303,7 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     await call('POST', path + '/plan', { stage: 'generate', itemIds: [batch.items[0].id], requestKey: randomUUID() }, 403);
     assert.deepEqual(auditImages.at(-1),scriptRequests[0],'manual edit review uses the identical reference image');
     assert.equal(videoCalls, 0);
+    await query('INSERT INTO platform_administrators(user_id) VALUES($1)',[user]);
     await query("UPDATE memberships SET role='platform_admin' WHERE user_id=$1",[user]);
     await query("INSERT INTO workspace_settings(workspace_id,section,values) VALUES($1,'api-credentials',$2::jsonb)",[workspace,JSON.stringify({providers:{fission_video:{publicConfig:{durationSeconds:15}}}})]);
     token=(await createSession(user,workspace)).token;
@@ -268,30 +312,40 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     assert.equal((await plan('generate')).specs.length,0,'stale duration cannot reach video rendering');
     assert.equal((await plan('create')).specs.length,1,'duration change reuses reference but requires new scripts');
     await query("UPDATE memberships SET role='brand_operator' WHERE user_id=$1",[user]);
+    await query('DELETE FROM platform_administrators WHERE user_id=$1',[user]);
     token=(await createSession(user,workspace)).token;
     assert.equal((await plan('generate')).specs.length,0,'switching roles must not silently restore old video settings');
     await call('PUT','/api/v1/fission-pipeline/video-config',{durationSeconds:5,size:'720x1280'});
     batch=await call('GET',path);
     await query('UPDATE user_access_policies SET can_generate_video=true WHERE user_id=$1', [user]);
-    for (const capability of ['video_generation']) await query('INSERT INTO platform_ai_capabilities(capability,base_url,api_key,model,voice,enabled) VALUES($1,$2,$3,$4,$5,true)', [capability, baseUrl, 'local-fixture', capability === 'speech' ? 'fixture-speech' : 'minimax-h3', 'fixture-voice']);
+    await query("UPDATE platform_ai_capabilities SET voice='fixture-voice' WHERE capability='video_generation'");
     token = (await createSession(user, workspace)).token;
     batch=await call('GET',path);
     batch=await call('POST',path+'/confirm-storyboard',{itemId:batch.items[0].id,token:batch.items[0].storyboardToken});
     const generate = await plan('generate'); assert.equal(generate.total, 1, JSON.stringify(generate.skipped));
-    assert.equal(generate.specs[0].body.type,'batch-fission');assert.equal(generate.specs[0].body.parameters.count,2);assert.equal(generate.maxCredits,100);
+    assert.equal(generate.specs[0].body.type,'batch-fission');assert.equal(generate.specs[0].body.parameters.count,2);assert.equal(generate.maxCredits,0);
     const confirmedVoice=(await query("SELECT voice FROM platform_ai_capabilities WHERE capability='speech'"))!.rows[0].voice;
     const approvedToken=batch.items[0].storyboardToken;
     const beforeVoiceChange={tasks:(await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n,
       reservations:(await query('SELECT count(*)::int AS n FROM billing_reservations'))!.rows[0].n};
     await query("UPDATE platform_ai_capabilities SET voice='different-fixture-voice' WHERE capability='speech'");
     const changedVoice=await call('GET',path);
-    assert.notEqual(changedVoice.items[0].storyboardToken,approvedToken,'voice changes invalidate approval');
-    assert.equal(changedVoice.items[0].storyboardConfirmed,false);
-    assert.equal((await plan('generate')).specs.length,0,'changed voice requires fresh script approval');
+    assert.equal(changedVoice.items[0].storyboardToken,approvedToken,'independent TTS voice is not part of native audio execution');
+    assert.equal(changedVoice.items[0].storyboardConfirmed,true);
+    await call('PUT','/api/v1/fission-pipeline/video-config',{durationSeconds:5,size:'1280x720'});
     await call('POST',path+'/commit',{operationId:generate.operationId},409);
     assert.equal((await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n,beforeVoiceChange.tasks);
     assert.equal((await query('SELECT count(*)::int AS n FROM billing_reservations'))!.rows[0].n,beforeVoiceChange.reservations);
     assert.equal(speechCalls,0);assert.equal(videoCalls,0,'configuration changes must not dispatch paid generation');
+    await call('PUT','/api/v1/fission-pipeline/video-config',{durationSeconds:5,size:'720x1280'});
+    const videoConfigId=(await query("SELECT config_id FROM enterprise_ai_bindings WHERE organization_id=$1 AND capability='video_generation'",[org]))!.rows[0].config_id;
+    await query('INSERT INTO enterprise_ai_config_versions(config_id,revision,model,secret) SELECT id,2,model,secret FROM enterprise_ai_configs WHERE id=$1',[videoConfigId]);
+    await query('UPDATE enterprise_ai_configs SET revision=2,runtime_revision=2 WHERE id=$1',[videoConfigId]);
+    await call('POST',path+'/commit',{operationId:generate.operationId},409);
+    assert.equal((await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n,beforeVoiceChange.tasks);
+    assert.equal((await query('SELECT count(*)::int AS n FROM billing_reservations'))!.rows[0].n,beforeVoiceChange.reservations);
+    assert.equal(speechCalls,0);assert.equal(videoCalls,0,'enterprise runtime revision changes invalidate subscription authorization');
+    await query('UPDATE enterprise_ai_configs SET revision=1,runtime_revision=1 WHERE id=$1',[videoConfigId]);
     await query("UPDATE platform_ai_capabilities SET voice=$1 WHERE capability='speech'",[confirmedVoice]);
     await call('POST', path + '/commit', { operationId: generate.operationId }); await drain();
     assert.equal(batch.completed, 2, JSON.stringify(batch.items[0].tasks)); assert.equal(videoCalls, 2); assert.equal(scriptCalls, 4);
@@ -320,21 +374,19 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     const approved=await call('POST',copiedPath+'/confirm-storyboard',{itemId:copied.items[0].id,token:copied.items[0].storyboardToken});
     assert.equal(approved.items[0].storyboardConfirmed,true);
     const copiedPlan=await call('POST',copiedPath+'/plan',{stage:'generate',itemIds:[copied.items[0].id],requestKey:randomUUID()});
-    assert.equal(copiedPlan.total,1,'credit-only accounts are not capped by retired trial video counts');
-    assert.equal(copiedPlan.maxCredits,100,'new outputs still require a fresh paid quote');
-    assert.ok(copiedPlan.specs.every((spec:any)=>spec.quote.required));
+    assert.equal(copiedPlan.total,1,'subscription accounts are not capped by retired trial video counts');
+    assert.equal(copiedPlan.maxCredits,0,'platform service does not quote retired credit charges');
+    assert.equal(copiedPlan.costBreakdown.upstreamBilling,'enterprise-key','new provider calls still require a separate approval');
+    assert.ok(copiedPlan.specs.every((spec:any)=>spec.quote.required===true&&spec.quote.maxCredits===0),'subscription authorization remains required even with zero platform credits');
     assert.equal((await query('SELECT count(*)::int AS n FROM generation_tasks'))!.rows[0].n,taskCount,'read and reuse never launch generation');
     assert.equal((await query('SELECT count(*)::int AS n FROM billing_reservations'))!.rows[0].n,reservationCount,'copy does not create billing reservations');
     assert.equal((await call('GET',path)).completed,2,'original creative remains untouched');
-    overlongSpeech=true;const videosBefore=videoCalls,ttsBefore=speechCalls;
+    const videosBefore=videoCalls,ttsBefore=speechCalls;
     await call('POST',copiedPath+'/commit',{operationId:copiedPlan.operationId});await drain();
-    const failedCopy=await call('GET',copiedPath);assert.equal(failedCopy.items[0].state,'failed');
-    assert.equal(failedCopy.items[0].tasks.find((t:any)=>t.stage==='generate').errorCode,'ORIGINAL_SPEECH_TOO_LONG');
-    assert.equal(videoCalls,videosBefore,'the last version must fail speech before the first new video');assert.equal(speechCalls,ttsBefore+2);
-    const retryCopy=await call('POST',copiedPath+'/plan',{stage:'retry',itemIds:[copied.items[0].id],requestKey:randomUUID()});assert.equal(retryCopy.specs.length,1,JSON.stringify(retryCopy.skipped));
-    await call('POST',copiedPath+'/commit',{operationId:retryCopy.operationId});await drain();
-    assert.equal(speechCalls,ttsBefore+2,'overlong speech must be reused on retry, not synthesized again');assert.equal(videoCalls,videosBefore);
-    overlongSpeech=false;
+    const completedCopy=await call('GET',copiedPath);assert.equal(completedCopy.completed,2,JSON.stringify(completedCopy.items[0].tasks));
+    assert.equal(videoCalls,videosBefore+2,'copy submits new clips only after separate approval');
+    assert.equal(speechCalls,ttsBefore,'native audio never silently falls back to independent TTS');
+    const retryCopy=await call('POST',copiedPath+'/plan',{stage:'retry',itemIds:[copied.items[0].id],requestKey:randomUUID()});assert.equal(retryCopy.specs.length,0,'completed copies cannot be regenerated through retry');
     const converted = await prepareProductReference(mainImage, '720x1280');
     assert.ok(videoRequests.every(body => body.includes('name="input_reference"') && body.includes(converted)), 'video provider receives the main image as its reference');
     assert.ok(imageDownloads.length && imageDownloads.every(url => url === mainUrl), 'only the associated product main image is read');
@@ -344,6 +396,8 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     let reviewBatch = await call('POST', '/api/v1/fission-batches', { sourceIds: [source, other], requestKey: randomUUID() });
     const reviewPath = '/api/v1/fission-batches/' + reviewBatch.id;
     const [firstItem, secondItem] = reviewBatch.items.map((item: any) => item.id);
+    for(const itemId of [firstItem,secondItem])await saveBrief(reviewBatch.id,itemId,initialBrief);
+    reviewBatch=await call('GET',reviewPath);
     const reviewPlan = (stage: string, itemIds = [firstItem, secondItem]) => call('POST', reviewPath + '/plan', { stage, itemIds, requestKey: randomUUID() });
     const updateRequired = (facts: string[]) => call('PATCH', reviewPath + '/items/' + firstItem, {
       revision: reviewBatch.items.find((item: any) => item.id === firstItem).revision, draft: { requiredFacts: facts },
@@ -363,8 +417,8 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     assert.equal((await reviewPlan('create', [firstItem])).specs.length, 0, 'resubmit without a resolution does not add tasks');
     await call('POST', '/api/v1/generation-tasks/' + waitingTask.id + '/retry', {}, 409);
     await call('POST', '/api/v1/generation-tasks', { type:'product-video', idempotencyKey:randomUUID(), parameters:{ workflowVersion:2, renderMode:'ai-original' } }, 409);
-    const briefBeforeReview = await call('GET', productPath);
-    const confirmedBrief = await call('PUT', productPath, { ...briefBeforeReview, facts: [...briefBeforeReview.facts, '杯身为不锈钢'] });
+    const briefBeforeReview = await call('GET', ownedBriefPath(reviewBatch.id,firstItem));
+    await saveBrief(reviewBatch.id,firstItem,{facts:[...briefBeforeReview.facts,'杯身为不锈钢']});
     const savedCalls = { reference: referenceCalls, script: scriptCalls, audits: audits.length };
     const resume = await reviewPlan('create', [firstItem]);
     assert.equal(resume.specs.length, 1, 'resume schedules the script only');
@@ -386,12 +440,48 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
     await call('POST', reviewPath + '/commit', { operationId: renderReview.operationId }); await drain();
     reviewBatch = await call('GET', reviewPath);
     assert.equal(reviewBatch.items.find((item: any) => item.id === firstItem).tasks.find((t: any) => t.stage === 'generate')?.status, 'failed');
-    assert.equal((await reviewPlan('retry', [firstItem])).specs.length, 1, 'the same confirmed script can resume rendering');
-    await call('PUT', productPath, { ...confirmedBrief, facts: briefBeforeReview.facts });
+    const availableRetry=await reviewPlan('retry',[firstItem]);
+    assert.equal(availableRetry.specs.length,1,JSON.stringify(availableRetry.skipped));
+    const failedRender=reviewBatch.items.find((item:any)=>item.id===firstItem).tasks.find((task:any)=>task.stage==='generate');
+    const frozenRender=(await query('SELECT input_snapshot FROM generation_tasks WHERE id=$1',[failedRender.id]))!.rows[0].input_snapshot;
+    if(process.env.FISSION_SPEND_RECOVERY_FIXTURE==='1'){
+      // Reconstitute a budgeted stopped-task fixture; do not dispatch it or claim its earlier calls were cash-accounted.
+      const admin=randomUUID(),evidence='a'.repeat(64);
+      await query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'Recovery budget admin')",[admin,admin+'@fixture.invalid']);
+      await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'tenant_admin')",[admin,workspace]);
+      const account=await authorizeFissionSpendAccount({workspaceId:workspace,actorId:admin,currency:'USD',limit:'1',validUntil:new Date(Date.now()+3600000).toISOString(),expectedRevision:0,evidenceSha256:evidence,enabled:true});
+      await query("UPDATE generation_tasks SET status='queued' WHERE id=$1",[failedRender.id]);
+      const budget=await authorizeFissionTaskBudget({workspaceId:workspace,taskId:failedRender.id,actorId:admin,accountId:account.id,limit:'0.4',evidenceSha256:evidence});
+      await query("UPDATE generation_tasks SET status='cancelled',error_code='REFERENCE_DEPENDENCY_FAILED' WHERE id=$1",[failedRender.id]);
+      const copiedRetry=await reviewPlan('retry',[firstItem]);assert.equal(copiedRetry.specs.length,1);assert.equal(copiedRetry.specs[0].reuseReservation,false);
+      const before=[referenceCalls,scriptCalls,speechCalls,videoCalls];
+      const committed=await call('POST',reviewPath+'/commit',{operationId:copiedRetry.operationId});
+      const next=committed.items.find((item:any)=>item.id===firstItem).tasks.find((task:any)=>task.stage==='generate');
+      assert.notEqual(next.id,failedRender.id);assert.equal(next.status,'queued');
+      assert.equal((await query('SELECT budget_id FROM fission_spend_task_links WHERE task_id=$1',[next.id]))!.rows[0].budget_id,budget);
+      assert.equal((await query('SELECT count(*)::int AS n FROM fission_spend_budgets WHERE root_task_id=$1',[next.id]))!.rows[0].n,0);
+      assert.deepEqual((await query('SELECT input_snapshot FROM generation_tasks WHERE id=$1',[next.id]))!.rows[0].input_snapshot,frozenRender);
+      const paid=(await query('SELECT a.spend_origin_attempt_id,a.provider_job_id FROM original_shot_attempts a JOIN fission_original_shots s ON s.current_attempt_id=a.id WHERE s.task_id=$1',[next.id]))!.rows;
+      assert.ok(paid.length>0&&paid.every(row=>row.spend_origin_attempt_id&&row.provider_job_id));
+      assert.deepEqual([referenceCalls,scriptCalls,speechCalls,videoCalls],before,'retry commit never dispatches models');
+      return;
+    }
+    await saveBrief(reviewBatch.id,firstItem,{facts:briefBeforeReview.facts});
     const staleRetry = await reviewPlan('retry', [firstItem]);
-    assert.equal(staleRetry.specs.length, 0, 'a changed product brief must block the old video retry');
-    assert.match(staleRetry.skipped[0].reason, /商品资料已更新/);
-    const uploads = await call('PUT',productPath+'/images',{imageAssetIds:[picture]});
+    assert.equal(staleRetry.specs.length,1,'paid video recovery uses its immutable input snapshot, not the changed live brief');
+    assert.equal(staleRetry.specs[0].retryTaskId,failedRender.id);
+    assert.equal((await reviewPlan('generate',[firstItem])).specs.length,0,'live brief changes do not authorize new video creation');
+    const submittedBeforeRecovery=videoCalls;
+    const providerJobsBeforeRecovery=(await query('SELECT provider_job_id FROM fission_original_shots WHERE task_id=$1 ORDER BY variant_index,shot_index',[failedRender.id]))!.rows;
+    assert.ok(providerJobsBeforeRecovery.length>0&&providerJobsBeforeRecovery.every(row=>row.provider_job_id));
+    failVideoDownload=false;
+    await call('POST',reviewPath+'/commit',{operationId:staleRetry.operationId});await drain();
+    const recovered=(await call('GET',reviewPath)).items.find((item:any)=>item.id===firstItem);
+    assert.equal(recovered.tasks.find((task:any)=>task.id===failedRender.id)?.status,'succeeded',JSON.stringify(recovered.tasks));
+    assert.equal(videoCalls,submittedBeforeRecovery,'recovering an already submitted clip must never create a new paid job');
+    assert.deepEqual((await query('SELECT input_snapshot FROM generation_tasks WHERE id=$1',[failedRender.id]))!.rows[0].input_snapshot,frozenRender);
+    assert.deepEqual((await query('SELECT provider_job_id FROM fission_original_shots WHERE task_id=$1 ORDER BY variant_index,shot_index',[failedRender.id]))!.rows,providerJobsBeforeRecovery);
+    const uploads = await saveBrief(reviewBatch.id,secondItem,{imageAssetIds:[picture]});
     assert.deepEqual(uploads.imageAssetIds,[picture]);
     const retryAudit = await reviewPlan('create',[secondItem]);
     assert.equal(retryAudit.specs.length,1);
@@ -421,6 +511,8 @@ test('creative workflow: explicit billing, automatic reference gate, partial ret
   } finally {
     await app.close(); provider.closeAllConnections(); await new Promise<void>(r => provider.close(() => r()));
     Object.assign(storage, saved); await dispose();
+    globalThis.fetch=originalFetch;
+    rmSync(fixtureDir,{recursive:true,force:true});
     if (redis === undefined) delete process.env.REDIS_URL; else process.env.REDIS_URL = redis;
   }
 });

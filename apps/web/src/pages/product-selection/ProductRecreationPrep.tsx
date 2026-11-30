@@ -148,9 +148,13 @@ function ScopedProductRecreationPrep({ recreationSessionId, selectedVideoIds, on
 
   return <section className="recreation-prep" aria-label="复刻素材准备">
     <div className="recreation-prep-grid">
-      <article className="recreation-prep-action">
+      <article className="recreation-prep-action" aria-label="主体参考图">
+        <header className="recreation-prep-card-heading">
         <div className="recreation-prep-icon image"><ImagePlus size={20} aria-hidden="true" /></div>
         <div className="recreation-prep-copy"><h4>主体参考图</h4><p>1 至 4 张，作为主体外观、材质与颜色的参考。</p></div>
+        <span className="recreation-prep-count">{brief.imageAssetIds.length}/4 张</span>
+        </header>
+        <div className="recreation-prep-image-actions" role="group" aria-label="主体参考图操作">
         <label className="btn outline recreation-upload-button" aria-disabled={imageBusy || preparing}>
           {imageBusy ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <ImagePlus size={15} aria-hidden="true" />}
           上传图片<input aria-label="上传复刻参考图" type="file" accept="image/png,image/jpeg,image/webp" multiple disabled={imageBusy || preparing} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ''; void uploadImages(files); }} />
@@ -162,6 +166,7 @@ function ScopedProductRecreationPrep({ recreationSessionId, selectedVideoIds, on
           try { await saveImages(ids, signal); setNotice('资源中心图片已保存为主体参考图'); }
           finally { setImageBusy(false); }
         }} />
+        </div>
         <ReferenceImageOptimizer key={`${scope}:${sessionId}`} imageAssetIds={brief.imageAssetIds} disabled={imageBusy || preparing} onApply={async (assetId, sourceId) => {
           const replacing = Boolean(sourceId && brief.imageAssetIds.includes(sourceId));
           if (assetId === sourceId || brief.imageAssetIds.includes(assetId) && !replacing) return;
@@ -177,9 +182,12 @@ function ScopedProductRecreationPrep({ recreationSessionId, selectedVideoIds, on
           <button type="button" className="recreation-image-remove" title={`移除复刻参考图 ${index + 1}`} aria-label={`移除复刻参考图 ${index + 1}`} disabled={imageBusy} onClick={() => void removeImage(assetId)}><X size={14} aria-hidden="true" /></button>
         </div>)}</div> : <span className="recreation-prep-state">尚未保存主体参考图</span>}
       </article>
-      <article className="recreation-prep-action">
+      <article className="recreation-prep-action" aria-label="参考视频">
+        <header className="recreation-prep-card-heading">
         <div className="recreation-prep-icon video"><Video size={20} aria-hidden="true" /></div>
         <div className="recreation-prep-copy"><h4>参考视频</h4><p>借鉴视频的表达与节奏，支持多条参考素材。</p></div>
+        <span className="recreation-prep-count">{videoIds.length} 条</span>
+        </header>
         <div className="recreation-source-switch" role="group" aria-label="参考视频来源">
           <button type="button" aria-pressed={sourceMode === 'upload'} disabled={videoBusy} onClick={() => setSourceMode('upload')}><Video size={15} aria-hidden="true" />上传视频</button>
           <button type="button" aria-pressed={sourceMode === 'library'} disabled={videoBusy} onClick={() => setSourceMode('library')}><FolderOpen size={15} aria-hidden="true" />从素材库选择</button>

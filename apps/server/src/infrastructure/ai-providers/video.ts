@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { assertFissionVideoRequest } from '../../modules/fission-video-spend-dispatch.js';
 import type { VideoSettings } from '../../modules/fission-original.js';
 import { exactVideoClipSeconds } from './video-duration.js';
 import { assertVideoFrameConstraints, type VideoFrameConstraints } from './video-capabilities.js';
 import { isRejectedVideoSubmission } from './video-submission.js';
 import { validateSeedanceReference, videoRequestSpec } from './video-request.js';
 import type { AiSourceIdentity } from './platform-config.js';
+import { videoQuoteEvidence, type VideoQuoteEvidence } from './video-quote-evidence.js';
 
 export type VideoConfig = VideoSettings & { baseUrl: string; apiKey: string; identity?: AiSourceIdentity; beforeRequest?: (stage?: Stage) => Promise<void> };
 export type VideoJob = { id: string; status: string; progress?: number; seconds?: string | number;
@@ -103,9 +105,11 @@ async function request<T>(config: VideoConfig, path: string, options: RequestOpt
   for (let attempt = 0; ; attempt++) {
     await options.onProgress?.();
     await config.beforeRequest?.(options.stage);
+    if(options.stage==='quote'||options.stage==='submit')await assertFissionVideoRequest(config,options.stage,options.idempotencyKey);
     const remaining = options.deadline - Date.now();
     if (remaining <= 0) throw timeoutError(options.stage);
     if (options.stage === 'submit') await options.beforeSubmit?.();
+    if (options.stage === 'submit') await assertFissionVideoRequest(config,'submit',options.idempotencyKey,true);
     let failure: VideoProviderError;
     try {
       const response = await fetch(endpoint(config, path, options.stage), {
@@ -188,10 +192,9 @@ async function readQuote(response: Response, parameters: QuoteParameters) {
   if (value.expires_at !== undefined && value.expires_at !== null) {
     expiresAt = typeof value.expires_at === 'string' ? Date.parse(value.expires_at) :
       typeof value.expires_at === 'number' ? value.expires_at * (value.expires_at < 1e12 ? 1000 : 1) : NaN;
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw invalid();
+    if (!Number.isFinite(expiresAt) || !Number.isFinite(new Date(expiresAt).getTime()) || expiresAt <= Date.now()) throw invalid();
   }
-  // Quote tokens and upstream amounts are deliberately not persisted or used for local billing.
-  return { version: value.pricing_version, expiresAt };
+  return { version: value.pricing_version, expiresAt, evidence: videoQuoteEvidence(value, parameters, expiresAt) };
 }
 
 /** Resume saved jobs and download authenticated content; never follow provider-supplied URLs. */
@@ -200,6 +203,7 @@ export async function generateOriginalClip(input: {
   frameConstraints?: VideoFrameConstraints;
   onSubmitted: (id: string) => Promise<void>; onProgress?: () => Promise<void>;
   onSubmitting?: () => void | Promise<void>; idempotencyKey?: string;
+  onQuoteEvidence?: (evidence: VideoQuoteEvidence) => Promise<void>;
   onJobStatus?: (value: VideoJob) => Promise<void>;
   onProviderProgress?: (value: number | null) => Promise<void>;
   onStage?: (stage: string) => Promise<void>;
@@ -247,6 +251,8 @@ export async function generateOriginalClip(input: {
     const parameters: QuoteParameters | null = spec ? { model: input.config.model, operation: spec.operation, resolution: spec.resolution, duration_seconds: input.seconds } : null;
     await reportStage(parameters ? '获取视频网关报价' : '提交视频镜头');
     const quote = parameters ? await request(input.config, '', { ...options, stage: 'quote', body: JSON.stringify(parameters) }, response => readQuote(response, parameters)) : null;
+    // Persistence is outside request retries and must finish before a potentially paid POST.
+    if (quote) await input.onQuoteEvidence?.(quote.evidence);
     await reportStage('提交视频镜头');
     current = await request(input.config, '', { ...options, stage: 'submit', body: form, operation: spec?.operation,
       pricingVersion: quote?.version, idempotencyKey: spec ? input.idempotencyKey ?? randomUUID() : undefined,

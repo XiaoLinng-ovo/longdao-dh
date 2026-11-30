@@ -6,7 +6,8 @@ import { FissionCreativeWorkspace, creativeScriptText } from './FissionCreativeW
 import { FissionTasks, type StoryboardDetail } from './FissionTasks';
 import { fallbackRecreationOptions } from './recreation-options';
 
-const { request }=vi.hoisted(()=>({request:vi.fn()}));
+const { request,factList }=vi.hoisted(()=>({request:vi.fn(),factList:vi.fn()}));
+vi.mock('../../services/product-facts-api',()=>({productFactsApi:{list:factList,save:vi.fn()}}));
 vi.mock('../../services/fission-pipeline-api',async importOriginal=>({...await importOriginal<typeof import('../../services/fission-pipeline-api')>(),originalFissionApi:{request,uploadImage:vi.fn()}}));
 const brief={name:'白色水杯',facts:['容量500ml'],appearance:'白色杯身',prohibitedClaims:'',imageAssetIds:['picture'],revision:'brief-1'};
 const plan:StoryboardDetail={title:'新的桌边场景',creativeConcept:'新的产品演示',adaptationNotes:'内部参考拆解',
@@ -14,6 +15,14 @@ const plan:StoryboardDetail={title:'新的桌边场景',creativeConcept:'新的�
 const item:FissionBatchItem={id:'item-1',sourceVideoId:'source-1',productId:'product-1',position:0,count:1,revision:1,draft:{...defaultPersistedWorkflow.fission},tasks:[],storyboardConfirmed:false,state:'pending',completed:0,readiness:'',storyboardToken:null};
 function props(){return {item,sourceLoading:false,sourceError:'',busy:false,onDirtyChange:vi.fn(),onDraftChange:vi.fn(),onProductSaved:vi.fn(),onCreate:vi.fn(),onGenerate:vi.fn(),onConfirm:vi.fn(),onCountChange:vi.fn(),notify:vi.fn()};}
 describe('运营仿写创作工作区',()=>{
+  it('移除整个商品事实与SKU区域，不再请求事实列表',async()=>{
+    const p=props();render(<FissionCreativeWorkspace {...p} item={{...item,draft:{...item.draft,storyboard:true,storyboardOutput:plan,productSkuKey:'white-500'}}}/>);
+    await waitFor(()=>expect(screen.getByTestId('content.storyboard.generate')).toBeEnabled());
+    expect(screen.queryByRole('region',{name:'商品事实与SKU'})).not.toBeInTheDocument();
+    expect(screen.queryByRole('button',{name:'添加事实'})).not.toBeInTheDocument();
+    expect(screen.queryByText('授权目录与资料来源')).not.toBeInTheDocument();
+    expect(factList).not.toHaveBeenCalled();expect(p.onDirtyChange).not.toHaveBeenCalledWith(true);
+  });
   it('将确认审核中和拒绝原因传递到实际分镜操作区，失败后允许重试',async()=>{
     const p=props(),saved={...item,storyboardToken:'a'.repeat(64),draft:{...item.draft,storyboard:true,storyboardOutput:plan}};
     const view=render(<FissionCreativeWorkspace {...p} item={saved} busy confirming/>);
@@ -137,7 +146,7 @@ describe('运营仿写创作工作区',()=>{
     view.rerender(<FissionCreativeWorkspace {...p} recreationSessionId="session" item={{...item,tasks:[{id:'video',stage:'generate',variant:1,status:'failed',progress:0}]}}/>);
     await waitFor(()=>expect(screen.getByLabelText('版本 1 策略')).toBeDisabled());
   });
-  beforeEach(()=>{vi.resetAllMocks();request.mockImplementation(async(path:string)=>{if(path.endsWith('video-config'))throw new Error('未配置视频模型');return brief;});});
+  beforeEach(()=>{vi.resetAllMocks();factList.mockResolvedValue({canEdit:true,records:[]});request.mockImplementation(async(path:string)=>{if(path.endsWith('video-config'))throw new Error('未配置视频模型');return brief;});});
   it('草稿校验不通过时显示具体原因，允许编辑保存但不提交分镜确认',async()=>{
     const p=props(),reason='第 1 个镜头的口播有 30 字，超出阅读预算；5 秒最多 25 字，请精简口播或延长时长';
     const saved={...item,readiness:reason,draft:{...item.draft,storyboard:true,storyboardOutput:plan}};

@@ -6,10 +6,13 @@ import { storyboardSaveError } from '../../services/storyboard-save-error';
 import { Card } from '../../components/ui';
 import { GenerationStatus } from '../../components/GenerationStatus';
 import { FissionCountInput } from './FissionCountInput';
+import { DirectorShotEditor } from './DirectorShotEditor';
+import { compileEditedStoryboard,type EditableDirectorPlan } from './director-shot-editor';
 import { FissionScriptTable, LogicBreakdown, ProductionTips } from './FissionScriptTable';
 import type { LogicStep, ProductionTip, ScriptRow, ShotPresentation } from './script-presentation';
 
 export type StoryboardShot = ShotPresentation & {
+  shotPlan?:EditableDirectorPlan;
   index?: number;
   durationSeconds?: number;
   videoPrompt?: string;
@@ -110,12 +113,12 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
       timeRange: shot.timeRange || (typeof shot.sourceStartSeconds === 'number' && typeof shot.sourceEndSeconds === 'number' ? `原片 ${shot.sourceStartSeconds.toFixed(1)}-${shot.sourceEndSeconds.toFixed(1)} 秒` : undefined) };
   });
   const updateDraft = (patch: Partial<StoryboardDetail>) => { setSaveStatus('');setDraftDetail(current => current ? { ...current, ...patch } : current); };
-  const updateDraftShot = (index: number, patch: Partial<StoryboardShot>) => { setSaveStatus('');setDraftDetail(current => current ? { ...current, shots: (current.shots ?? []).map((shot, shotIndex) => shotIndex === index ? { ...shot, ...patch, ...(patch.visual!==undefined?{videoPrompt:patch.visual}:{}) } : shot) } : current); };
+  const updateDraftShot = (index: number, patch: Partial<StoryboardShot>) => { setSaveStatus('');setDraftDetail(current => current ? { ...current, shots: (current.shots ?? []).map((shot, shotIndex) => shotIndex === index ? { ...shot, ...patch, ...(shot.shotPlan ? {shotPlan:patch.shotPlan??{...shot.shotPlan,...(patch.voiceover!==undefined?{voiceover:patch.voiceover}:{}),...(patch.subtitle!==undefined?{editPlan:{...shot.shotPlan.editPlan,caption:patch.subtitle}}:{})}} : patch.visual!==undefined?{videoPrompt:patch.visual}:{}) } : shot) } : current); };
   const saveDraft = async () => {
     if (!onStoryboardSave || !editedBundle || savingRef.current) return;
     savingRef.current=true;setSaving(true);setSaveError('');setSaveStatus('');
     try {
-      const result=await onStoryboardSave(editedBundle);
+      const result=await onStoryboardSave(compileEditedStoryboard(editedBundle));
       const remaining=result?.validation?.issues??issues;
       const needsAdjustment=remaining.length>0||Boolean(result?.readiness);
       setSavedSnapshot(snapshot);
@@ -183,12 +186,12 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
               {!operatorMode&&<label>改编说明<textarea value={draftDetail.adaptationNotes ?? ''} onChange={e => updateDraft({ adaptationNotes: e.target.value })} /></label>}
               {(draftDetail.shots ?? []).map((shot, index) => <fieldset key={index}><legend>镜头 {index + 1}{shot.durationSeconds?` · ${shot.durationSeconds} 秒`:''}</legend>
                 {!operatorMode&&<label>镜头分析<textarea value={shot.analysis ?? ''} onChange={e => updateDraftShot(index, { analysis: e.target.value })} /></label>}
-                <label>画面<textarea value={shot.visual ?? ''} onChange={e => updateDraftShot(index, { visual: e.target.value })} /></label>
+                {shot.shotPlan?<DirectorShotEditor plan={shot.shotPlan} onChange={plan=>updateDraftShot(index,{shotPlan:plan})}/>:<label>画面<textarea value={shot.visual ?? ''} onChange={e => updateDraftShot(index, { visual: e.target.value })} /></label>}
                 {textField(shot,index,'voiceover','口播')}
                 {textField(shot,index,'subtitle','字幕/花字')}
-                <label>运镜<textarea value={shot.camera ?? ''} onChange={e => updateDraftShot(index, { camera: e.target.value })} /></label>
+                {!shot.shotPlan&&<><label>运镜<textarea value={shot.camera ?? ''} onChange={e => updateDraftShot(index, { camera: e.target.value })} /></label>
                 <label>转场<textarea value={shot.transition ?? ''} onChange={e => updateDraftShot(index, { transition: e.target.value })} /></label>
-                <label>音效<textarea value={shot.soundEffect ?? ''} onChange={e => updateDraftShot(index, { soundEffect: e.target.value })} /></label>
+                <label>音效<textarea value={shot.soundEffect ?? ''} onChange={e => updateDraftShot(index, { soundEffect: e.target.value })} /></label></>}
               </fieldset>)}
               </fieldset>
             </div>}

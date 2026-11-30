@@ -4,8 +4,14 @@ import { validateProductBrief, validateCreativeMethod, type ProductBrief, type C
 import { isRecordLike } from '../workers/generation-output.js';
 import { productBriefView } from './fission-product-reference.js';
 import { loadFissionReference } from './fission-reference.js';
+import { requireReferenceQuality } from '../infrastructure/reference-quality.js';
+import { loadProductFactPack } from './product-fact-records.js';
+import { requireProductFactPack, type buildProductFactPack } from '../infrastructure/product-fact-pack.js';
 import { readProductImages, type prepareOriginal } from './fission-original.js';
 import { creationProductBrief, creationItemDraftSql } from './creation-product-brief.js';
+import { captureOutputQualityPolicy, type OutputQualityPolicy } from './output-quality-policy.js';
+import { originalPlanValues } from '../infrastructure/original-plan.js';
+import { isDeepStrictEqual } from 'node:util';
 
 type InputSnapshot = {
   version: 1;
@@ -15,6 +21,8 @@ type InputSnapshot = {
   evidence: Record<string, unknown>;
   analysisTaskId: string;
   imageAssetIds: string[];
+  productFactPack?: ReturnType<typeof buildProductFactPack>;
+  outputQualityPolicy?: OutputQualityPolicy;
 };
 
 export async function captureGenerationInput(client: PoolClient, workspaceId: string,
@@ -48,6 +56,13 @@ export async function captureGenerationInput(client: PoolClient, workspaceId: st
     }
   }
   const brief = validateProductBrief(raw, { allowNoUploads: Boolean(input.productId) });
+  let productFactPack: InputSnapshot['productFactPack'];
+  if(p.productFactPackFingerprint!==undefined&&input.productId) {
+    const pack=await loadProductFactPack(workspaceId,input.productId,brief,typeof p.productSkuKey==='string'?p.productSkuKey:undefined,client);
+    requireProductFactPack(pack);
+    if(pack.fingerprint!==p.productFactPackFingerprint)throw new HttpError(409,'PRODUCT_FACT_CHANGED','商品事实已变化，未预留新的生成费用');
+    productFactPack=pack;
+  }
   if (!brief.revision || brief.revision !== p.productBriefRevision) throw new HttpError(409, 'GENERATION_INPUT_CHANGED', '商品或复刻资料已变化，请重新确认');
   const imageAssetIds = brief.imageAssetIds.length ? [...brief.imageAssetIds]
     : isRecordLike(mainImage) && typeof mainImage.assetId === 'string' ? [mainImage.assetId] : [];
@@ -58,11 +73,22 @@ export async function captureGenerationInput(client: PoolClient, workspaceId: st
       AND source_asset_id IS NULL AND COALESCE(metadata->>'kind','') NOT IN ('analysis-frame','appeal-private') FOR SHARE`, [workspaceId, imageAssetIds]);
   if (images.rowCount !== imageAssetIds.length) throw new HttpError(409, 'GENERATION_INPUT_IMAGE_REQUIRED', '参考图已不可用，请重新确认');
   const reference = await loadFissionReference(workspaceId, String(p.analysisTaskId), client);
+  requireReferenceQuality(reference.evidence, p.referenceQualityPolicyVersion);
   if (reference.evidence.inputAssetId !== source.assetId || reference.evidence.videoId !== source.videoId) {
     throw new HttpError(409, 'GENERATION_INPUT_CHANGED', '参考视频理解与当前文件不一致');
   }
+  let outputQualityPolicy:OutputQualityPolicy|undefined;
+  if(p.outputQualityPolicyVersion===1) {
+    if(imageAssetIds.length>4)throw new HttpError(409,'OUTPUT_REVIEW_PRODUCT_IMAGES_INVALID');
+    const plans=originalPlanValues(p.confirmedStoryboard);
+    if(!plans.length||plans.some(plan=>!isRecordLike(plan)||!Array.isArray(plan.shots)))throw new HttpError(409,'OUTPUT_REVIEW_STORYBOARD_REQUIRED');
+    outputQualityPolicy=await captureOutputQualityPolicy(plans as {shots:unknown[]}[],workspaceId,typeof p.storyboardTaskId==='string'?p.storyboardTaskId:undefined,client);
+    const confirmedPolicy=p.outputQualityPolicy;
+    if(!isRecordLike(confirmedPolicy)||!isDeepStrictEqual(confirmedPolicy,outputQualityPolicy))
+      throw new HttpError(409,'OUTPUT_REVIEW_CONFIG_CHANGED','复核模型或调用上限在计划确认后变化，请重新确认；未预留生成费用');
+  }
   return { version: 1, source, brief, method: validateCreativeMethod(reference.method), evidence: reference.evidence,
-    analysisTaskId: String(p.analysisTaskId), imageAssetIds };
+    analysisTaskId: String(p.analysisTaskId), imageAssetIds, ...(productFactPack?{productFactPack}:{}),...(outputQualityPolicy?{outputQualityPolicy}:{}) };
 }
 
 export async function restoreGenerationInput(workspaceId: string, value: unknown): Promise<Awaited<ReturnType<typeof prepareOriginal>>> {

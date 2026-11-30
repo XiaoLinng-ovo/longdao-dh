@@ -260,6 +260,8 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
   if(!ids.length&&!routeBatchId)return <section className="state-page"><h2>尚未选择短视频素材</h2><CreationHistoryEntry/><button className="btn outline" onClick={()=>navigate(materialRoute)}>新建创作并选择素材</button></section>;
   const loadError=routeBatchId?batchQuery.error:restored.error;
   if(!batch)return <section className="state-page" role={loadError?'alert':undefined}>{loadError?loadError.message:<OperationProgress title={routeBatchId?'正在加载创作记录…':'正在创建裂变批次…'} />}{loadError&&<div className="inline-actions"><button className="btn outline" onClick={()=>void(routeBatchId?batchQuery.refetch():restored.refetch())}>重试</button><button className="btn outline" onClick={()=>navigate('/creation-history')}>返回创作记录</button><button className="btn primary" onClick={()=>navigate(materialRoute)}>重新选择素材</button></div>}</section>;
+  // The canonical route remounts the editor; do not expose a disposable draft.
+  if(location.pathname!==canonicalPath)return <section className="state-page"><OperationProgress title="正在打开创作记录…" /></section>;
   const currentBusy=Boolean(item?.tasks.some(t=>['running','queued'].includes(t.status)));
   const tasks=batch.items.flatMap(i=>i.tasks);
   const queued=tasks.filter(t=>t.status==='queued').length,running=tasks.filter(t=>t.status==='running').length;
@@ -302,7 +304,12 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
       sourceLoading={sourceQuery.isPending&&Boolean(item.source?.available)} sourceError={item.source?.available?sourceQuery.error?.message??'':item.readiness||'原视频文件缺失，请返回素材页补充文件'}
       busy={currentBusy||busy||batch.paused||batch.stopped} onDraftChange={draftChanged} onSaveStoryboard={saveStoryboard} onDirtyChange={dirty=>{unsavedChild.current=dirty;}}
       confirming={confirmingItemId===item.id} confirmationError={confirmationError?.itemId===item.id?confirmationError.message:''}
-      onCountChange={count=>setCount(count,[item.id])} onProductSaved={()=>{void batchQuery.refetch();}} onConfirm={boardConfirmed}
+      onCountChange={count=>setCount(count,[item.id])} onProductSaved={async()=>{
+        await queryClient.cancelQueries({queryKey:[...key,'batch',batch.id],exact:true});
+        const refreshed=await batchQuery.refetch();
+        if(refreshed.error||!refreshed.data)throw refreshed.error??new Error('商品资料已保存，批次状态尚未同步，请重新读取后继续');
+        update(refreshed.data);
+      }} onConfirm={boardConfirmed}
       onCreate={()=>prepare('create',[item.id])} onRetry={()=>prepare('retry',[item.id])} onGenerate={()=>prepare('generate',[item.id])} notify={notify}/>}
     {(tasks.length>0||batch.paused||batch.stopped)&&<section className="batch-progress" aria-label="任务进度">
       <h3>任务进度</h3>
@@ -323,8 +330,7 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
     <CreationAttemptHistory key={batch.id} batchId={batch.id}/>
     {plan&&<div className="batch-modal-backdrop"><section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="batch-plan-title" className="batch-plan-dialog"><h3 id="batch-plan-title">{plan.stage==='create'?'确认仿写脚本创作':plan.stage==='retry'?'确认恢复失败任务':plan.stage==='generate'?'确认批量视频生成':plan.stage==='storyboard'?'确认分镜生成':'确认素材分析'}</h3>
       {plan.stage==='retry'&&<ShotRetrySummary plans={plan.specs.flatMap(s=>s.shotRetry?[s.shotRetry]:[])}/>}
-      {plan.stage==='create'&&<p>本次确认仅创建参考视频分析与新脚本，视频制作需另行确认。平台不按任务收费，上游模型费用由企业 API Key 承担。</p>}
-      <dl><div><dt>本次素材</dt><dd>{new Set(plan.specs.map(s=>s.itemId)).size} 条</dd></div><div><dt>{plan.stage==='generate'?'成片总数':'阶段任务'}</dt><dd>{plan.stage==='generate'?plan.total:plan.specs.length}</dd></div>{plan.stage==='generate'&&!plan.specs.some(s=>s.body?.parameters?.recreationOptions)&&<><div><dt>每条时长</dt><dd>{plan.durationSeconds} 秒</dd></div>{plan.size&&<div><dt>画幅</dt><dd>{plan.size==='1280x720'?'横屏 16:9':'竖屏 9:16'}</dd></div>}</>}<div><dt>平台任务费</dt><dd>不收费</dd></div><div><dt>上游模型费用</dt><dd>企业 API Key 单独结算</dd></div><div><dt>内部语音</dt><dd>订阅内使用企业月度配额</dd></div></dl>
+      {plan.costBreakdown?.outputReview&&<p role="note">成片内容复核最多 {plan.costBreakdown.outputReview.maxCalls} 次模型调用，由企业 API Key 结算，金额以服务商账单为准。未通过的候选不交付，不自动付费重生成视频。</p>}
       <ul>{[...new Set(plan.specs.map(s=>s.itemId))].map(id=><li key={id}>素材 {(batch.items.find(i=>i.id===id)?.position??0)+1}：{plan.stage==='generate'?plan.specs.filter(s=>s.itemId===id).length+' 版':batch.items.find(i=>i.id===id)?.source?.title}</li>)}</ul>
       {plan.specs.some(s=>s.body?.parameters?.recreationOptions)&&<ul aria-label="本次计划的生成设置">{[...new Set(plan.specs.map(s=>s.itemId))].map(id=>{
         const spec=plan.specs.find(s=>s.itemId===id&&s.body?.parameters?.recreationOptions)??plan.specs.find(s=>s.itemId===id);

@@ -6,6 +6,21 @@ import {transcribeSpeech,validateTranscript} from '../apps/server/src/infrastruc
 const config={baseUrl:'https://speech.invalid',apiKey:'offline',configId:'fixture',transcriptionModel:'fixture-asr',speechModel:'unused',voice:'unused'};
 const good=()=>Response.json({language:'zh',segments:[{start:0,end:2,text:'先看整体',avg_logprob:-0.1}]});
 
+test('keyed recovery never retries an uncertain transport or HTTP failure inside the same request',async t=>{
+  for(const mode of['connection','body','server']){
+    let calls=0;
+    t.mock.method(globalThis,'fetch',async()=>{
+      calls++;
+      if(mode==='connection')throw new TypeError('lost');
+      if(mode==='server')return new Response('',{status:503});
+      return new Response(new ReadableStream({start(controller){controller.error(new TypeError('lost body'));}}));
+    });
+    await assert.rejects(()=>transcribeSpeech(config,Buffer.from('mock'),4,1000,{queueTimeoutMs:1000,maxAttempts:3,requestKey:'a'.repeat(64)}),
+      {code:mode==='server'?'SPEECH_API_UNAVAILABLE':'SPEECH_CONNECTION_FAILED'});
+    assert.equal(calls,1);
+  }
+});
+
 test('smoke: prose colons are punctuation, numeric ratios remain meaningful',()=>{
   assert.doesNotThrow(()=>assertNativeTranscript('注意：先看整体，再看细节。','注意先看整体再看细节'));
   assert.throws(()=>assertNativeTranscript('比例1:2。','比例12。'));

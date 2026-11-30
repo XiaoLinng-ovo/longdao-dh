@@ -13,7 +13,7 @@ import { processGenerationJob } from '../apps/server/src/workers/generation.ts';
 import { ORIGINAL_EXECUTION_POLICY } from '../apps/server/src/infrastructure/original-execution.ts';
 
 test('full native worker fault injection: real persistence/rendering, zero real AI calls', {
-  skip: !process.env.DATABASE_URL, timeout: 240000,
+  skip: !process.env.DATABASE_URL, timeout: 600000,
 }, async t => {
   const dispose = await billingTestDatabase();
   const storage = getObjectStorage(), objects = new Map<string, Buffer>();
@@ -92,17 +92,20 @@ test('full native worker fault injection: real persistence/rendering, zero real 
         if (fault === 'cancel-during-asr') await query("UPDATE generation_tasks SET status='cancelled' WHERE id=$1", [activeTask]);
         if (fault.startsWith('asr-http-')) return new Response('', { status: Number(fault.split('-').at(-1)) });
         if (fault === 'asr-body-once' && inferenceCalls === 1) return new Response(new ReadableStream({start(controller){controller.error(new TypeError('mock body reset'));}}));
+        if (fault === 'journal-body-lost') return new Response(new ReadableStream({start(controller){controller.error(new TypeError('journal mock body reset'));}}));
         if (fault === 'asr-json') return new Response('not-json');
         if (fault === 'asr-timestamps') return Response.json({ segments: [{ start: 3, end: 8, text: '先看整体' }] });
         // Cached recovery does not download the clip again; derive the current shot from its invocation count.
         let current = fault === 'mismatch' ? '先看别处。' : plan.shots[(inferenceCalls - 1) % 2].voiceover;
         if (fault === 'asr-body-once') current=plan.shots[inferenceCalls===2?0:1].voiceover;
         if (fault === 'approved-resume') current=plan.shots[1].voiceover;
+        if (fault === 'journal-resume') current=plan.shots[1].voiceover;
         if (fault === 'decimal-erased') current = current.replace('19.9', '199');
         if (fault === 'second-shot-mismatch' && (inferenceCalls === 2 || submissions.filter(s=>s.task===activeTask).length===2)) current = '第二镜头漏读。';
         return Response.json({ language: 'zh', segments: [{ start: 0.2, end: 3.4, text: current,
           avg_logprob: fault === 'low-confidence' ? -5 : -0.1, no_speech_prob: fault === 'low-confidence' ? 0.99 : 0.01 }] });
       }
+      if(path.startsWith('/v1/audio/transcriptions/'))return Response.json({status:'succeeded',result:{language:'zh',segments:[{start:.2,end:3.4,text:plan.shots[0].voiceover,avg_logprob:-.1,no_speech_prob:.01}]}});
       throw new Error('Unmocked request forbidden: ' + method + ' ' + path);
     });
     await query("INSERT INTO organizations(id,name) VALUES($1,'Worker fault fixture')", [org]);
@@ -124,10 +127,10 @@ test('full native worker fault injection: real persistence/rendering, zero real 
     }
     await query('INSERT INTO products(id,workspace_id,title,metadata) VALUES($1,$2,$3,$4::jsonb)', [product, workspace, brief.name, JSON.stringify({ fissionProductBrief: brief })]);
     await query("INSERT INTO video_materials(id,workspace_id,product_id,asset_id,title,duration_seconds) VALUES($1,$2,$3,$4,'Mock source',8)", [sourceVideo, workspace, product, sourceAsset]);
-    const create = async () => {
+    const create = async (nativeRecovery=false) => {
       const id = randomUUID();
       const params = { renderMode: 'ai-original', durationSeconds: 8, size: '720x1280', audioMode: 'model-native',
-        executionPolicy: ORIGINAL_EXECUTION_POLICY, analysisTaskId: analysis, confirmedStoryboard: plan };
+        executionPolicy: ORIGINAL_EXECUTION_POLICY, analysisTaskId: analysis, confirmedStoryboard: plan,...(nativeRecovery?{nativeSpeechRecoveryVersion:1}:{}) };
       const snapshot = { version: 1, source: { videoId: sourceVideo, assetId: sourceAsset, productId: product, reviewStatus: 'approved', bucket: 'fixture', objectKey: 'source.mp4' },
         brief, imageAssetIds: [picture], analysisTaskId: analysis, evidence: { durationSeconds: 8 },
         method: { hookPattern: 'Question', pacing: 'Natural', demonstration: 'Details', conversion: 'Facts', reusableTechniques: ['Close up'], avoidCopying: ['Creator'] } };
@@ -163,6 +166,14 @@ test('full native worker fault injection: real persistence/rendering, zero real 
       assert.equal(submissions.length-before,2);
       assert.equal(inferenceCalls,3);
       assert.equal((await checkpoints(id)).length,2);
+    });
+    await t.test('new native recovery journal resumes actual worker after lost recognition without regenerating the paid shot',async()=>{
+      const id=await create(true),before=submissions.length;
+      const first=await run(id,'journal-body-lost');assert.equal(first.saved.status,'failed');assert.equal(first.saved.error_code,'NATIVE_SPEECH_EXECUTION_UNKNOWN');
+      assert.equal(submissions.length-before,1);assert.equal(inferenceCalls,1);assert.equal(first.saved.output_asset_id,null);
+      await retry(id);const second=await run(id,'journal-resume');assert.equal(second.saved.status,'succeeded');
+      assert.equal(submissions.length-before,2,'only the not-yet-generated second shot is submitted');assert.equal(inferenceCalls,1,'first shot queries old recognition, second shot recognizes once');
+      const records=(await query('SELECT status FROM native_speech_recovery_requests WHERE task_id=$1',[id]))!.rows;assert.equal(records.length,2);assert.ok(records.every(row=>row.status==='succeeded'));
     });
     const metadata=async(id:string)=>(await query('SELECT metadata FROM assets WHERE id=(SELECT output_asset_id FROM generation_tasks WHERE id=$1)',[id]))!.rows[0].metadata;
     const legacyCopy=async(id:string)=>{

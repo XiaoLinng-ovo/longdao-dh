@@ -11,6 +11,7 @@ export type RecreationOptions = {
   timingMode?:'preserve-native'|'strict';
 };
 export type PersistedFission = {
+  productSkuKey?:string;
   productBrief?: import('../services/fission-pipeline-api').ProductBrief;
   sourceVideoId?: string;
   sourceProductId?: string;

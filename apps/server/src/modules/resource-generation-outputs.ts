@@ -1,9 +1,11 @@
+import { publicAssetDeliverySql } from './output-delivery-policy.js';
+
 // Aliases are supplied only by server code, never by request parameters.
 export function generationVideoSql(asset = 'a') {
   return `${asset}.asset_type='video' AND ${asset}.mime_type LIKE 'video/%'
     AND ${asset}.source_asset_id IS NULL
     AND COALESCE(${asset}.metadata->>'kind','') NOT IN ('ai-original-shot','original-shot','generation-shot','analysis-frame','appeal-private')
-    AND COALESCE(${asset}.metadata->>'artifactRole','final') NOT IN ('internal','checkpoint')`;
+    AND COALESCE(${asset}.metadata->>'artifactRole','final') NOT IN ('internal','checkpoint') AND ${publicAssetDeliverySql(asset)}`;
 }
 
 export function readyGenerationVideoSql(asset = 'a') {

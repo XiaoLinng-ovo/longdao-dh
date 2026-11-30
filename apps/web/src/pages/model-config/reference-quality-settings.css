@@ -1,0 +1,47 @@
+.quality-policy-limits { display: grid; grid-template-columns: minmax(100px, 180px) minmax(0, 1fr); gap: 8px 16px; margin: 0 0 16px; }
+.quality-policy-limits dt, .quality-policy-limits dd { margin: 0; overflow-wrap: anywhere; }
+.native-video-diagnostics { border-block: 1px solid var(--border-color, #d4d4d8); padding-block: 20px; margin-block: 20px; min-width: 0; }
+.native-video-diagnostics-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.native-video-diagnostics-header h3 { font-size: 18px; line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
+.native-video-diagnostics-header button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 36px; height: 36px; padding: 0; color: var(--text-secondary, #52525b); }
+.native-video-diagnostics-header button svg { width: 16px; height: 16px; flex-shrink: 0; }
+.native-video-diagnostics .quality-policy-limits { margin-bottom: 0; }
+.native-video-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.native-video-authorization { border-top: 1px solid var(--border-color, #d4d4d8); margin-top: 20px; padding-top: 20px; min-width: 0; }
+.native-video-authorization fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 16px; justify-items: start; }
+.native-video-authorization-fields { width: 100%; min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.native-video-authorization-fields label { min-width: 0; width: 100%; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.native-video-authorization-fields input { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--border-color, #d4d4d8); border-radius: 6px; background: var(--bg-primary, #fff); color: var(--text-primary, #18181b); font: inherit; font-size: 14px; }
+.native-video-authorization-fields input:focus-visible { outline: 2px solid var(--primary-color, #0f766e); outline-offset: 2px; }
+.native-video-authorization-fields input:disabled { opacity: .65; }
+.native-video-toggle { display: flex; align-items: flex-start; gap: 8px; overflow-wrap: anywhere; }
+.native-video-toggle input { flex-shrink: 0; margin-top: 3px; }
+@media(max-width:600px) {
+  .quality-policy-limits { grid-template-columns: minmax(96px, 100px) minmax(0, 1fr); column-gap: 12px; }
+  .native-video-authorization-fields { grid-template-columns: minmax(0, 1fr); }
+}
+[aria-label="视频裂变质量灰度"] fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 12px; justify-items: start; }
+[aria-label="视频裂变质量灰度"] label { display: grid; gap: 6px; max-width: 100%; }
+[aria-label="视频裂变质量灰度"] .quality-rollout-toggle { display: flex; align-items: center; gap: 8px; }
+[aria-label="视频裂变质量灰度"] input[type="number"] { width: 120px; max-width: 100%; }
+[aria-label="视频裂变质量灰度"] h3 { font-size: 18px; margin: 0; }
+.quality-diagnostic-controls { display: flex; align-items: end; gap: 12px; }
+.quality-diagnostic-controls label { display: grid; gap: 4px; font-size: 13px; }
+.quality-diagnostic-counts { display: flex; flex-wrap: wrap; gap: 8px 24px; list-style: none; padding: 0; }
+.quality-diagnostic-table { overflow-x: auto; }
+.quality-diagnostic-table table { width: 100%; min-width: 0; table-layout: fixed; border-collapse: collapse; }
+.quality-diagnostic-table th:first-child { width: 80px; }
+.quality-diagnostic-table th:last-child { width: 64px; }
+.quality-diagnostic-table th, .quality-diagnostic-table td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; overflow-wrap: anywhere; }
+[aria-label="当前企业质量诊断"] h3 { font-size: 18px; margin: 0; }
+[aria-label="当前企业质量诊断"] h4 { font-size: 14px; margin: 20px 0 8px; }
+@media(max-width:600px) { [aria-label="当前企业质量诊断"] .card-header { flex-wrap: wrap; gap: 12px; } }
+.quality-candidate-preview { margin-top: 16px; border-top: 1px solid #d4d4d8; padding-top: 12px; }
+[aria-label="私有成片候选"] th:first-child { width: 32%; }
+[aria-label="私有成片候选"] time { display: grid; font-size: 12px; line-height: 1.5; }
+[aria-label="私有成片候选"] time span { white-space: nowrap; }
+.quality-candidate-preview h4 { margin: 0; font-size: 14px; }
+[aria-label="私有成片候选"] h3 { margin: 0; font-size: 18px; }
+[aria-label="私有成片候选"] .quality-diagnostic-controls { flex-wrap: wrap; }
+@media(max-width:600px) { [aria-label="私有成片候选"] .card-header { flex-wrap: wrap; gap: 12px; } }
+.quality-candidate-preview video { display: block; width: 100%; max-width: 720px; max-height: 65vh; aspect-ratio: 16 / 9; object-fit: contain; background: #18181b; }

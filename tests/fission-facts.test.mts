@@ -18,6 +18,21 @@ const provider = (responses: unknown[], received: AiGenerateInput[] = []): AiPro
   },
 });
 
+test('creative audit requires per-dimension conclusions grounded in actual script quotes',async()=>{
+  const dimensions=['hook','benefitConnection','demonstration','spokenNaturalness','rhythm','platformFit','distinctness'];
+  const creativeReview=Object.fromEntries(dimensions.map(key=>[key,{passed:true,reason:'结合实际展示和口语',evidence:['绵羊毛']}]));
+  const requests:AiGenerateInput[]=[];let report:unknown;
+  const approved=await auditFissionFacts(provider([{...ok,creativeReview}],requests),input,brief,plan,[],evidence,
+    {creativeReview:true,previousPlans:[plan],onReview:async value=>{report=value;}});
+  assert.equal(approved.shots[0].voiceover,'绵羊毛');assert.ok(report);
+  assert.equal(JSON.parse(String(requests[0].parameters.userPrompt)).previousPlans.length,1);
+  for(const bad of [undefined,{...creativeReview,hook:{passed:true,reason:'合格',evidence:['不存在的原句']}}]) {
+    await assert.rejects(()=>auditFissionFacts(provider([{...ok,creativeReview:bad}]),input,brief,plan,[],evidence,{creativeReview:true}),{code:'FISSION_FACT_CHECK_UNAVAILABLE'});
+  }
+  await assert.rejects(()=>auditFissionFacts(provider([{...ok,creativeReview:{...creativeReview,spokenNaturalness:{passed:false,reason:'口语机械需具体改写',evidence:['绵羊毛']}}}]),
+    input,brief,plan,[],evidence,{creativeReview:true}),{code:'FISSION_FACT_CHECK_FAILED'});
+});
+
 test('low impact uncertain visual phrasing is changed locally and must pass another image-based audit', async () => {
   const requests: AiGenerateInput[] = [];
   const adjustment={approved:false,issues:[],visualAdjustments:[{shotIndex:1,field:'videoPrompt',phrase:'粉色与深棕色条纹'}]};

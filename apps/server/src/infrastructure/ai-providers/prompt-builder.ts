@@ -143,6 +143,7 @@ export function buildGenerationPrompt(input: GenerationPromptInput): GenerationP
   const reviewRequirement = typeof input.parameters.reviewRequirement === 'string' ? input.parameters.reviewRequirement : null;
   const evidence = isRecord(input.parameters.analysisEvidence) ? input.parameters.analysisEvidence : null;
   const visual = input.taskType === 'frame-analysis' && evidence?.analysisBasis === 'video-frames' && Array.isArray(input.parameters.visualFrames) && input.parameters.visualFrames.length > 0;
+  const nativeVideo=visual&&input.parameters.referenceNativeVideoVersion===1&&isRecord(input.parameters.videoSemanticClip);
   const transcript = evidence?.audioAnalyzed === true || evidence?.transcriptReviewRequired === true ? evidence.transcript : null;
   const sourceEvidence = isRecord(input.parameters.sourceEvidence) ? input.parameters.sourceEvidence : null;
   const remix = input.parameters.renderMode === 'source-remix';
@@ -155,6 +156,9 @@ export function buildGenerationPrompt(input: GenerationPromptInput): GenerationP
     if (input.parameters.renderMode === 'ai-original') shape.creativeMethod = { hookPattern: '开头吸引方法', pacing: '节奏与证据局限', demonstration: '演示方式', conversion: '行动引导', reusableTechniques: ['抽象表现方法'], avoidCopying: ['原人物和标志性场景'] };
     shape.logicSteps = visual || transcript ? [{ title: '叙事阶段', timeRange: '有证据的原片时间段', description: '结合转写与采样画面的结构作用、钩子和卖点承接；明确证据局限' }] : [];
     if (visual || transcript) shape.shots = (shape.shots as Record<string, unknown>[]).map(shot => ({ ...shot, logicStage: '叙事阶段', analysis: '该段表达作用、用户心理与卖点承接，区分原口播主张和已核实事实' }));
+    if(input.parameters.referenceObservationVersion===1&&visual)shape.shots=(shape.shots as Record<string,unknown>[]).map(shot=>({...shot,
+      visualObservations:Object.fromEntries(['camera','action','performance','observedSubtitle'].map(dimension=>[dimension,
+        {status:'sample-supported|uncertain|not-observed',description:'具体采样观察与局限；visual仅描述静态画面，动态结论放在此处',evidenceTimestamps:[]}]))}));
     schema = JSON.stringify(shape, null, 2);
   }
 
@@ -175,8 +179,11 @@ export function buildGenerationPrompt(input: GenerationPromptInput): GenerationP
       '额外输出 creativeMethod 对象：hookPattern（开头吸引方法）、pacing（节奏与证据局限）、demonstration（演示方式）、conversion（行动引导方法）、reusableTechniques（可借鉴抽象方法字符串数组）、avoidCopying（原人物、场景、标志性构图与台词等不应照搬的元素字符串数组）。仅提炼抽象表现方法，不在该对象逐字引用原口播。不根据4张采样帧臆测未观察到的动态或整片镜头切换。',
     ] : []),
     ...(input.taskType === 'frame-analysis' && visual ? [
-      '6. 输入包含从原视频按时间顺序解码的关键帧图片。仅根据这些真实图片描述 scene、person、product、mood；不能从画面确认的信息请写明无法确认。',
-      '7. 将画面观察与 hook、audience、direction、reason 等创作建议区分；shots 仅描述已采样画面，不得编造未看到的镜头或完整镜头节奏。',
+      ...(input.parameters.referenceObservationVersion===1?['当前窗口最多16个叙事片段，每个shots必须提供visualObservations，分别给camera/action/performance/observedSubtitle的status、description、evidenceTimestamps。status只允许sample-supported、uncertain、not-observed。采样支持的camera/action必须引用本片段内至少两张内容不同的实际图片，其他sample-supported项至少一张；只能引用实际提供的原片时间，不得填窗口边界充数。无法判断用uncertain，采样未见用not-observed，均须说明局限；不得把未见等同不存在。动作和运镜始终只是采样变化推断，不能宣称连续运动已验证。visual只写静态观察，动态结论放入visualObservations。']:[]),
+      nativeVideo?'6. 输入包含原片窗口无声视频代理及按绝对时间解码的锚点图。结合代理观察主体动作、完成状态、相机与主体运动区别、运镜方向、表演和叙事推进；代理8fps，请求供应商2fps，不保证逐帧或快速动作全被观察，细节不清须明确不确定。'
+        :'6. 输入包含从原视频按时间顺序解码的关键帧图片。仅根据这些真实图片描述 scene、person、product、mood；不能从画面确认的信息请写明无法确认。',
+      nativeVideo?'7. 将代理中的观察、锚点帧证据与创作建议区分。视频内0秒对应窗口起点，输出统一原片绝对秒数；visualObservations仍严格遵守锚点引用要求，不虚构额外图片，不把视频推断当成逐帧验证。'
+        :'7. 将画面观察与 hook、audience、direction、reason 等创作建议区分；shots 仅描述已采样画面，不得编造未看到的镜头或完整镜头节奏。',
       transcript ? '8. 提供了带时间戳的语音转写草稿，仅来自原视频音轨的语音识别，尚待人工核查。不要使用字幕或画面文字替代口播。结合采样画面匹配镜头和卖点，不得将画面文字当作口播或擅自改写参考文字。原口播主张不是已核实商品事实；不要声称分析过背景音乐、语气或完整运动。shots 每项必须含 sourceStartSeconds、sourceEndSeconds、sellingPoint、voiceover 和 visual，时间必须落在原视频范围，未采样画面须写明未确认。'
         : '8. 未提供音频或语音转写，不得声称听到了原口播或背景音乐。voiceover 留空。参考分析仅用于学习钩子、需求、展示、节奏和转化思路，不是复刻原片；sourceStartSeconds/sourceEndSeconds 只标注可确认的采样范围，不能确认时可以省略，不得编造时间。sellingPoint 可以为空，不要求每个展示镜头都有卖点。',
     ] : input.taskType === 'frame-analysis' ? [

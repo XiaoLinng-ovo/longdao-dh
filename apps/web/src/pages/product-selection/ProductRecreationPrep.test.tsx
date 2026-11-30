@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -26,6 +26,19 @@ function renderPrep(onReferenceVideoUploaded = vi.fn()) {
 
 describe('ProductRecreationPrep', () => {
   beforeEach(() => vi.resetAllMocks());
+
+  it('groups each material module into its own named card with a separate header and image toolbar',async()=>{
+    mocks.request.mockResolvedValue(brief);
+    render(<ProductRecreationPrep recreationSessionId={sessionId} onSessionChange={vi.fn()} />);
+    await waitFor(()=>expect(screen.getByLabelText('上传复刻参考图')).toBeEnabled());
+    const imageCard=screen.getByRole('article',{name:'主体参考图'});
+    const videoCard=screen.getByRole('article',{name:'参考视频'});
+    expect(imageCard.querySelector('header')).toContainElement(within(imageCard).getByRole('heading',{name:'主体参考图'}));
+    expect(videoCard.querySelector('header')).toContainElement(within(videoCard).getByRole('heading',{name:'参考视频'}));
+    expect(within(imageCard).getByRole('group',{name:'主体参考图操作'})).toContainElement(screen.getByLabelText('上传复刻参考图'));
+    expect(within(imageCard).getByText('0/4 张')).toBeInTheDocument();
+    expect(within(videoCard).getByText('0 条')).toBeInTheDocument();
+  });
 
   it('saves reused image IDs to the current session without uploading', async () => {
     mocks.request.mockImplementation(async (_path: string, method = 'GET', body?: { imageAssetIds: string[] }) =>

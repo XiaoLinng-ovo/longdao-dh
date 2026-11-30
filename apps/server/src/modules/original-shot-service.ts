@@ -15,6 +15,9 @@ import {prepareOriginalTailReference} from './original-tail-reference.js';
 import {originalShotPrompt} from '../infrastructure/original-shot-prompt.js';
 import {assertGenerationExecution,generationExecutionToken} from '../infrastructure/generation-execution.js';
 import {ensureShotAttempt,shotRequestSnapshot,startShotSubmission,recordShotJob} from './original-shot-attempts.js';
+import {saveQualityReport} from './generation-quality-reports.js';
+import {recordOriginalVideoQuote} from './original-video-quote-observations.js';
+import {prepareFissionVideoSpend} from './fission-video-spend-dispatch.js';
 
 export function videoExecutionFingerprint(config: VideoConfig) {
   return createHash('sha256').update(JSON.stringify({ id:config.configId, source:config.identity?.legacySourceId??config.identity?.sourceConfigId,
@@ -48,7 +51,7 @@ export function originalShotIdentity(input:{shot:OriginalShot;brief:ProductBrief
   return {legacyHash,hash,requestedSeconds};
 }
 
-export async function originalShot(input:{workspaceId:string;taskId:string;variantIndex:number;shot:OriginalShot;brief:ProductBrief;reference:Buffer;config:VideoConfig;onProgress:()=>Promise<void>;onProviderProgress?:(value:number|null)=>Promise<void>;onStage?:(stage:string)=>Promise<void>}) {
+export async function originalShot(input:{workspaceId:string;taskId:string;variantIndex:number;shot:OriginalShot;brief:ProductBrief;reference:Buffer;config:VideoConfig;onProgress:()=>Promise<void>;beforeFreshSubmission?:()=>Promise<void>;onProviderProgress?:(value:number|null)=>Promise<void>;onStage?:(stage:string)=>Promise<void>}) {
   const {workspaceId,taskId,variantIndex,shot}=input;
   await assertGenerationExecution(taskId,workspaceId);
   if(input.config.audioMode && !input.config.nativeAudio)throw new HttpError(409,'ORIGINAL_NATIVE_DIRECTION_MISSING','原生音频执行依据缺失，尚未提交视频');
@@ -86,13 +89,32 @@ export async function originalShot(input:{workspaceId:string;taskId:string;varia
   const requestInput=state.providerJobId?{prompt,reference:prepared?.reference??input.reference}
     :await shotRequestSnapshot({attemptId,workspaceId,taskId,prompt,reference:prepared?.reference??input.reference,seconds:clipSeconds,config:input.config});
   let submissionStarted=false;
+  const budgetedTask=!!(await query('SELECT 1 FROM fission_spend_task_links WHERE workspace_id=$1 AND task_id=$2',[workspaceId,taskId]))?.rowCount;
+  let videoSpend:Awaited<ReturnType<typeof prepareFissionVideoSpend>>=null;
   const clip=await (async()=>{
     if(!state.providerJobId) {
       exactVideoClipSeconds(clipSeconds,input.config.model);
       requestSpec=videoRequestSpec(input.config);
+      const compiled=JSON.parse(requestInput.prompt);
+      if(compiled.executionMapping&&generationExecutionToken())await saveQualityReport({workspaceId,taskId,stage:'compiler',policyVersion:1,
+        subject:{variantIndex,shotIndex:shot.index,attemptId,promptSha256:createHash('sha256').update(requestInput.prompt).digest('hex')},decision:'qualified',
+        report:{manifest:compiled.executionMapping,hash:compiled.executionMappingSha256,adapterContract:{model:input.config.model,size:input.config.size,seconds:clipSeconds,
+          requestSpec,sourceRevision:input.config.identity?.sourceRevision??null,executionFingerprint:fingerprint}}});
     }
-    return generateOriginalClip({config:input.config,...requestInput,seconds:clipSeconds,existingJobId:state.providerJobId??undefined,idempotencyKey:attemptId,onSubmitting:async()=>{await startShotSubmission(attemptId);submissionStarted=true;},onJobStatus:async value=>{await recordShotJob(attemptId,value);},onProgress:input.onProgress,onProviderProgress:input.onProviderProgress,onStage:input.onStage,onSubmitted:async id=>{await recordShotJob(attemptId,{id,status:'queued'});await query(`UPDATE fission_original_shots SET provider_job_id=$5,updated_at=now() WHERE workspace_id=$1 AND task_id=$2 AND variant_index=$3 AND shot_index=$4 AND current_attempt_id=$6`,[workspaceId,taskId,variantIndex,shot.index,id,attemptId]);}});
+    const quoteJournalVersion=state.providerJobId?undefined:(await query("SELECT parameters->'videoQuoteJournalVersion' AS version FROM generation_tasks WHERE id=$1 AND workspace_id=$2",[taskId,workspaceId]))?.rows[0]?.version;
+    if(quoteJournalVersion!==undefined&&quoteJournalVersion!==null&&quoteJournalVersion!==1)throw new HttpError(409,'VIDEO_QUOTE_POLICY_UNSUPPORTED','冻结的报价留存策略版本不受支持，尚未提交新镜头');
+    if(!state.providerJobId){
+      if(budgetedTask&&quoteJournalVersion!==1)throw new HttpError(409,'FISSION_SPEND_VIDEO_QUOTE_JOURNAL_REQUIRED');
+      videoSpend=await prepareFissionVideoSpend({workspaceId,taskId,attemptId,seconds:clipSeconds,config:input.config});
+    }
+    const generate=()=>generateOriginalClip({config:input.config,...requestInput,seconds:clipSeconds,existingJobId:state.providerJobId??undefined,idempotencyKey:attemptId,
+      onQuoteEvidence:quoteJournalVersion===1?async evidence=>{await recordOriginalVideoQuote({workspaceId,taskId,attemptId,evidence});await videoSpend?.observeQuote(evidence);}:undefined,
+      onSubmitting:async()=>{await input.beforeFreshSubmission?.();if(videoSpend)await videoSpend.start();else await startShotSubmission(attemptId);submissionStarted=true;},
+      onJobStatus:async value=>{await recordShotJob(attemptId,value);},onProgress:input.onProgress,onProviderProgress:input.onProviderProgress,onStage:input.onStage,
+      onSubmitted:async id=>{await recordShotJob(attemptId,{id,status:'queued'});await query(`UPDATE fission_original_shots SET provider_job_id=$5,updated_at=now() WHERE workspace_id=$1 AND task_id=$2 AND variant_index=$3 AND shot_index=$4 AND current_attempt_id=$6`,[workspaceId,taskId,variantIndex,shot.index,id,attemptId]);await videoSpend?.identify(id);}});
+    return videoSpend?videoSpend.run(generate):generate();
   })().catch(async error=>{
+    await videoSpend?.failed();
     if(error instanceof VideoProviderError) {
       error.configuration={model:input.config.model,sourceConfigId:input.config.identity?.sourceConfigId??null,
         sourceName:input.config.identity?.sourceName??null,sourceRevision:input.config.identity?.sourceRevision??null,configUpdatedAt:input.config.identity?.configUpdatedAt??null,
@@ -100,8 +122,12 @@ export async function originalShot(input:{workspaceId:string;taskId:string;varia
     }
     if(submissionStarted)await query("UPDATE original_shot_attempts SET status=$2,updated_at=now() WHERE id=$1 AND provider_job_id IS NULL",[attemptId,error instanceof VideoProviderError&&error.submissionRejected?'prepared':'unknown']);
     // Only this invocation's fresh checkpoint can be cleared before dispatch or after a confirmed rejection.
-    if(inserted?.rows[0] && (!submissionStarted || error instanceof VideoProviderError && error.submissionRejected)) {
-      await query('DELETE FROM fission_original_shots WHERE id=$1 AND workspace_id=$2 AND provider_job_id IS NULL AND asset_id IS NULL',[inserted.rows[0].id,workspaceId]);
+    if(!budgetedTask&&inserted?.rows[0] && (!submissionStarted || error instanceof VideoProviderError && error.submissionRejected)) {
+      await withTransaction(async c=>{
+        // Serialize with startShotSubmission: a competing submitter may already own this attempt.
+        const attempt=(await c.query('SELECT status FROM original_shot_attempts WHERE id=$1 FOR UPDATE',[attemptId])).rows[0];
+        if(attempt?.status==='prepared')await c.query('DELETE FROM fission_original_shots WHERE id=$1 AND workspace_id=$2 AND current_attempt_id=$3 AND provider_job_id IS NULL AND asset_id IS NULL',[inserted.rows[0].id,workspaceId,attemptId]);
+      });
     }
     throw error;
   });

@@ -42,7 +42,10 @@ export function normalizeReferenceGuidance(value: unknown, duration: number): Re
   const method = isRecordLike(raw.creativeMethod) ? raw.creativeMethod : {};
   const completeMethod = ['hookPattern', 'pacing', 'demonstration', 'conversion'].every(key => nonEmptyString(method[key]));
   if (!completeMethod) warnings.push('REFERENCE_METHOD_PARTIAL');
-  const shots = (Array.isArray(raw.shots) ? raw.shots : []).slice(0, 50).filter(isRecordLike).flatMap(shot => {
+  const windowed=isRecordLike(raw.visualCoverage) && [1,2,3].includes(Number(raw.visualCoverage.version));
+  const maximumShots=windowed?320:50;
+  if(windowed&&Array.isArray(raw.shots)&&raw.shots.length>maximumShots)warnings.push('REFERENCE_SHOT_BUDGET_EXCEEDED');
+  const shots = (Array.isArray(raw.shots) ? raw.shots : []).slice(0, maximumShots).filter(isRecordLike).flatMap(shot => {
     if (!nonEmptyString(shot.visual)) { warnings.push('REFERENCE_SHOT_VISUAL_MISSING'); return []; }
     const { sourceStartSeconds: _start, sourceEndSeconds: _end, ...observation } = shot;
     const range = sourceRange(shot, duration);
@@ -58,6 +61,7 @@ export function normalizeReferenceGuidance(value: unknown, duration: number): Re
 
 export function referenceFailureCanDegrade(code: unknown): boolean {
   if (typeof code !== 'string') return false;
-  if (['GENERATION_TIMEOUT', 'GENERATION_WORKER_INTERRUPTED'].includes(code)) return true;
+  if (/^REFERENCE_(?:REVIEW|LOOKUP|MODEL)_/.test(code) && !['REFERENCE_REVIEW_UNCERTAIN','REFERENCE_REVIEW_UNAVAILABLE'].includes(code)) return false;
+  if (['GENERATION_TIMEOUT', 'GENERATION_WORKER_INTERRUPTED', 'REFERENCE_QUALITY_BLOCKED', 'REFERENCE_QUALITY_INSUFFICIENT'].includes(code)) return true;
   return /^(?:SHOT_MATCH_|CREATIVE_METHOD_|AI_ANALYSIS_|REFERENCE_(?:VALIDATION|EVIDENCE|DURATION|REVIEW|AUDIO|PROOFREAD|TRANSCRIPT|VISUAL)|TRANSCRIPT_|SPEECH_|VIDEO_FRAME_|VIDEO_ANALYSIS_|AI_PROVIDER_(?:TIMEOUT|FAILED|ERROR|NETWORK_ERROR|RETRYABLE_ERROR|EMPTY_CONTENT|UNAVAILABLE)|PROVIDER_(?:TIMEOUT|ERROR))/.test(code);
 }

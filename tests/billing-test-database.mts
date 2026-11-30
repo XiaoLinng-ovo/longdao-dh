@@ -4,7 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { closeDatabase } from '../apps/server/src/infrastructure/postgres.js';
 
 // A disposable database keeps append-only billing fixtures out of business data.
-export async function billingTestDatabase() {
+export async function billingTestDatabase(options: { throughMigration?: string } = {}) {
   const originalUrl = process.env.DATABASE_URL!;
   const name = `billing_test_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Client({ connectionString: originalUrl });
@@ -15,7 +15,9 @@ export async function billingTestDatabase() {
   try {
     await database.connect();
     const directory = new URL('../apps/server/migrations/postgres/', import.meta.url);
-    for (const file of (await readdir(directory)).filter(file => file.endsWith('.sql')).sort()) {
+    const files = (await readdir(directory)).filter(file => file.endsWith('.sql')).sort();
+    if (options.throughMigration && !files.includes(options.throughMigration)) throw new Error('Unknown test baseline migration');
+    for (const file of files.filter(file => !options.throughMigration || file <= options.throughMigration)) {
       await database.query('BEGIN');
       await database.query(await readFile(new URL(file, directory), 'utf8'));
       await database.query('COMMIT');

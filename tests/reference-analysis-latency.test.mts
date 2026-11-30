@@ -38,7 +38,7 @@ for (const phase of ['request', 'response'] as const) {
     globalThis.fetch = (async (_url, init) => {
       calls++; signal = init?.signal ?? undefined;
       if (phase === 'request') return new Promise<Response>(() => {});
-      return { status: 200, ok: true, text: () => new Promise<string>(() => {}) } as Response;
+      return { status: 200, ok: true, headers: new Headers(), text: () => new Promise<string>(() => {}) } as Response;
     }) as typeof fetch;
     try {
       const provider = new OpenAiCompatibleProvider({ baseUrl: 'https://fixture.invalid', apiKey: 'fixture', model: 'fixture', timeoutMs: 5000, maxRetries: 5 });

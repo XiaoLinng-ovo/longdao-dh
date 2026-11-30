@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { getObjectStorage } from '../infrastructure/storage.js';
 import { HttpError } from '../infrastructure/http.js';
+import { publicAssetDeliverySql } from './output-delivery-policy.js';
 
 type VideoAssetRow = {
   assetId: string;
@@ -19,7 +20,7 @@ export const VIDEO_MATERIAL_AVAILABLE_SQL = `
   AND COALESCE((a.metadata->>'requiresIngest')::boolean, false) = false
   AND COALESCE((vm.metadata->>'requiresIngest')::boolean, false) = false
   AND a.bucket IS NOT NULL
-  AND a.object_key IS NOT NULL`;
+  AND ${publicAssetDeliverySql()} AND a.object_key IS NOT NULL`;
 
 /** Validate the persisted file, not the legacy manual-review flag. */
 export async function assertVideoAssetAvailable(client: PoolClient, workspaceId: string, assetId: string): Promise<VideoAssetRow> {
@@ -29,6 +30,7 @@ export async function assertVideoAssetAvailable(client: PoolClient, workspaceId:
       WHERE a.workspace_id=$1
         AND a.id=$2
         AND a.status='ready'
+        AND ${publicAssetDeliverySql()}
         AND a.deleted_at IS NULL
         AND a.byte_size > 0
         AND a.mime_type LIKE 'video/%'

@@ -19,6 +19,8 @@ test('failed optional reference dispatches storyboard, but billing, access, expl
     await query("INSERT INTO video_materials(id,workspace_id,asset_id,title,duration_seconds) VALUES($1,$2,$3,'Fixture',8)", [video, workspace, asset]);
     for (const [code, status, allowed] of [
       ['SHOT_MATCH_INVALID','failed',true], ['AI_PROVIDER_TIMEOUT','failed',true],
+      ['REFERENCE_QUALITY_BLOCKED','failed',true], ['REFERENCE_QUALITY_INSUFFICIENT','failed',true],
+      ['REFERENCE_REVIEW_EXECUTION_UNKNOWN','failed',false],
       ['INSUFFICIENT_CREDITS','failed',false], ['TASK_ENTERPRISE_ACCESS_REVOKED','failed',false],
       ['AI_PROVIDER_HTTP_ERROR','failed',false], ['TASK_CANCELLED','cancelled',false],
     ] as const) {

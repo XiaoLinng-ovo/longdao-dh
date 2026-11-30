@@ -139,7 +139,7 @@ test('valid language corrections and logical issues are returned, invalid indexe
   ], issues: [{ index: 0, message: '促销期限需核实' }, { index: 9, message: '越界' }] }) });
   assert.equal(result.transcript.text, '这个真好用');
   assert.equal(result.report.corrections.length, 1);
-  assert.deepEqual(result.report.issues, [{ index: 0, message: '促销期限需核实' }]);
+  assert.deepEqual(result.report.issues, [{ index: 0, message: '促销期限需核实', kind: 'recognition' }]);
 });
 
 test('AI/search failure retains ASR and known corrections with honest partial status', async () => {

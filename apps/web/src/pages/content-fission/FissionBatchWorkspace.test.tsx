@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FissionBatchWorkspace } from './FissionBatchWorkspace';
 import { defaultPersistedWorkflow } from '../../app/types';
@@ -10,12 +10,13 @@ import { fallbackRecreationOptions } from './recreation-options';
 import {billingRequest} from '../../services/billing-api';
 vi.mock('../appeals/AppealEntry',()=>({AppealEntry:()=>null}));
 vi.mock('../../services/billing-api',()=>({billingRequest:vi.fn(async()=>({clips:[]}))}));
+const creativeRender=vi.hoisted(()=>vi.fn());
 
 vi.mock('../../services/fission-batch-api',()=>{const api={create:vi.fn(),get:vi.fn(),save:vi.fn(),plan:vi.fn(),commit:vi.fn(),control:vi.fn(),confirmStoryboard:vi.fn()};return {fissionBatchApi:api,createFissionBatchClient:()=>api};});
 vi.mock('../../features/auth/auth-session',()=>({useAuthSession:()=>({session:{id:'user',workspaceId:'workspace'}})}));
 vi.mock('../../services/api-client',()=>({apiBaseUrl:'',apiMode:'server',apiClient:{videos:{getFissionSource:vi.fn(async(id:string)=>({material:{id,title:'Source '+id}}))}}}));
 vi.mock('./FissionResults',()=>({FissionResults:({generatedMaterials}:any)=><>{generatedMaterials.map((material:any)=><span key={material.id}>{material.title}</span>)}</>}));
-vi.mock('./FissionCreativeWorkspace',()=>({FissionCreativeWorkspace:(props:any)=>{const [saveResult,setSaveResult]=useState('');return <section data-testid="batch-child" data-busy={props.busy}>
+vi.mock('./FissionCreativeWorkspace',()=>({FissionCreativeWorkspace:(props:any)=>{const [saveResult,setSaveResult]=useState('');creativeRender(useLocation().pathname);return <section data-testid="batch-child" data-busy={props.busy}>
   <h3>{props.item.sourceVideoId}</h3><span>{props.item.draft.requiredFacts?.[0]??'No saved draft'}</span>
   <button onClick={()=>props.onDraftChange({requiredFacts:['Draft '+props.item.sourceVideoId]})}>编辑当前草稿</button>
   <button onClick={()=>props.onDirtyChange(true)}>商品资料未保存</button>
@@ -32,12 +33,43 @@ const makeBatch=():FissionBatch=>({id:'batch',status:'waiting',paused:false,stop
 }))});
 let batch:FissionBatch;
 function CurrentPath(){return <output aria-label="批次地址">{useLocation().pathname}</output>;}
-function open(){const client=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}}),notify=vi.fn();return {...render(<MemoryRouter><QueryClientProvider client={client}><FissionBatchWorkspace state={{...defaultPersistedWorkflow,selectedVideoIds:['video0','video1']}} notify={notify}/></QueryClientProvider></MemoryRouter>),client,notify};}
+function open(){const client=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}}),notify=vi.fn();return {...render(<MemoryRouter initialEntries={['/content-fission']}><QueryClientProvider client={client}><Routes><Route path="/content-fission" element={<FissionBatchWorkspace state={{...defaultPersistedWorkflow,selectedVideoIds:['video0','video1']}} notify={notify}/>}/><Route path="/content-fission/batches/:batchId" element={<FissionBatchWorkspace state={defaultPersistedWorkflow} notify={notify}/>}/><Route path="/recreation/content-fission/batches/:batchId" element={<FissionBatchWorkspace state={defaultPersistedWorkflow} notify={notify}/>}/></Routes></QueryClientProvider></MemoryRouter>),client,notify};}
 function clickBatchAction(name:string){
   if(screen.getByRole('button',{name:'批量操作'}).getAttribute('aria-expanded')!=='true')fireEvent.click(screen.getByRole('button',{name:'批量操作'}));
   fireEvent.click(screen.getByRole('button',{name}));
 }
 describe('多素材裂变工作台',()=>{
+  it.each(['product','recreation'] as const)('%s 新建批次在固定地址就绪前不挂载可编辑草稿',async kind=>{
+    const prefix=kind==='recreation'?'/recreation/content-fission':'/content-fission';
+    if(kind==='recreation')batch.recreationSessionId='recreation';
+    let resolveGet!:(value:FissionBatch)=>void;
+    const loaded=new Promise<FissionBatch>(resolve=>{resolveGet=resolve;});
+    vi.mocked(fissionBatchApi.get).mockReturnValue(loaded);
+    creativeRender.mockClear();
+    const client=new QueryClient({defaultOptions:{queries:{retry:false}}});
+    const state={...defaultPersistedWorkflow,selectedVideoIds:['video0'],recreationSelectedVideoIds:['video0'],recreationSessionId:'recreation'};
+    function Entry(){const {batchId}=useParams<{batchId:string}>();return <FissionBatchWorkspace key={batchId??'entry'} state={state} recreationMode={kind==='recreation'} notify={vi.fn()}/>;}
+    const view=render(<MemoryRouter initialEntries={[prefix]}><QueryClientProvider client={client}><CurrentPath/><Routes><Route path={prefix} element={<Entry/>}/><Route path={prefix+'/batches/:batchId'} element={<Entry/>}/></Routes></QueryClientProvider></MemoryRouter>);
+    await waitFor(()=>expect(screen.getByLabelText('批次地址')).toHaveTextContent(prefix+'/batches/batch'));
+    expect(creativeRender).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('batch-child')).not.toBeInTheDocument();
+    await act(async()=>resolveGet(structuredClone(batch)));
+    await screen.findByTestId('batch-child');
+    expect(creativeRender.mock.calls.every(([path])=>path===prefix+'/batches/batch')).toBe(true);
+    expect(fissionBatchApi.create).toHaveBeenCalledTimes(1);
+    expect(fissionBatchApi.commit).not.toHaveBeenCalled();
+    view.unmount();client.clear();
+  });
+  it('视频制作确认显示额外复核预算且未确认前不提交',async()=>{
+    vi.mocked(fissionBatchApi.plan).mockResolvedValueOnce({operationId:'quality-plan',stage:'generate',total:1,durationSeconds:5,maxCredits:0,available:null,committed:false,
+      costBreakdown:{mode:'subscription',platformCharge:0,upstreamBilling:'enterprise-key',speechBilling:'model-native-no-tts',outputReview:{maxCalls:3,billing:'enterprise-key',priceStatus:'not-estimated',automaticVideoRegenerations:0}},
+      specs:[{itemId:'item0',stage:'generate',variant:1}],skipped:[]});
+    open();await screen.findByText('素材标题0');fireEvent.click(screen.getByRole('button',{name:'制作视频'}));
+    const dialog=await screen.findByRole('dialog',{name:'确认批量视频生成'});
+    expect(dialog).toHaveTextContent('成片内容复核最多 3 次模型调用');
+    expect(dialog).toHaveTextContent('金额以服务商账单为准');expect(dialog).toHaveTextContent('不自动付费重生成视频');
+    expect(fissionBatchApi.commit).not.toHaveBeenCalled();
+  });
   it('成功片段直接展示，局部重试仅选择当前素材且先确认后提交',async()=>{
     batch.items[0].state='failed';
     batch.items[0].tasks=[{id:'partial-task',stage:'generate',variant:1,status:'failed',progress:12}];
@@ -289,6 +321,8 @@ describe('多素材裂变工作台',()=>{
     await act(async()=>resolvePlan({operationId:'pending-operation',stage,total:1,durationSeconds:5,maxCredits:0,available:null,committed:false,
       specs:[{itemId:'item0',stage,variant:1}],skipped:[]}));
     const dialog=screen.getByRole('dialog');
+    for(const text of ['本次素材','阶段任务','平台任务费','上游模型费用','内部语音'])expect(within(dialog).queryByText(text)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/本次确认仅创建参考视频分析/)).not.toBeInTheDocument();
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button',{name:'确认并开始'}));
     await waitFor(()=>expect(fissionBatchApi.commit).toHaveBeenCalledTimes(1));
@@ -327,6 +361,15 @@ describe('多素材裂变工作台',()=>{
     expect(screen.getAllByText('0/1 版')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button',{name:'下一条素材'}));
     expect(await screen.findByRole('heading',{name:'video1'})).toBeInTheDocument();
+  });
+  it('有质量诊断数据时也不展示解析与交付质量区块，保留执行历史',async()=>{
+    batch.items[0].tasks=[{id:'reference',stage:'transcript',variant:0,status:'succeeded',progress:100,
+      referenceQuality:{policyVersion:1,status:'warning',issues:['REFERENCE_AUDIO_INCOMPLETE'],generationAllowed:true}}];
+    open();await screen.findByText('素材标题0');
+    expect(screen.queryByRole('region',{name:'解析与交付质量'})).not.toBeInTheDocument();
+    expect(screen.queryByText('解析与交付质量')).not.toBeInTheDocument();
+    expect(screen.queryByText('参考完整度')).not.toBeInTheDocument();
+    expect(screen.getByText('全部执行记录与重试历史')).toBeInTheDocument();
   });
   it('重新开始需要确认，失败重试使用同一幂等键并打开新创作',async()=>{
     const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValue(true);
@@ -385,7 +428,7 @@ describe('多素材裂变工作台',()=>{
       specs:[{itemId:'item0',stage:'generate',variant:1},{itemId:'item1',stage:'generate',variant:1},{itemId:'item1',stage:'generate',variant:2}],skipped:[]});
     vi.mocked(fissionBatchApi.commit).mockResolvedValue(makeBatch());
     open();await screen.findByText('素材标题0');clickBatchAction('确认批量生成');
-    const dialog=await screen.findByRole('dialog');expect(within(dialog).getByText('成片总数')).toBeInTheDocument();expect(within(dialog).getByText('3')).toBeInTheDocument();
+    const dialog=await screen.findByRole('dialog');expect(within(dialog).queryByText('成片总数')).not.toBeInTheDocument();expect(within(dialog).getByRole('button',{name:'确认并开始'})).toBeEnabled();
     expect(within(dialog).getByText('素材 2：2 版')).toBeInTheDocument();expect(fissionBatchApi.commit).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button',{name:'确认并开始'}));await waitFor(()=>expect(fissionBatchApi.commit).toHaveBeenCalledWith('batch','operation'));
   });

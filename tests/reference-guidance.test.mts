@@ -32,8 +32,8 @@ test('absent or malformed reference results and timing degrade without invented 
 });
 
 test('reference failure fallback excludes billing, permissions, cancellation and explicit upstream rejection', () => {
-  for (const code of ['SHOT_MATCH_INVALID', 'AI_PROVIDER_TIMEOUT', 'AI_PROVIDER_NETWORK_ERROR', 'AI_PROVIDER_EMPTY_CONTENT', 'VIDEO_FRAME_EXTRACTION_FAILED']) assert.equal(referenceFailureCanDegrade(code), true, code);
-  for (const code of ['TASK_ENTERPRISE_ACCESS_REVOKED', 'INSUFFICIENT_CREDITS', 'AI_PROVIDER_HTTP_ERROR', 'CONTENT_REJECTED', 'TASK_CANCELLED', null]) assert.equal(referenceFailureCanDegrade(code), false, String(code));
+  for (const code of ['SHOT_MATCH_INVALID', 'AI_PROVIDER_TIMEOUT', 'AI_PROVIDER_NETWORK_ERROR', 'AI_PROVIDER_EMPTY_CONTENT', 'VIDEO_FRAME_EXTRACTION_FAILED', 'REFERENCE_QUALITY_BLOCKED', 'REFERENCE_QUALITY_INSUFFICIENT']) assert.equal(referenceFailureCanDegrade(code), true, code);
+  for (const code of ['TASK_ENTERPRISE_ACCESS_REVOKED', 'INSUFFICIENT_CREDITS', 'AI_PROVIDER_HTTP_ERROR', 'CONTENT_REJECTED', 'TASK_CANCELLED', 'REFERENCE_REVIEW_EXECUTION_UNKNOWN', 'REFERENCE_REVIEW_SCOPE_CHANGED', 'REFERENCE_LOOKUP_EXECUTION_UNKNOWN', 'REFERENCE_MODEL_EXECUTION_UNKNOWN', null]) assert.equal(referenceFailureCanDegrade(code), false, String(code));
 });
 
 test('visual-only prompt shares typed timing example and explicitly permits absent speech and selling point', () => {
@@ -43,4 +43,9 @@ test('visual-only prompt shares typed timing example and explicitly permits abse
   assert.equal(example.shots[0].sourceEndSeconds, 1.2);
   assert.match(prompt.systemPrompt, /sellingPoint 可以为空/);
   assert.match(prompt.systemPrompt, /voiceover 留空/);
+});
+test('historical uncertain text review remains recoverable, unlike unknown paid execution',()=>{
+  assert.equal(referenceFailureCanDegrade('REFERENCE_REVIEW_UNCERTAIN'),true);
+  assert.equal(referenceFailureCanDegrade('REFERENCE_REVIEW_UNAVAILABLE'),true);
+  assert.equal(referenceFailureCanDegrade('REFERENCE_REVIEW_EXECUTION_UNKNOWN'),false);
 });

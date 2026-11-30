@@ -27,6 +27,7 @@ type TimeoutRow = {
   promptVersion: string | null;
   billed: boolean;
   referenceAnalysis: boolean;
+  chunkedReference: boolean;
   interrupted: boolean;
 };
 
@@ -46,7 +47,7 @@ export type RequeueTarget = {
  * 设计约束：generation_tasks 已具备 timeout_seconds / max_retries / retry_count，
  * 但此前没有任何调度者会真正触发超时。这里按 started_at 与 timeout_seconds
  * 判定超时任务，并在事务内使用 FOR UPDATE SKIP LOCKED 抢占，避免多实例重复处理。
- * 新版参考分析最多等待 10 分钟；心跳丢失 2 分钟即报告中断，不自动重复提交。
+ * V2 保留十分钟上限；V3 使用独立运行期限与执行心跳，不按源片时长截断。
  * 未超过重试上限的任务回到 queued 并重新入队；达到上限的任务标记 failed。
  * 返回的 queued 任务由调用方决定入队方式（Redis 队列或进程内降级执行）。
  */
@@ -67,18 +68,22 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
               model,
               prompt_version AS "promptVersion",
               (task_type='frame-analysis' AND parameters->>'workflowVersion'='2') AS "referenceAnalysis",
-              (updated_at + interval '2 minutes' <= now()) AS interrupted,
+              (task_type='frame-analysis' AND parameters->>'analysisPipelineVersion'='3') AS "chunkedReference",
+              (CASE WHEN parameters->>'analysisPipelineVersion'='3' THEN COALESCE(execution_heartbeat_at,updated_at) ELSE updated_at END + interval '2 minutes' <= now()) AS interrupted,
               (EXISTS(SELECT 1 FROM billing_reservations br WHERE br.task_id=generation_tasks.id)
                 OR EXISTS(SELECT 1 FROM subscription_task_confirmations sc WHERE sc.task_id=generation_tasks.id)) AS billed
          FROM generation_tasks
         WHERE status = 'running'
           AND started_at IS NOT NULL
-          AND (started_at + (CASE
+          AND (CASE WHEN task_type='frame-analysis' AND parameters->>'analysisPipelineVersion'='3'
+            THEN COALESCE((SELECT r.deadline_at FROM reference_analysis_runs r WHERE r.task_id=generation_tasks.id AND r.workspace_id=generation_tasks.workspace_id),started_at+interval '4 hours')
+            ELSE started_at + (CASE
             WHEN task_type='frame-analysis' AND parameters->>'workflowVersion'='2' THEN LEAST(timeout_seconds,600)
             WHEN parameters->>'renderMode' = 'ai-original' AND task_type IN ('frame-analysis', 'storyboard') THEN 1800
             ELSE timeout_seconds
-          END * interval '1 second') <= now()
-            OR (task_type='frame-analysis' AND parameters->>'workflowVersion'='2' AND updated_at + interval '2 minutes' <= now()))
+          END * interval '1 second') END <= now()
+            OR (task_type='frame-analysis' AND parameters->>'workflowVersion'='2'
+              AND CASE WHEN parameters->>'analysisPipelineVersion'='3' THEN COALESCE(execution_heartbeat_at,updated_at) ELSE updated_at END + interval '2 minutes' <= now()))
         ORDER BY started_at ASC
         LIMIT $1
         FOR UPDATE SKIP LOCKED`,
@@ -92,9 +97,10 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
       const canRetry = accountAllowed && !task.referenceAnalysis && !task.billed && task.retryCount < task.maxRetries;
       const fromStatus = task.status;
       const toStatus = canRetry ? 'queued' : 'failed';
-      const errorCode = !accountAllowed ? 'ACCOUNT_ACCESS_REVOKED' : task.referenceAnalysis && task.interrupted ? 'GENERATION_WORKER_INTERRUPTED' : 'GENERATION_TIMEOUT';
+      const errorCode = !accountAllowed ? 'ACCOUNT_ACCESS_REVOKED' : task.referenceAnalysis && task.interrupted ? 'GENERATION_WORKER_INTERRUPTED' : task.chunkedReference ? 'ANALYSIS_BUDGET_EXCEEDED' : 'GENERATION_TIMEOUT';
       const errorMessage = !accountAllowed ? '账号或企业访问权限已撤销，已保留上游任务凭据，不再自动重新提交' : task.referenceAnalysis
         ? task.interrupted ? '参考分析执行进程已中断（超过 2 分钟无心跳）。已保留完成的检查点，请重试；不会自动重复提交模型'
+          : task.chunkedReference ? '参考分析总执行预算已耗尽，已停止等待并保留片段结果，不会自动重复提交模型'
           : '参考分析超过执行时限（最长 10 分钟）仍未完成，已停止等待并保留检查点。请检查模型/语音服务后重试，不会自动重复提交模型'
         : canRetry
         ? `生成任务执行超时，已自动重新排队（第 ${task.retryCount + 1} 次重试，上限 ${task.maxRetries} 次）`

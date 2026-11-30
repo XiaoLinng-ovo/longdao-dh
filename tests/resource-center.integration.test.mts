@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import {execFileSync} from 'node:child_process';
 import { buildApp } from '../apps/server/src/app.ts';
 import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
@@ -23,10 +24,11 @@ test('resource center phase one: ownership, provenance, permissions and read-onl
   const original={isConfigured:storageMethods.isConfigured,checkObject:storageMethods.checkObject,headObject:storageMethods.headObject,
     putObject:storageMethods.putObject,deleteObject:storageMethods.deleteObject,ensureBucket:storageMethods.ensureBucket,readObject:storageMethods.readObject};
   let storageCalls=0;
+  const videoBytes=execFileSync(process.env.FFMPEG_PATH||'ffmpeg',['-v','error','-f','lavfi','-i','color=c=green:s=64x64:r=1:d=1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'],{windowsHide:true,timeout:30000,maxBuffer:1024*1024});
   storageMethods.isConfigured=()=>true;
   storageMethods.checkObject=async()=>{storageCalls++;return true;};
   storageMethods.headObject=async()=>{storageCalls++;return true;};
-  storageMethods.readObject=async()=>{storageCalls++;return Buffer.alloc(123);};
+  storageMethods.readObject=async()=>{storageCalls++;return videoBytes;};
   storageMethods.ensureBucket=async()=>storage.defaultBucket;
   storageMethods.putObject=async input=>{storageCalls++;return {bucket:storage.defaultBucket,objectKey:input.objectKey,byteSize:input.body.length};};
   storageMethods.deleteObject=async()=>true;
@@ -40,7 +42,7 @@ test('resource center phase one: ownership, provenance, permissions and read-onl
   const items=(user=owner,suffix='')=>request('GET','/api/v1/resource-center/items'+suffix,user);
   const createAsset=async(type='image',extra:Record<string,unknown>={})=>request('POST','/api/v1/assets',owner,{
     bucket:storage.defaultBucket,objectKey:workspace+'/uploads/'+randomUUID(),assetType:type,
-    mimeType:type==='video'?'video/mp4':type==='thumbnail'?'image/jpeg':'image/png',byteSize:123,...extra,
+    mimeType:type==='video'?'video/mp4':type==='thumbnail'?'image/jpeg':'image/png',byteSize:type==='video'?videoBytes.length:123,...extra,
   },201);
   let image:any,video:any,material:any,imageResource:string,videoResource:string;
   try {

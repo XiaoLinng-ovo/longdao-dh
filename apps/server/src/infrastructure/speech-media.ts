@@ -34,7 +34,7 @@ export async function inspectMedia(path: string, video = false, signal?: AbortSi
   const duration = Number(result.format?.duration);
   if (!Number.isFinite(duration) || duration <= 0 || duration > 601) throw new Error('音视频时长无效或超过 10 分钟');
   if (!Array.isArray(result.streams) || !result.streams.length) throw new Error('音视频没有可解码轨道');
-  return { duration, streams: result.streams as { index: number; codec_type: string; codec_name?: string; tags?: { language?: string }; width?: number; height?: number }[] };
+  return { duration, streams: result.streams as { index: number; codec_type: string; codec_name?: string; tags?: { language?: string }; width?: number; height?: number;sample_rate?:string;channels?:number }[] };
 }
 
 export async function extractSubtitleTrack(bytes: Buffer) {

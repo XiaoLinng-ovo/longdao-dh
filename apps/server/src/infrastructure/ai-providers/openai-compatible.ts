@@ -2,6 +2,11 @@ import type { AiProvider, AiGenerateInput, AiGenerateResult } from './types.js';
 import { describeAiNetworkFailure } from './network-failure.js';
 import { RequestTimeoutError, withRequestDeadline } from '../request-deadline.js';
 import { analysisRequestPolicy } from './analysis-policy.js';
+import type { AiSourceIdentity } from './platform-config.js';
+import { observeChatUsage, safeChatRequestId } from './chat-usage-observation.js';
+import { validateReferenceVideoPolicy, type ReferenceVideoPolicy } from '../reference-video-policy.js';
+import { validateReferenceVideoClip } from '../reference-video-media.js';
+import { HttpError } from '../http.js';
 
 export type OpenAiCompatibleConfig = {
   baseUrl: string;
@@ -10,9 +15,12 @@ export type OpenAiCompatibleConfig = {
   timeoutMs?: number;
   maxRetries?: number;
   beforeRequest?: () => Promise<void>;
+  identity?: AiSourceIdentity;
+  nativeVideoPolicy?: ReferenceVideoPolicy;
 };
 
-type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
+type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } }
+  | {type:'video_url';video_url:{url:string};fps:2};
 type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string | ContentPart[] };
 
 function normalizeBaseUrl(baseUrl: string): string {
@@ -47,10 +55,22 @@ function asString(value: unknown): string {
   }
 }
 
-function buildMessages(input: AiGenerateInput): ChatMessage[] {
+function buildMessages(input: AiGenerateInput,config:OpenAiCompatibleConfig): ChatMessage[] {
   const parameters = isRecord(input.parameters) ? input.parameters : {};
   const frames = Array.isArray(parameters.visualFrames) ? parameters.visualFrames : [];
-  if (Array.isArray(parameters.messages) && frames.length === 0) {
+  let clip;
+  if(parameters.videoSemanticClip!==undefined) {
+    const policy=validateReferenceVideoPolicy(config.nativeVideoPolicy);
+    const requestPolicy=validateReferenceVideoPolicy(parameters.referenceVideoSemanticPolicy);
+    if(input.taskType!=='frame-analysis'||parameters.referenceNativeVideoVersion!==1||parameters.referenceModelRequestJournalVersion!==1
+      ||Object.keys(policy).some(key=>policy[key as keyof ReferenceVideoPolicy]!==requestPolicy[key as keyof ReferenceVideoPolicy])
+      ||policy.workspaceId!==input.workspaceId||policy.sourceConfigId!==config.identity?.sourceConfigId
+      ||policy.sourceRevision!==config.identity?.sourceRevision||policy.bindingRevision!==config.identity?.bindingRevision
+      ||policy.enterpriseRevision!==config.identity?.enterpriseRevision||frames.length>9)
+      throw new HttpError(409,'REFERENCE_VIDEO_INPUT_NOT_AUTHORIZED');
+    clip=validateReferenceVideoClip(parameters.videoSemanticClip,policy);
+  }
+  if (Array.isArray(parameters.messages) && frames.length === 0 && !clip) {
     const messages = parameters.messages
       .map((item): ChatMessage | null => {
         if (!isRecord(item)) return null;
@@ -70,9 +90,17 @@ function buildMessages(input: AiGenerateInput): ChatMessage[] {
     : asString(input.inputReferences);
 
   const content: ContentPart[] = [{ type: 'text', text: user }];
-  for (const frame of frames.slice(0, frames.some(frame => isRecord(frame) && frame.kind === 'product') ? 4 : 16)) {
+  if(clip) {
+    const {dataUrl:_dataUrl,...descriptor}=clip;
+    content.push({type:'text',text:JSON.stringify({referenceVideoClip:descriptor,
+      timeMapping:'视频内时间从0开始，原片绝对秒数=片段内秒数+startSeconds。代理8fps、供应商请求2fps，可能重复保持源帧，不证明独立逐帧观察；不得声称听到声音。'})});
+    content.push({type:'video_url',video_url:{url:clip.dataUrl},fps:2});
+  }
+  const outputReview=parameters.outputReviewFramesVersion===1;
+  if(outputReview&&(frames.length>13||frames.filter(frame=>isRecord(frame)&&frame.kind==='output').length>9||frames.filter(frame=>isRecord(frame)&&frame.kind==='product').length>4))throw new Error('成片复核图片超过当前分组预算');
+  for (const frame of frames.slice(0, outputReview?13:frames.some(frame => isRecord(frame) && frame.kind === 'product') ? 4 : 16)) {
     if (!isRecord(frame) || typeof frame.dataUrl !== 'string' || !/^data:image\/(jpeg|png|webp);base64,/.test(frame.dataUrl)) continue;
-    content.push({ type: 'text', text: frame.kind === 'product' ? '真实商品参考图（不是参考视频画面），请保持外观一致' : `原视频关键帧，时间 ${frame.timestampSeconds} 秒` });
+    content.push({ type: 'text', text: frame.kind === 'product' ? '真实商品参考图（不是参考视频画面），请保持外观一致' : frame.kind === 'output' ? '候选成片采样帧 ' + String(frame.id) + '，镜头 ' + String(frame.shotIndex) + '，时间 ' + String(frame.timestampSeconds) + ' 秒（不是参考原片）' : `原视频关键帧，时间 ${frame.timestampSeconds} 秒` });
     content.push({ type: 'image_url', image_url: { url: frame.dataUrl, detail: 'auto' } });
   }
   return [
@@ -137,7 +165,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
 
   async generate(input: AiGenerateInput): Promise<AiGenerateResult> {
     const url = chatCompletionsEndpoint(this.config.baseUrl);
-    const messages = buildMessages(input);
+    const messages = buildMessages(input,this.config);
     const policy = analysisRequestPolicy(input.taskType, input.parameters);
     const maxRetries = Math.max(0, Math.min(this.config.maxRetries ?? 2, policy?.maxRetries ?? 5));
     const timeoutMs = Math.max(5_000, Math.min(this.config.timeoutMs ?? policy?.timeoutMs ?? 120_000, policy?.timeoutMs ?? Infinity));
@@ -147,6 +175,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
       const startedAt = Date.now();
       let phase: 'request' | 'response' = 'request';
       let httpStatus: number | undefined;
+      let headerRequestId: string | undefined;
       try {
         const { response, text } = await withRequestDeadline(timeoutMs, async signal => {
           const response = await fetch(url, {
@@ -165,6 +194,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
           });
           phase = 'response';
           httpStatus = response.status;
+          headerRequestId = safeChatRequestId(response.headers.get('x-request-id') ?? response.headers.get('request-id'),this.config.apiKey);
           return { response, text: await response.text() };
         });
         let json: Record<string, unknown>;
@@ -174,6 +204,8 @@ export class OpenAiCompatibleProvider implements AiProvider {
         } catch {
           json = { raw: text };
         }
+        const usageObservation=observeChatUsage(json.usage,'received',this.config.identity);
+        const providerRequestId=safeChatRequestId(json.id,this.config.apiKey)??headerRequestId;
 
         if (!response.ok) {
           const message = extractErrorMessage(json, text).split(this.config.apiKey).join('[REDACTED]');
@@ -197,7 +229,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
               httpStatus: response.status,
               endpoint,
               attempts: attempt + 1,
+              usageObservation, upstreamRequestId:headerRequestId,
             },
+            providerRequestId,
             rawResponse: { error: { message }, status: response.status },
           };
         }
@@ -220,7 +254,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
               errorCode: 'AI_PROVIDER_EMPTY_CONTENT',
               errorMessage: 'OpenAI-compatible provider returned empty content',
               attempts: attempt + 1,
+              usageObservation, upstreamRequestId:headerRequestId,
             },
+            providerRequestId,
             rawResponse: json,
           };
         }
@@ -248,8 +284,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
             structured: Boolean(structured.parsed),
             contentLength: content.length,
             durationMs: Date.now() - startedAt,
+            usageObservation, upstreamRequestId:headerRequestId,
           },
-          providerRequestId: typeof json.id === 'string' ? json.id : undefined,
+          providerRequestId,
           rawResponse: json,
         };
       } catch (error) {
@@ -272,7 +309,10 @@ export class OpenAiCompatibleProvider implements AiProvider {
             httpStatus,
             attemptDurationMs: Date.now() - startedAt,
             attempts: attempt + 1,
+            usageObservation:observeChatUsage(undefined,httpStatus===undefined?'not-received':'headers-only',this.config.identity),
+            upstreamRequestId:headerRequestId,
           },
+          providerRequestId:headerRequestId,
         };
       }
     }

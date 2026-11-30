@@ -1,0 +1,43 @@
+# 裂变聊天模型用量观察
+
+日期：2026-11-28。状态：已接入兼容聊天适配器及现有请求日志，仅为供应商声明的token观察，不是金额结算或现金预算执行。
+
+## 采集范围
+
+OpenAiCompatibleProvider在成功、HTTP错误及空内容响应中读取实际返回的usage，规范化到metadata.usageObservation。响应头已收到但读取响应体中断时为headers-only；连接阶段失联为not-received。没有成功收到usage时字段为null，不补0、不用字符数或其他字段猜token。
+
+只接受五项明确字段：prompt_tokens、completion_tokens、total_tokens、prompt_tokens_details.cached_tokens、completion_tokens_details.reasoning_tokens。各项必须是0至1000000000000的安全整数；拒绝字符串、负数、小数、非有限数、超限及错误的details类型。显式数值0有效。其他供应商自定义用量、价格、费用、任意文本字段不进入规范化观察，不能把未接入字段当免费。
+
+availability有reported、partial、unavailable、invalid、inconsistent。三个主计数均存在且无冲突才为reported；缺项但有可靠声明为partial；无声明为unavailable；非法字段为invalid；主计数和不等于total，或缓存/推理子计数超过对应主计数时为inconsistent。非法字段记null，其他有效声明可保留，但不宣称完整可信。总数缺失不自动求和，只有total也不逆推输入/输出。
+
+缓存prompt和reasoning completion通常是主计数的子集，本系统仅记录声明、不将子项再加进总数，也不根据它们估算折扣。供应商协议差异和数据真实性未独立验证，不能仅凭reported状态认定可结算。
+
+持久化前的isChatUsageObservation也核对状态与安全计数的一致性：完整计数不能伪标partial，没有实际冲突不能标inconsistent，空计数不能标partial；reported不得含总数或子集冲突。invalid原始非法字段已经丢弃，不能只凭保留计数重构非法字段是否存在，因此允许保留这些合法声明，但仍不作完整/可信用量。
+
+观察固定scope=final-http-attempt-only及supplierCostVerified=false，明确仅最后一次HTTP尝试的响应信息。旧非journal请求的原有传输重试行为不变，metadata.attempts继续报告次数；最后一次usage不是所有重试的总和，前面丢失/失败请求的用量仍可能未知。新版创意、理解、原句复核和成片质检仍按现有journal策略禁止隐式传输重试，采集不会增加模型调用。
+
+## 请求与来源
+
+providerRequestId优先保存响应JSON的安全id，缺失/不安全时退回安全网关请求头。metadata.upstreamRequestId独立保留x-request-id或request-id，避免把网关跟踪号与completion id混成一个字段。二者均限制格式、长度，拒绝URL、对象、sk式凭据、当前API Key片段及多余空白；未知请求号保持缺失，不用本地任务ID代替。
+
+冻结来源仅来自本次实际使用的配置identity：sourceConfigId为合法UUID，sourceRevision为正整数，否则null；不从当前管理员、任务作者或模型名猜账号。不持久化配置名称、明文密钥或任意供应商字段到新增观察。原有rawResponse和模型输出日志行为不在此改动中重新定义，不能据新增白名单宣称整个历史原始响应已经脱敏。
+
+## 日志与恢复
+
+创意generation_creative_requests、理解/叙事reference_model_requests和原句复核reference_review_requests原有result已存完整适配器结果，因此观察随原请求保留。语义校验失败不丢弃已收到的用量，复用日志不调用模型。
+
+成片复核日志的result是严格分镜评审结构，不混入适配器metadata。迁移0123只增加可空provider_usage字段，在评审解析前读取白名单观察，成功、评审不合格或供应商错误均保存已收到的观察。无观察写SQL NULL，不回填历史。复制复核凭据时同时保留provider_usage与source_review_id，复制的是同一次调用证据，不是新用量/新支出；原cost_amount复制规则不变。
+
+新增观察不创建或结算fission_spend_commitments，不填costAmountNumber/costCurrency，不给出价格保证，也不把token数转换成CNY或USD。现有成本诊断及离线对账的范围和不完整性声明保持不变。
+
+## 未知执行保护
+
+复核发现创作日志对AI_PROVIDER_RETRYABLE_ERROR缺少未知执行分类，成片复核也缺少该分类及UNAVAILABLE。现与原片理解/原句复核保持保守处理：出现这些错误后保存unknown-execution，换提示词、切阶段或恢复任务都不能借此获得第二次请求。保留错误中的用量和请求号不代表供应商实际成功、确认收费或允许自动退款。
+
+成片内容不合格与请求执行未知仍分开：有效评审指出商品错误，是已完成评审、不可交付；HTTP或失联不能伪装成有效评审。本改动不允许自动重新生成付费视频，也不降低内容质检门。
+
+## 验证
+
+npm run test:quality:chat-usage涵盖规范化、冲突/非法数据、真实兼容HTTP适配器的成功/错误/断流/失联、来源身份、网关与completion号、无隐式重试、创作HTTP到数据库日志、理解/复核日志保留、成片复核保存/复制/隔离及旧库升级。
+
+全部供应商响应为本地HTTP或模拟提供，数据库为billingTestDatabase一次性库。迁移演练从0122的已有未知付费评审凭据开始，对比原行全部字段，验证失败事务回滚、0123后provider_usage为SQL NULL及旧SQL更新兼容。这不是生产库已升级，也不是供应商账单验真、全链路用量盘点或真实素材质量验收。

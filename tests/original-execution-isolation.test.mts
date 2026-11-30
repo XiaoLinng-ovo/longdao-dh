@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { nativeAudioDirection, ORIGINAL_EXECUTION_POLICY } from '../apps/server/src/infrastructure/original-execution.ts';
+import { nativeAudioDirection, ORIGINAL_EXECUTION_POLICY, COMPILED_ORIGINAL_EXECUTION_POLICY, usesSavedCaptionPolicy } from '../apps/server/src/infrastructure/original-execution.ts';
 import { originalShotPrompt } from '../apps/server/src/infrastructure/original-shot-prompt.ts';
 import type { OriginalPlan } from '../apps/server/src/infrastructure/original-plan.ts';
 
@@ -33,4 +33,14 @@ test('legacy paid requests retain the exact original delivery and transition ins
   assert.equal(prompt.audio.musicSuggestion, plan.musicSuggestion);
   assert.equal(prompt.transition, first.transition);
   assert.match(prompt.instruction, /within this continuous shot/);
+});
+test('compiled execution passes only current shot action, performance, delivery and music and retains caption checks',()=>{
+  const shot={...first,action:'手将商品缓慢转动半圈',performance:'无人物出镜',delivery:'在细节两字前短暂停顿',music:'低音量轻打击乐'};
+  const prompt=JSON.parse(originalShotPrompt(shot,brief,false,nativeAudioDirection(plan,undefined,COMPILED_ORIGINAL_EXECUTION_POLICY)));
+  assert.equal(prompt.action,shot.action);assert.equal(prompt.performance,shot.performance);
+  assert.equal(prompt.audio.performanceDirection,shot.delivery);assert.equal(prompt.audio.musicSuggestion,shot.music);
+  assert.equal(prompt.executionCompilerVersion,1);assert.equal(prompt.durationSeconds,shot.durationSeconds);
+  assert.match(prompt.editorial.execution,/post-production-only/);
+  assert.equal(usesSavedCaptionPolicy(COMPILED_ORIGINAL_EXECUTION_POLICY),true);
+  assert.equal(usesSavedCaptionPolicy('saved-storyboard-native-v1'),false);
 });

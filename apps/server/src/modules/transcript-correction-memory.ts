@@ -1,8 +1,15 @@
 import type { PoolClient } from 'pg';
-import { query } from '../infrastructure/postgres.js';
+import { query,withTransaction } from '../infrastructure/postgres.js';
+import { HttpError } from '../infrastructure/http.js';
 import type { Transcript, LearnedCorrection } from '../skills/transcript-proofread/index.js';
+import { createHash } from 'node:crypto';
+import { generationExecutionToken } from '../infrastructure/generation-execution.js';
+import { assertCurrentTaskAccess } from '../infrastructure/task-access-context.js';
 
 export type MemoryProduct = { id: string; title: string; brand?: string | null };
+export function correctionCatalogFingerprint(product:MemoryProduct) {
+  return createHash('sha256').update(JSON.stringify([product.id,product.title.trim(),product.brand?.trim()??''])).digest('hex');
+}
 type Rule = { original: string; corrected: string };
 
 const claims = (text: string) => text.match(/\d+(?:[.,]\d+)*|[零〇一二三四五六七八九十百千万亿两点]+(?:元|块|毫升|厘米|毫米|克|斤|倍|个|片|件|天|年|月|日|号)|[不没无未]/g) ?? [];
@@ -69,5 +76,36 @@ export async function loadLearnedCorrections(workspaceId: string, product: Memor
     'WHERE m.workspace_id=$1 AND m.product_id=$2 GROUP BY m.original ' +
     'HAVING bool_and(m.enabled) AND count(DISTINCT m.corrected)=1 ORDER BY m.original LIMIT 200', [workspaceId, product.id]);
   const names = new Set([product.brand?.trim(), product.title.trim()]);
-  return (result?.rows ?? []).filter(rule => names.has(rule.corrected)).map(rule => ({ ...rule, productId: product.id }));
+  const automatic=await query<{id:string;original:string;corrected:string}>(
+    "SELECT min(m.id::text) AS id,m.original,min(m.corrected) AS corrected FROM reference_name_observations m WHERE m.workspace_id=$1 AND m.product_id=$2 AND m.catalog_fingerprint=$3 AND m.expires_at>now() AND NOT EXISTS(SELECT 1 FROM fission_transcript_correction_memory h WHERE h.workspace_id=m.workspace_id AND h.product_id=m.product_id AND h.original=m.original AND (NOT h.enabled OR h.corrected<>m.corrected)) GROUP BY m.original HAVING bool_and(m.enabled) AND count(DISTINCT m.source_fingerprint)>=2 AND count(DISTINCT m.corrected)=1 ORDER BY m.original LIMIT 100",
+    [workspaceId,product.id,correctionCatalogFingerprint(product)]);
+  const combined=[...(result?.rows??[]),...(automatic?.rows??[])];
+  // Conflicting human and automatic rules disable automatic adoption; no last-write-wins guessing.
+  return combined.filter(rule=>names.has(rule.corrected)&&new Set(combined.filter(other=>other.original===rule.original).map(other=>other.corrected)).size===1)
+    .filter((rule,index,all)=>all.findIndex(other=>other.original===rule.original)===index).map(rule=>({...rule,productId:product.id}));
+}
+
+export async function rememberAcousticNames(input:{workspaceId:string;taskId:string;product:MemoryProduct|null;source:Buffer;
+  before:Transcript;after:Transcript;repairs:Record<string,unknown>[];issues:{index:number;kind:string}[]}) {
+  if(!input.product||!generationExecutionToken())return;
+  const memoryProduct=input.product;
+  await assertCurrentTaskAccess();
+  const supported=new Set(input.repairs.filter(repair=>repair.eligible===true&&repair.highConfidence===true&&repair.tokensPreserved===true&&
+      input.after.segments[Number(repair.index)]?.text===repair.candidate)
+    .map(repair=>Number(repair.index)).filter(index=>!input.issues.some(issue=>issue.index===index&&issue.kind==='recognition')));
+  const before={...input.before,segments:input.before.segments.map((segment,index)=>supported.has(index)?segment:input.after.segments[index])};
+  const rules=extractConfirmedNameRules(before,input.after,input.product);
+  if(!rules.length)return;
+  await withTransaction(async client=>{
+  await assertCurrentTaskAccess();
+  const token=generationExecutionToken();
+  if(!(await client.query("SELECT 1 FROM generation_tasks WHERE id=$1 AND workspace_id=$2 AND status='running' AND execution_token=$3 FOR UPDATE",[input.taskId,input.workspaceId,token])).rowCount)
+    throw new HttpError(409,'GENERATION_EXECUTION_REPLACED');
+  const product=(await client.query("SELECT p.id,p.title,COALESCE(NULLIF(trim(p.metadata->>'brand'),''),NULLIF(trim(p.metadata->'rawCollection'->>'brand'),''),b.name) AS brand FROM products p LEFT JOIN brands b ON b.id=p.brand_id WHERE p.id=$1 AND p.workspace_id=$2 FOR SHARE OF p",[memoryProduct.id,input.workspaceId])).rows[0];
+  if(!product||correctionCatalogFingerprint(product)!==correctionCatalogFingerprint(input.product!))throw new HttpError(409,'REFERENCE_MEMORY_CATALOG_CHANGED');
+  for(const rule of rules)await client.query(
+    "INSERT INTO reference_name_observations(workspace_id,product_id,task_id,catalog_fingerprint,source_fingerprint,original,corrected,evidence) SELECT $1,$2,$3,$4,$5,$6,$7,$8::jsonb FROM generation_tasks t JOIN products p ON p.id=$2 AND p.workspace_id=$1 WHERE t.id=$3 AND t.workspace_id=$1 AND t.status='running' AND t.execution_token=$9 ON CONFLICT DO NOTHING",
+    [input.workspaceId,memoryProduct.id,input.taskId,correctionCatalogFingerprint(memoryProduct),createHash('sha256').update(input.source).digest('hex'),rule.original,rule.corrected,
+      JSON.stringify({policyVersion:1,basis:'local-acoustic+catalog+semantic',repairChunks:input.repairs.filter(repair=>supported.has(Number(repair.index))).map(repair=>repair.chunkId)}),generationExecutionToken()]);
+  });
 }

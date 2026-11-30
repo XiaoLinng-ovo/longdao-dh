@@ -1,6 +1,7 @@
 import { withTransaction } from '../infrastructure/postgres.js';
 import { getObjectStorage } from '../infrastructure/storage.js';
 import { sharedCatalogueWorkspaceId } from './product-selection/shared-catalogue.js';
+import { expireRedundantOutputCandidates } from './output-candidate-retention.js';
 
 export const resourceRetentionDays = 15;
 
@@ -11,6 +12,7 @@ export const resourceRetentionWindows = `SELECT workspace_id,user_id,resource_id
 
 /** Expire library-owned files, retaining shared catalogue originals and live consumers. */
 export async function sweepResourceRetention(limit = 100) {
+  await expireRedundantOutputCandidates(limit);
   const expired = await withTransaction(async client => {
     const screenshots=await client.query<{id:string;objectId:string}>(
       "SELECT a.id,a.storage_object_id AS \"objectId\" FROM assets a WHERE a.deleted_at IS NULL AND a.metadata->>'kind'='appeal-private' AND a.created_at<now()-interval '30 days' AND NOT EXISTS(SELECT 1 FROM appeal_attachments x JOIN generation_appeals c ON c.id=x.appeal_id WHERE x.asset_id=a.id AND (c.status NOT IN ('resolved','rejected','withdrawn') OR c.updated_at>now()-interval '30 days')) ORDER BY a.id LIMIT $1 FOR UPDATE SKIP LOCKED",[limit]);

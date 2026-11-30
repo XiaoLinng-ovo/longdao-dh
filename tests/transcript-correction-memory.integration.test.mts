@@ -2,15 +2,17 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, mock } from 'node:test';
 import { buildApp } from '../apps/server/src/app.ts';
-import { query, closeDatabase, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
+import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
 import { closeRedis } from '../apps/server/src/infrastructure/redis.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { loadLearnedCorrections } from '../apps/server/src/modules/transcript-correction-memory.ts';
+import { billingTestDatabase } from './billing-test-database.mts';
 
 test('human save -> immutable edit history -> next task correction, with isolation, reversal and disable controls', {
   skip: !process.env.DATABASE_URL, timeout: 30000,
 }, async () => {
+  const dispose=await billingTestDatabase();
   const workspaceId = randomUUID(), foreignWorkspaceId = randomUUID(), organizationId = randomUUID();
   const userId = randomUUID(), readerId = randomUUID(), productId = randomUUID(), otherProductId = randomUUID();
   const videoId = randomUUID(), assetId = randomUUID();
@@ -29,6 +31,7 @@ test('human save -> immutable edit history -> next task correction, with isolati
         await c.query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [id, id + '@verification.invalid', 'Proofreader']);
         await c.query('INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,$3)', [id, workspaceId, role]);
       }
+      await c.query('INSERT INTO platform_administrators(user_id) VALUES($1)',[userId]);
       await c.query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'platform_admin')", [userId, foreignWorkspaceId]);
       for (const id of [productId, otherProductId]) {
         await c.query('INSERT INTO products(id,workspace_id,title,metadata) VALUES($1,$2,$3,$4::jsonb)',
@@ -45,11 +48,11 @@ test('human save -> immutable edit history -> next task correction, with isolati
       assert.equal(result.statusCode, status, result.body);
       return result.json().data;
     };
-    const createAnalysis = async (text: string) => {
+    const createAnalysis = async (text: string, ownerId=userId) => {
       const taskId = randomUUID(), versionId = randomUUID();
       const transcript = { model: 'asr-fixture', text, segments: [{ start: 0, end: 2, text }] };
       await withTransaction(async c => {
-        await c.query("INSERT INTO generation_tasks(id,workspace_id,task_type,status,product_id,video_id,idempotency_key) VALUES($1,$2,'frame-analysis','succeeded',$3,$4,$5)", [taskId, workspaceId, productId, videoId, taskId]);
+        await c.query("INSERT INTO generation_tasks(id,workspace_id,task_type,status,product_id,video_id,idempotency_key,created_by) VALUES($1,$2,'frame-analysis','succeeded',$3,$4,$5,$6)", [taskId, workspaceId, productId, videoId, taskId,ownerId]);
         await c.query('INSERT INTO generation_versions(id,workspace_id,task_id,version,parameters) VALUES($1,$2,$3,1,$4::jsonb)',
           [versionId, workspaceId, taskId, JSON.stringify({ analysisEvidence: { audioAnalyzed: true, videoId, inputAssetId: assetId, durationSeconds: 10,
             asrTranscript: transcript, transcript, transcriptReviewRequired: true } })]);
@@ -61,7 +64,10 @@ test('human save -> immutable edit history -> next task correction, with isolati
       segments: [{ start: 0, end: 2, text: '三资堂的01号高光，只要19元，不掉粉' }] };
     const url = '/api/v1/fission-pipeline/transcripts/' + first.taskId;
     assert.equal((await call('GET', '/api/v1/fission-pipeline/correction-memory?productId=' + productId)).items.length, 0);
-    await call('POST', url + '/confirm', confirmation, 403, reader.token);
+    await call('POST', url + '/confirm', confirmation, 404, reader.token);
+    await call('GET', url + '/history', undefined, 404, reader.token);
+    const readerAnalysis=await createAnalysis(first.transcript.text,readerId);
+    await call('POST','/api/v1/fission-pipeline/transcripts/'+readerAnalysis.taskId+'/confirm',{...confirmation,analysisVersionId:readerAnalysis.versionId},403,reader.token);
     await call('POST', url + '/confirm', { ...confirmation, analysisVersionId: randomUUID() }, 409);
     assert.equal((await call('GET', url + '/history')).items.length, 0);
     const confirmed = await call('POST', url + '/confirm', confirmation);
@@ -118,14 +124,6 @@ test('human save -> immutable edit history -> next task correction, with isolati
     storageMock.mock.restore(); networkMock.mock.restore();
     if (searchEnabled === undefined) delete process.env.DOUBAO_SEARCH_ENABLED; else process.env.DOUBAO_SEARCH_ENABLED = searchEnabled;
     await app.close();
-    await withTransaction(async c => {
-      for (const table of ['generation_versions', 'generation_tasks', 'video_materials', 'assets', 'products', 'audit_logs', 'sessions', 'memberships']) {
-        await c.query('DELETE FROM ' + table + ' WHERE workspace_id=ANY($1::uuid[])', [[workspaceId, foreignWorkspaceId]]);
-      }
-      await c.query('DELETE FROM workspaces WHERE id=ANY($1::uuid[])', [[workspaceId, foreignWorkspaceId]]);
-      await c.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [[userId, readerId]]);
-      await c.query('DELETE FROM organizations WHERE id=$1', [organizationId]);
-    });
-    await closeRedis(); await closeDatabase();
+    await closeRedis(); await dispose();
   }
 });

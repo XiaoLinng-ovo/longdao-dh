@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, MailPlus, Pause, Play, RefreshCw, Trash2, UserCog, X } from 'lucide-react';
 import { EnterpriseAiForm } from './EnterpriseAiForm';
+import { NativeVideoDiagnosticsPanel } from '../model-config/NativeVideoDiagnosticsPanel';
 import { EnterpriseSettings, type EnterpriseInfo } from './EnterpriseSettings';
 import { useAuthSession } from '../../features/auth/auth-session';
 import { OperationProgress } from '../../components/OperationProgress';
@@ -70,7 +71,7 @@ export function EnterprisePage() {
       </section>
     </>}
     {tab==='settings'&&meta.data&&members.data&&<EnterpriseSettings key={meta.data.id} enterprise={meta.data} members={members.data.items} userId={session?.id} onSaved={async()=>{await client.invalidateQueries({queryKey:['enterprise',...scope]});}}/>}
-    {tab==='ai'&&ai.data&&<EnterpriseAiForm key={scope.join(':')} data={ai.data} onSaved={value=>client.setQueryData(['enterprise-ai',...scope],value)}/>}
+    {tab==='ai'&&ai.data&&<><EnterpriseAiForm key={scope.join(':')} data={ai.data} onSaved={value=>client.setQueryData(['enterprise-ai',...scope],value)}/><NativeVideoDiagnosticsPanel/></>}
   </div>;
 }
 

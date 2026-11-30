@@ -5,10 +5,13 @@ import { HttpError } from '../infrastructure/http.js';
 import { validateTranscript } from '../infrastructure/ai-providers/speech.js';
 import { isRecordLike } from '../workers/generation-output.js';
 import { normalizeReferenceGuidance, referenceFailureCanDegrade } from '../infrastructure/reference-guidance.js';
+import {validateSavedReferenceObservations} from '../infrastructure/reference-visual-observations.js';
+import { assessReferenceQuality } from '../infrastructure/reference-quality.js';
+import { isVerifiedSilentReference } from '../infrastructure/reference-native-audio.js';
 
 export function visualOnlyReference(value: Record<string, unknown>, code: string): Record<string, unknown> {
   const { transcript: _transcript, asrTranscript: _asr, transcriptProofread: _proofread,
-    transcriptReviewRequired: _review, noSpeech: _noSpeech, noSpeechReason: _reason, ...evidence } = value;
+    transcriptReviewRequired: _review, noSpeech: _noSpeech, noSpeechReason: _reason, sourceClaims: _claims, ...evidence } = value;
   return { ...evidence, audioAnalyzed: true, audioStatus: code === 'SPEECH_NO_SPEECH' ? 'not-detected' : 'unavailable',
     audioWarning: { code }, transcriptSource: 'unavailable', referenceCoverage: { mode: 'visual-only', omittedSegments: 0 } };
 }
@@ -32,14 +35,21 @@ export function filterFissionReferenceAudio(value: Record<string, unknown>): Rec
     return visualOnlyReference(value, 'REFERENCE_TRANSCRIPT_TIMING_INVALID');
   }
   const excluded = new Set<number>();
+  const sourceClaims: Record<string, unknown>[] = [];
   for (const issue of transcriptProofread.issues) {
     if (!isRecordLike(issue) || !Number.isInteger(issue.index) || !checked.segments[Number(issue.index)]) {
       return visualOnlyReference(value, 'REFERENCE_PROOFREAD_INVALID');
     }
-    excluded.add(Number(issue.index));
+    const index = Number(issue.index);
+    if (issue.kind === 'claim-unverified') {
+      const segment = checked.segments[index];
+      sourceClaims.push({ index, start: segment.start, end: segment.end, text: segment.text,
+        status: 'unverified', message: typeof issue.message === 'string' ? issue.message.slice(0, 500) : '' });
+    } else excluded.add(index);
   }
   const segments = checked.segments.filter((_, index) => !excluded.has(index));
   return { ...evidence, transcriptSource: 'filtered-proofread',
+    sourceClaims: sourceClaims.filter(claim => !excluded.has(Number(claim.index))),
     ...(segments.length ? { transcript: { segments, text: segments.map(s => s.text).join(' ') } } : {}),
     referenceCoverage: { mode: !segments.length ? 'visual-only' : excluded.size ? 'partial-audio' : 'audio-visual', omittedSegments: excluded.size } };
 }
@@ -53,7 +63,7 @@ export function validateReferenceAudio(evidence: unknown) {
   const duration = Number(evidence.durationSeconds);
   if (!Number.isFinite(duration) || duration <= 0) throw new HttpError(409, 'REFERENCE_DURATION_INVALID', '参考视频时长无效');
   if (evidence.noSpeech === true) {
-    if (evidence.noSpeechReason !== 'no-audio-track') throw new HttpError(409, 'REFERENCE_AUDIO_UNCERTAIN', '没有可靠的无口播依据，请重试语音识别');
+    if (evidence.noSpeechReason !== 'no-audio-track'&&!isVerifiedSilentReference(evidence)) throw new HttpError(409, 'REFERENCE_AUDIO_UNCERTAIN', '没有可靠的无口播依据，请重试语音识别');
   } else if (evidence.referenceCoverage) {
     const coverage = evidence.referenceCoverage;
     if (!isRecordLike(coverage) || !Number.isInteger(coverage.omittedSegments) || Number(coverage.omittedSegments) < 0 ||
@@ -91,6 +101,12 @@ export function validateReferenceEvidence(parameters: Record<string, unknown>) {
   catch { evidence = visualOnlyReference(raw, 'REFERENCE_AUDIO_UNAVAILABLE'); }
   const duration = Number(evidence.durationSeconds);
   const output = normalizeReferenceGuidance(parameters.aiStructuredOutput, duration);
+  const coverage=isRecordLike(output.visualCoverage)?output.visualCoverage:{};
+  if(parameters.referenceObservationVersion!==undefined||coverage.observationVersion!==undefined||output.visualObservationEvidence!==undefined){
+    if((parameters.referenceObservationVersion!==undefined&&parameters.referenceObservationVersion!==1)||coverage.observationVersion!==1)
+      throw new HttpError(409,'REFERENCE_OBSERVATION_EVIDENCE_INVALID');
+    output.shots=validateSavedReferenceObservations(output,evidence.frames);
+  }
   let segments: ReturnType<typeof validateTranscript>['segments'] = [];
   if (evidence.noSpeech !== true && isRecordLike(evidence.transcript)) {
     try { segments = validateTranscript(evidence.transcript, duration).segments; }
@@ -99,11 +115,11 @@ export function validateReferenceEvidence(parameters: Record<string, unknown>) {
   output.shots = (output.shots as Record<string, unknown>[]).map(shot => ({ ...shot,
     voiceover: segments.filter(s => s.start < Number(shot.sourceEndSeconds) && s.end > Number(shot.sourceStartSeconds)).map(s => s.text).join(' '),
   }));
-  evidence = { ...evidence, referenceAnalysis: output.referenceAnalysis };
+  evidence = { ...evidence, referenceAnalysis: output.referenceAnalysis, referenceUnderstanding: output };
   return { evidence, output };
 }
 
-export async function loadFissionReference(workspaceId: string, taskId: string, client?: PoolClient) {
+export async function loadFissionReference(workspaceId: string, taskId: string, client?: PoolClient): Promise<{ evidence: Record<string, unknown>; revision: string; method: unknown }> {
   const execute = client ? client.query.bind(client) : query;
   const result = await execute<{ id: string; parameters: Record<string, unknown> }>(`SELECT gv.id,gv.parameters
     FROM generation_versions gv JOIN generation_tasks gt ON gt.id=gv.task_id AND gt.workspace_id=gv.workspace_id
@@ -123,13 +139,15 @@ export async function loadFissionReference(workspaceId: string, taskId: string, 
     const checked = validateReferenceEvidence({ analysisEvidence: { ...(isRecordLike(savedEvidence) ? savedEvidence : {}),
       videoId: task.video_id, inputAssetId: task.input_asset_id ?? task.parameters.sourceAssetId,
       ...(!isRecordLike(savedEvidence) ? { analysisBasis: 'unavailable', durationSeconds: task.parameters.sourceVideo?.durationSeconds } : {}) }, aiStructuredOutput: output });
-    const revision = createHash('sha256').update(JSON.stringify([task.id, task.updated_at, checked.evidence])).digest('hex');
-    return { evidence: { ...checked.evidence, shotMatches: checked.output.shots, transcriptRevision: revision, machineValidated: true },
+    const { referenceUnderstanding: _understanding, ...revisionEvidence } = checked.evidence;
+    const revision = createHash('sha256').update(JSON.stringify([task.id, task.updated_at, revisionEvidence])).digest('hex');
+    const evidence = { ...checked.evidence, shotMatches: checked.output.shots, transcriptRevision: revision, machineValidated: true };
+    return { evidence: { ...evidence, referenceQuality: assessReferenceQuality(evidence) },
       revision, method: checked.output.creativeMethod };
   }
   const checked = validateReferenceEvidence(version.parameters);
-  const { referenceAnalysis: _analysis, ...revisionEvidence } = checked.evidence;
+  const { referenceAnalysis: _analysis, referenceUnderstanding: _understanding, ...revisionEvidence } = checked.evidence;
   const revision = createHash('sha256').update(JSON.stringify([version.id, revisionEvidence])).digest('hex');
   const evidence: Record<string, unknown> = { ...checked.evidence, shotMatches: checked.output.shots, transcriptRevision: revision, machineValidated: true };
-  return { evidence, revision, method: checked.output.creativeMethod };
+  return { evidence: { ...evidence, referenceQuality: assessReferenceQuality(evidence) }, revision, method: checked.output.creativeMethod };
 }

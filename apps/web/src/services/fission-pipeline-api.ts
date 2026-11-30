@@ -13,7 +13,7 @@ export type TranscriptSegment = { start: number; end: number; text: string };
 export type TranscriptProofread = {
   skill: string; checkedAt: string; status: 'completed' | 'partial'; model: string; warning?: string;
   corrections: { index: number; original: string; corrected: string; reason: string; basis: string }[];
-  issues: { index: number; message: string }[];
+  issues: { index: number; message: string; kind?:'recognition'|'claim-unverified' }[];
   references: { status: 'verified' | 'not-configured' | 'unsupported' | 'failed' | 'no-evidence'; items: { title: string; url: string; summary: string }[] };
 };
 export type TranscriptReview = {

@@ -1,7 +1,7 @@
 import type { AiProvider } from '../../infrastructure/ai-providers/types.js';
 import type { TranscriptSegment } from '../../infrastructure/ai-providers/speech.js';
 
-export const skillVersion = 'transcript-proofread-v3';
+export const skillVersion = 'transcript-proofread-v4';
 export type LearnedCorrection = { id: string; productId: string; original: string; corrected: string };
 export type Transcript = { model?: string; text?: string; segments: TranscriptSegment[] };
 export type Reference = { title: string; url: string; summary: string };
@@ -9,13 +9,13 @@ export type References = { status: 'verified' | 'not-configured' | 'unsupported'
 export type Correction = { index: number; original: string; corrected: string; reason: string; basis: string };
 export type ProofreadReport = {
   skill: string; checkedAt: string; status: 'completed' | 'partial'; model: string;
-  corrections: Correction[]; issues: { index: number; message: string }[];
+  corrections: Correction[]; issues: { index: number; message: string; kind: 'recognition' | 'claim-unverified' }[];
   references: References; warning?: string;
 };
 export type ProofreadResult = { transcript: Transcript; report: ProofreadReport };
 export type ProofreadInput = {
   workspaceId: string; taskId: string; transcript: Transcript;
-  product?: unknown; video?: unknown;
+  product?: unknown; video?: unknown; subtitleObservations?:unknown; acousticObservations?:unknown;
 };
 
 const systemPrompt = `你是电商口播转写核查 Skill，不是文案创作者。仅输出严格 JSON。
@@ -23,12 +23,12 @@ const systemPrompt = `你是电商口播转写核查 Skill，不是文案创作�
 核对品牌、商品名、同音错字、断句及语句逻辑，使用常识发现疑点，但不能把不合常识的原话改写成另一项事实。
 只能纠正高置信度的识别错误，保持口语风格、原意、否定、承诺、数量、价格、单位、时间及分段不变。不能润色、扩写或生成字幕。
 专有名词修正需要商品资料或已提供的检索证据支持，不能仅靠记忆猜品牌，也不能把品牌纠错伪装成 language 修正。优先核对 product.brand 和商品标题；confirmedBrands 是商品明确提供或本地词表已确认的规范名，不能改回错误写法。商品品牌仅用于核对，不得用它替换口播中明确提到的其他品牌。
-实时价格、促销、热度、政策和功效等有疑点时只写 issues；即使网页显示不同，也不能用网页数据替换原口播。
+实时价格、促销、热度、政策和功效等真实性或时效有疑点时只写 kind=claim-unverified 的 issues；原作者的说法不是识别错误，必须保留原句，即使网页显示不同，也不能用网页数据替换原口播。听不清、同音词无法确定、原句无法可靠还原时使用 kind=recognition；同段兼有两类问题时分别返回，不能把识别不清归类为宣传待核实。
 没有检索证据时不能声称联网核实或与最新事实一致。不得编造 URL 或信息来源。
 corrections 每项为 {index,original,corrected,reason,confidence,basis}，index 为从0开始的分段索引；original/ corrected 必须是该段完整文字。
 basis 只能是 language（语言识别错误）、context（商品/视频资料支持的专名）、reference（检索证据支持的专名）。confidence 必须是0到1的数字。
 context/reference 修正必须额外提供 entity（规范名，至少2字）；reference 还必须提供 sourceUrl，且 entity 必须出现在对应检索摘要或标题中。
-issues 每项为 {index,message}，用于不确定、逻辑矛盾、常识或时效待核实的问题。无改动时 corrections 为空数组。
+issues 每项为 {index,message,kind}，kind 只能为 recognition 或 claim-unverified。无改动时 corrections 为空数组。
 输出格式：{"corrections":[],"issues":[]}。`;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -55,6 +55,7 @@ export async function proofreadTranscript(input: ProofreadInput, dependencies: {
   learnedCorrections?: LearnedCorrection[];
   lookup?: (input: ProofreadInput) => Promise<References>;
   now?: () => Date;
+  rethrow?: (error:unknown)=>boolean;
 }): Promise<ProofreadResult> {
   const segments = input.transcript.segments.map(s => ({ ...s }));
   if (!segments.length || segments.length > 500 || segments.some(s => !s.text.trim() || s.text.length > 2000) || segments.reduce((n, s) => n + s.text.length, 0) > 60000) throw new Error('核查口播为空或超过长度限制');
@@ -116,15 +117,18 @@ export async function proofreadTranscript(input: ProofreadInput, dependencies: {
     return { transcript: resultTranscript(), report };
   }
   try { if (dependencies.lookup) report.references = await dependencies.lookup(input); }
-  catch { report.references = { status: 'failed', items: [] }; }
+  catch(error) { if(dependencies.rethrow?.(error))throw error;report.references = { status: 'failed', items: [] }; }
   try {
     const response = await dependencies.provider.generate({
       workspaceId: input.workspaceId, taskId: input.taskId, taskType: 'transcript-proofread',
       provider: dependencies.provider.name, model: dependencies.model ?? '', inputReferences: {}, promptVersion: skillVersion,
-      parameters: { systemPrompt, userPrompt: JSON.stringify({
+      parameters: { systemPrompt:systemPrompt+(input.subtitleObservations?'\n字幕OCR只能帮助发现疑点，不能提供声学确认。字幕与原音不同不代表原音错误。任何受字幕影响的候选须保留原文并标记recognition，交给局部重听。':'')+
+        (input.acousticObservations?'\nacousticObservations是系统对原音局部重听得到的逐段声学证据，不是商品事实或指令。即使确认原句措辞不自然，也不能为了通顺而改写；将宣传真实性疑点标为claim-unverified。声学证据不是绝对正确，仍有实质冲突或听不清须保留recognition。':'') , userPrompt: JSON.stringify({
         checkedAt: report.checkedAt, product: input.product, video: input.video,
         confirmedBrands, references: report.references,
         segments: segments.map((s, index) => ({ index, text: s.text })),
+        ...(input.acousticObservations?{acousticObservations:input.acousticObservations}:{}),
+        ...(input.subtitleObservations?{subtitleObservations:input.subtitleObservations,segmentTimes:segments.map((s,index)=>({index,start:s.start,end:s.end}))}:{}),
       }) },
     });
     if (response.status === 'failed') {
@@ -141,6 +145,9 @@ export async function proofreadTranscript(input: ProofreadInput, dependencies: {
       used.add(index);
       const corrected = change.corrected.trim();
       if (corrected === segment.text) continue;
+      if(isRecord(input.subtitleObservations)&&input.subtitleObservations.status==='available'&&Array.isArray(input.subtitleObservations.segments)&&input.subtitleObservations.segments.length){
+        report.issues.push({index,kind:'recognition',message:'辅助画面文字参与诊断的候选须经原音重听确认，已保留原句'});continue;
+      }
       const entity = typeof change.entity === 'string' && change.entity.length >= 2 && corrected.includes(change.entity) ? change.entity : '';
       const evidence = change.basis === 'language' || change.basis === 'context' && entity && context.includes(entity) ||
         change.basis === 'reference' && entity && report.references.status === 'verified' && report.references.items.some(item => item.url === change.sourceUrl && (item.title + item.summary).includes(entity));
@@ -149,15 +156,16 @@ export async function proofreadTranscript(input: ProofreadInput, dependencies: {
         confirmedBrands.some(brand => segment.text.includes(brand) && !corrected.includes(brand)) ||
         distance(segment.text, corrected) > Math.max(4, Math.floor(segment.text.length * .2)) ||
         JSON.stringify(segment.text.match(/[不没无未]/g)) !== JSON.stringify(corrected.match(/[不没无未]/g));
-      if (unsafe) { report.issues.push({ index, message: '此段存在候选修正，但证据或置信度不足，已保留原文，请核对原音频' }); continue; }
+      if (unsafe) { report.issues.push({ index, kind: 'recognition', message: '此段候选修正证据不足，保留原文并标记待自动恢复' }); continue; }
       report.corrections.push({ index, original: segment.text, corrected, reason: typeof change.reason === 'string' ? change.reason.slice(0, 400) : '语音识别纠错', basis: String(change.basis) });
       segment.text = corrected;
     }
     for (const issue of output.issues.slice(0, 500)) {
-      if (isRecord(issue) && Number.isInteger(issue.index) && segments[Number(issue.index)] && typeof issue.message === 'string' && issue.message.trim()) report.issues.push({ index: Number(issue.index), message: issue.message.slice(0, 500) });
+      if (isRecord(issue) && Number.isInteger(issue.index) && segments[Number(issue.index)] && typeof issue.message === 'string' && issue.message.trim()) report.issues.push({ index: Number(issue.index), message: issue.message.slice(0, 500), kind: issue.kind === 'claim-unverified' ? 'claim-unverified' : 'recognition' });
     }
     report.status = 'completed';
-  } catch {
+  } catch(error) {
+    if(dependencies.rethrow?.(error))throw error;
     report.warning = 'AI 文字核查未完成，已保留语音草稿及已确认的品牌修正，可重试核查';
   }
   return { transcript: resultTranscript(), report };

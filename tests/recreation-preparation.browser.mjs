@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 
 const origin = process.env.RECREATION_UI_URL ?? 'http://127.0.0.1:5173';
+const layoutOnly = process.env.RECREATION_PREP_LAYOUT_ONLY === '1';
 const output = process.env.RECREATION_REPORT_DIR
   ? new URL('browser-preparation/', pathToFileURL(process.env.RECREATION_REPORT_DIR + '/'))
   : new URL('../artifacts/recreation-preparation/', import.meta.url);
@@ -69,10 +70,22 @@ try {
         else if (pathname === '/api/v1/video-downloads/active') data = null;
         await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ data, error: null }) });
       });
-      await page.goto(origin + '/recreation');
+      await page.goto(origin + (layoutOnly ? '/recreation/sessions/' + sessionId : '/recreation'));
       await page.waitForURL('**/recreation/sessions/' + sessionId);
       const imageInput = page.getByLabel('上传复刻参考图', { exact: true });
+      await imageInput.waitFor({state:'attached'});
       await page.waitForFunction(() => !document.querySelector('input[aria-label="上传复刻参考图"]')?.disabled);
+      const cards=page.locator('.recreation-prep-action');
+      assert.equal(await cards.count(),2);
+      const cardLayout=await cards.evaluateAll(elements=>elements.map(element=>{
+        const rect=element.getBoundingClientRect(),style=getComputedStyle(element);
+        return{x:rect.x,y:rect.y,width:rect.width,height:rect.height,background:style.backgroundColor,border:style.borderTopWidth,radius:style.borderRadius};
+      }));
+      assert.ok(cardLayout.every(card=>card.background==='rgb(255, 255, 255)'&&card.border==='1px'&&card.radius==='8px'));
+      if(width===1440){assert.ok(Math.abs(cardLayout[0].y-cardLayout[1].y)<2);assert.ok(cardLayout[1].x>cardLayout[0].x+cardLayout[0].width);}
+      else assert.ok(cardLayout[1].y>=cardLayout[0].y+cardLayout[0].height);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+      await page.screenshot({path:fileURLToPath(new URL('empty-'+width+'.png',output)),fullPage:true});
       assert.equal(await page.getByRole('button', { name: '继续创作', exact: true }).isDisabled(), true);
       await imageInput.setInputFiles({ name: 'reference.png', mimeType: 'image/png', buffer: image });
       await page.getByAltText('复刻参考图 1', { exact: true }).waitFor();
@@ -87,7 +100,7 @@ try {
       assert.equal(calls.some(call => call.pathname.includes('/fission-batches')), false);
       await page.reload();
       await page.getByRole('heading', { name: '素材已就绪', exact: true }).waitFor();
-      assert.equal(creates, 1);
+      assert.equal(creates, layoutOnly ? 0 : 1);
       await page.getByRole('button', { name: '从素材库选择', exact: true }).click();
       await page.getByRole('button', { name: '打开素材库', exact: true }).waitFor();
       assert.ok(page.url().endsWith('/recreation/sessions/' + sessionId));
@@ -97,6 +110,11 @@ try {
       await page.screenshot({ path: fileURLToPath(new URL('ready-' + width + '.png', output)), fullPage: true });
       await page.getByRole('button', { name: '继续创作', exact: true }).scrollIntoViewIfNeeded();
       await page.screenshot({ path: fileURLToPath(new URL('ready-actions-' + width + '.png', output)), fullPage: true });
+      if(layoutOnly){
+        assert.deepEqual(paidRequests,[]);assert.deepEqual(errors,[]);
+        console.log('PASS recreation material cards '+width+': empty/ready states, responsive geometry, upload and rights flow, no overflow or paid requests');
+        continue;
+      }
       await page.getByRole('button', { name: '继续创作', exact: true }).click();
       await page.waitForURL('**/recreation/content-fission/batches/' + batchId);
       assert.equal(await page.locator('.flow-bar .flow-step.active').textContent(), '3裂变生成');

@@ -2,10 +2,75 @@ import assert from 'node:assert/strict';
 import { createServer, type RequestListener } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { generateOriginalClip, VideoProviderError } from '../apps/server/src/infrastructure/ai-providers/video.ts';
+import { validVideoQuoteEvidence, videoQuoteEvidence } from '../apps/server/src/infrastructure/ai-providers/video-quote-evidence.ts';
 
 const mp4 = Buffer.alloc(128);
 mp4.write('ftyp', 4);
 const reference = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j4ZkAAAAASUVORK5CYII=', 'base64');
+
+test('quote currency and explicit zero are observed without estimating or normalizing',()=>{
+  const request={model:'seedance-2.0-mini',operation:'image-to-video',resolution:'720p',duration_seconds:5};
+  for(const currency of [undefined,'usd',' USD','US','USD\n',123]) {
+    const value=videoQuoteEvidence({pricing_version:'fixture',amount:'0',currency},request);
+    assert.equal(value.monetaryStatus,'unavailable');assert.equal(value.amount,null);assert.equal(value.currency,null);
+  }
+  const zero=videoQuoteEvidence({pricing_version:'fixture',amount:'0.000',currency:'USD'},request);
+  assert.equal(zero.amount,'0.000');assert.equal(zero.monetaryStatus,'observed');assert.equal(validVideoQuoteEvidence(zero),true);
+  assert.equal(validVideoQuoteEvidence({...zero,expiresAt:'invalid'}),false);
+  assert.equal(validVideoQuoteEvidence({...zero,monetaryStatus:'settled'}),false);
+});
+
+test('quote evidence persists exact decimal strings before submission without opaque secrets', async t => {
+  const order: string[] = [];
+  await fixture(t, (req,res) => {
+    req.resume(); order.push(req.method === 'POST' ? 'submit' : 'download');
+    if (req.method === 'POST') res.end(JSON.stringify({id:'quoted-job',status:'completed',seconds:5})); else res.end(mp4);
+  }, async input => {
+    await generateOriginalClip({...input,onQuoteEvidence:async evidence => {
+      order.push('persist'); assert.equal(validVideoQuoteEvidence(evidence),true);
+      assert.equal(evidence.amount,'0.050000000001'); assert.equal(evidence.currency,'USD');
+      assert.equal(evidence.kind,'observed-quote-only'); assert.equal(evidence.monetaryStatus,'observed');
+      assert.deepEqual(evidence.request,{model:'seedance-2.0-mini',operation:'image-to-video',resolution:'720p',duration_seconds:5});
+      const serialized=JSON.stringify(evidence);
+      for(const secret of ['private-fixture-key','sensitive-quote-token','sensitive-pricing-version','Product advertising scene','unit_price']) assert.ok(!serialized.includes(secret));
+      assert.equal(validVideoQuoteEvidence({...evidence,quote_token:'secret'}),false);
+    },onSubmitting:async()=>{order.push('submitting');}});
+  }, (req,res)=>{req.resume();res.end(JSON.stringify({pricing_version:'sensitive-pricing-version',quote_token:'sensitive-quote-token',
+    amount:'0.050000000001',currency:'USD',unit_price:'999',billing_mode:'per_second'}));});
+  assert.deepEqual(order,['persist','submitting','submit','download']);
+});
+
+for(const amount of [undefined,0.05,'1e-2','-1','01.00','NaN','0.05\n','9'.repeat(16),'0.'+'1'.repeat(13)]) {
+  test('ambiguous quote amount is unavailable, never synthesized: '+String(amount),async t=>{
+    await fixture(t,(req,res)=>{req.resume();if(req.method==='POST')res.end(JSON.stringify({id:'unknown-price',status:'completed'}));else res.end(mp4);},
+      async input=>{await generateOriginalClip({...input,onQuoteEvidence:async evidence=>{
+        assert.equal(validVideoQuoteEvidence(evidence),true);assert.equal(evidence.monetaryStatus,'unavailable');
+        assert.equal(evidence.amount,null);assert.equal(evidence.currency,null);
+      }});},(req,res)=>{req.resume();res.end(JSON.stringify({pricing_version:'fixture',amount,currency:'USD'}));});
+  });
+}
+
+test('quote journal failure prevents submission and does not retry pricing',async t=>{
+  let quotes=0,creates=0;
+  await fixture(t,(req,res)=>{creates++;req.resume();res.end('{}');},async input=>{
+    await assert.rejects(generateOriginalClip({...input,onQuoteEvidence:async()=>{throw new Error('JOURNAL_UNAVAILABLE');}}),/JOURNAL_UNAVAILABLE/);
+  },(req,res)=>{quotes++;req.resume();res.end(JSON.stringify({pricing_version:'fixture',amount:'0',currency:'USD'}));});
+  assert.equal(quotes,1);assert.equal(creates,0);
+});
+
+test('unrepresentable expiry fails before journal persistence or paid submission',async t=>{
+  let creates=0;
+  await fixture(t,(req,res)=>{creates++;req.resume();res.end('{}');},async input=>{
+    await assert.rejects(generateOriginalClip({...input,onQuoteEvidence:async()=>assert.fail('invalid quote must not be persisted')}),
+      error=>error instanceof VideoProviderError&&error.code==='VIDEO_PRICING_INVALID');
+  },(req,res)=>{req.resume();res.end(JSON.stringify({pricing_version:'fixture',expires_at:Number.MAX_VALUE}));});
+  assert.equal(creates,0);
+});
+
+test('paid recovery never calls the quote journal',async t=>{
+  await fixture(t,(req,res)=>{req.resume();assert.equal(req.method,'GET');if(req.url?.endsWith('/content'))res.end(mp4);else res.end(JSON.stringify({id:'paid-job',status:'completed'}));},
+    async input=>{await generateOriginalClip({...input,existingJobId:'paid-job',onQuoteEvidence:async()=>assert.fail('recovery must not quote')});},()=>assert.fail('no new quote'));
+});
 
 async function fixture(t: TestContext, handler: RequestListener, run: (input: Parameters<typeof generateOriginalClip>[0]) => Promise<void>, quoteHandler?: RequestListener) {
   const server = createServer((req, res) => {

@@ -161,7 +161,7 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
       "SELECT a.bucket, a.object_key AS \"objectKey\", a.mime_type AS \"mimeType\", a.byte_size AS \"byteSize\" " +
       "FROM video_materials v JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id " +
       "WHERE v.workspace_id=$1 AND (v.id::text=$2 OR v.metadata->>'originalSourceId'=$2) " +
-      "AND v.metadata->>'archivedAt' IS NULL AND a.status='ready' AND a.deleted_at IS NULL " +
+      "AND v.metadata->>'archivedAt' IS NULL AND a.status='ready' AND a.deleted_at IS NULL AND " + publicAssetDeliverySql('a') + " " +
       "AND a.byte_size>0 AND a.mime_type LIKE 'video/%' AND ($3::uuid IS NULL OR v.id=$3) " +
       "ORDER BY (v.id::text=$2) DESC, v.created_at DESC LIMIT 1",
       [sharedVideo?.workspaceId ?? user.workspaceId, request.params.id, sharedVideo?.id ?? null]);
@@ -305,13 +305,14 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
     const outcome = await withTransaction(async (client) => {
       const commit=async()=>{
       await assertVideoAssetAvailable(client, user.workspaceId, body.assetId);
+      const measured=Number((await client.query<{duration:string|null}>('SELECT duration_seconds AS duration FROM assets WHERE workspace_id=$1 AND id=$2 FOR SHARE',[user.workspaceId,body.assetId])).rows[0]?.duration);
       if (body.productId) {
         const product = await client.query("SELECT 1 FROM products WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE", [user.workspaceId, body.productId]);
         if (!product.rowCount) throw new HttpError(404, 'PRODUCT_NOT_FOUND');
       }
       const result = await client.query(`INSERT INTO video_materials (workspace_id, asset_id, product_id, title, source_platform, creator_name, views, conversion_rate, duration_seconds, metadata)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) RETURNING ${fields}`,
-        [user.workspaceId, body.assetId, body.productId ?? null, body.title.trim(), body.sourcePlatform ?? null, body.creatorName ?? null, body.views ?? 0, body.conversionRate ?? 0, body.durationSeconds ?? 0, JSON.stringify(body.metadata ?? {})]);
+        [user.workspaceId, body.assetId, body.productId ?? null, body.title.trim(), body.sourcePlatform ?? null, body.creatorName ?? null, body.views ?? 0, body.conversionRate ?? 0, Number.isFinite(measured)&&measured>0?Math.ceil(measured):body.durationSeconds??0, JSON.stringify(body.metadata ?? {})]);
       const material = result.rows[0];
       await audit(client, user.workspaceId, user.id, 'video_material.create', 'video_material', material.id, request.requestId);
       const resourceId = await archiveMaterial(client, { workspaceId: user.workspaceId, userId: user.id, type: 'upload', sourceId: body.assetId, restore: true }, material.id);
@@ -511,3 +512,4 @@ export async function registerVideoMaterialRoutes(app: FastifyInstance) {
     });
   }
 }
+import { publicAssetDeliverySql } from './output-delivery-policy.js';

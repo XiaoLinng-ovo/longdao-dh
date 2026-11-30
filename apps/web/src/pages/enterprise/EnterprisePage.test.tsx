@@ -3,10 +3,21 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { EnterprisePage } from './EnterprisePage';
 import { enterpriseRequest } from '../../services/enterprise-api';
+import { referenceQualitySettingsApi } from '../../services/reference-quality-settings-api';
+import { setRequestIdentity } from '../../services/request-identity';
 
-vi.mock('../../features/auth/auth-session',()=>({useAuthSession:()=>({session:{id:'admin',workspaceId:'workspace',role:'tenant_admin'}})}));
+vi.mock('../../features/auth/auth-session',()=>{
+  const session={id:'admin',workspaceId:'workspace',role:'tenant_admin'};
+  return {useAuthSession:()=>({session}),useOptionalAuthSession:()=>({session})};
+});
 vi.mock('../../services/enterprise-api',async original=>({...await original<typeof import('../../services/enterprise-api')>(),enterpriseRequest:vi.fn()}));
-beforeEach(()=>vi.resetAllMocks());
+vi.mock('../../services/reference-quality-settings-api',()=>({referenceQualitySettingsApi:{nativeVideo:vi.fn()}}));
+beforeEach(()=>{
+  vi.resetAllMocks();setRequestIdentity(undefined);
+  vi.mocked(referenceQualitySettingsApi.nativeVideo).mockResolvedValue({version:1,generatedAt:new Date().toISOString(),workspaceId:'workspace',status:'not-configured',enabled:false,revision:0,validUntil:null,
+    protocol:'dashscope-video-url-v1',evidenceRecorded:false,evidenceAuthenticityVerified:false,continuousMotionVerified:false,automaticEnrollment:false,writeAvailable:false,
+    limits:{proxyFps:8,sampleFps:2,maxClipSeconds:60,maxClipBytes:8388608}});
+});
 
 it('creates without email and restores pending invitation after remount',async()=>{
   const invitation={id:'invite',email:null,role:'brand_operator',code:'a'.repeat(43),expiresAt:new Date(Date.now()+72*3600000).toISOString()};
@@ -41,8 +52,15 @@ it('shows members, AI and enterprise settings without requesting enterprise usag
   expect(screen.getAllByRole('tab')).toHaveLength(3);
   expect(screen.getByRole('tab',{name:'企业设置'})).toBeInTheDocument();
   expect(screen.queryByRole('tab',{name:'用量与审计'})).not.toBeInTheDocument();
+  expect(referenceQualitySettingsApi.nativeVideo).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('tab',{name:'AI 配置'}));
   await screen.findByRole('button',{name:'新增配置'});
+  const diagnostics=await screen.findByRole('region',{name:'当前工作空间视频语义诊断'});
+  expect(await screen.findByText('未配置')).toBeInTheDocument();
+  expect(diagnostics.querySelectorAll('button')).toHaveLength(1);expect(diagnostics.querySelectorAll('input')).toHaveLength(0);
+  expect(referenceQualitySettingsApi.nativeVideo).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('tab',{name:'成员管理'}));
+  expect(screen.queryByRole('region',{name:'当前工作空间视频语义诊断'})).not.toBeInTheDocument();
   expect(vi.mocked(enterpriseRequest).mock.calls.some(([path])=>path==='enterprise/usage')).toBe(false);
   view.unmount();client.clear();
 });

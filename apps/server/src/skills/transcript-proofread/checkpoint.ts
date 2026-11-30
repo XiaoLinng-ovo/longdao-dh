@@ -3,9 +3,13 @@ import { skillVersion, type ProofreadInput, type ProofreadResult, type LearnedCo
 
 const record = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
-export function proofreadBinding(input: ProofreadInput, model: string, configName: string, corrections: LearnedCorrection[]): string {
-  return createHash('sha256').update(JSON.stringify({ skillVersion, workspaceId: input.workspaceId, model, configName,
-    transcript: input.transcript, product: input.product, video: input.video, corrections })).digest('hex');
+export function proofreadBinding(input: ProofreadInput, model: string, configName: string, corrections: LearnedCorrection[],stable=false): string {
+  const value={ skillVersion, workspaceId: input.workspaceId, model, configName,
+    transcript: input.transcript, product: input.product, video: input.video, corrections,
+    ...(input.subtitleObservations?{subtitleObservations:input.subtitleObservations}:{}),
+    ...(input.acousticObservations?{acousticObservations:input.acousticObservations}:{}) };
+  const canonical=(v:unknown):unknown=>Array.isArray(v)?v.map(canonical):record(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([key,item])=>[key,canonical(item)])):v;
+  return createHash('sha256').update(JSON.stringify(stable?canonical(value):value)).digest('hex');
 }
 
 export function restoreProofreadCheckpoint(value: unknown, binding: string, input: ProofreadInput): ProofreadResult | null {

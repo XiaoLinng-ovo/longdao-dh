@@ -150,7 +150,7 @@ test('读取模型响应中断时保留已收到的 HTTP 状态和底层错误�
 });
 
 for (const recover of [false, true]) {
-  test(`模型 503 ${recover ? '短暂故障重试后恢复' : '重试耗尽后给出模型与设置入口'}`, async () => {
+  test(`模型 503 ${recover ? '短暂故障重试后恢复' : '重试耗尽后提示企业管理员检查专属配置'}`, async () => {
     let attempts = 0;
     const server = http.createServer((req, res) => {
       req.resume();
@@ -182,7 +182,7 @@ for (const recover of [false, true]) {
       } else {
         assert.equal(result.metadata?.errorCode, 'AI_PROVIDER_RETRYABLE_ERROR');
         assert.equal(result.metadata?.httpStatus, 503);
-        assert.match(String(result.metadata?.errorMessage), /vision-fixture.*HTTP 503.*3 次.*设置.*默认模型/);
+        assert.match(String(result.metadata?.errorMessage), /vision-fixture.*HTTP 503.*3 次.*企业管理员.*企业 AI 配置/);
         assert.ok(!String(result.metadata?.errorMessage).includes('test-secret'));
       }
     } finally {

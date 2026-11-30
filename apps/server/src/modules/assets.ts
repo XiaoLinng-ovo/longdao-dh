@@ -3,7 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import { assertAssetNotGenerating } from './generation-input-snapshot.js';
 import { archiveAsset } from './resource-center-service.js';
 import {recordVideoFingerprint,joinPersonalVideoGroup} from './resource-video-identity.js';
-import {MAX_VIDEO_BYTES} from '../infrastructure/video-ingest.js';
+import {MAX_VIDEO_BYTES,inspectVideoFile} from '../infrastructure/video-ingest.js';
+import {VideoToolError} from '../infrastructure/video-validator-environment.js';
 import { saveImageUpload } from './image-upload.js';
 import { commitUploadAttempt,replayUploadAttempt,uploadAttemptId,type UploadAttempt } from './resource-upload-attempt.js';
 import { joinPersonalImageGroup } from './image-identity.js';
@@ -145,7 +146,7 @@ async function registerUploadedAsset(workspaceId: string, userId: string, body: 
 export async function registerAssetRoutes(app: FastifyInstance) {
   app.addHook('preHandler',async request=>{
     const match=/^\/api\/v1\/assets\/([a-f0-9-]{36})(?:\/|$)/i.exec(request.url.split('?')[0]);
-    if(match&&(await query("SELECT 1 FROM assets WHERE id=$1 AND metadata->>'kind'='appeal-private'",[match[1]]))?.rowCount)throw new HttpError(404,'ASSET_NOT_FOUND');
+    if(match&&(await query("SELECT 1 FROM assets WHERE id=$1 AND (metadata->>'kind'='appeal-private' OR NOT ("+publicAssetDeliverySql('assets')+"))",[match[1]]))?.rowCount)throw new HttpError(404,'ASSET_NOT_FOUND');
   });
   app.addContentTypeParser(imageTypes, { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
 
@@ -214,12 +215,21 @@ export async function registerAssetRoutes(app: FastifyInstance) {
     }
     else if (!await storage.checkObject(body.bucket, body.objectKey).catch((error: unknown) => { throw storageOperationError(error); })) throw new HttpError(409, 'ASSET_OBJECT_NOT_READY', '文件未上传成功，不能登记为可用素材');
     let videoBytes:Buffer|undefined;
+    let verifiedBody=body;
     if(body.assetType==='video'){
       if(body.byteSize>MAX_VIDEO_BYTES)throw new HttpError(413,'VIDEO_TOO_LARGE','视频不能超过 250MB');
       videoBytes=await storage.readObject(body.bucket,body.objectKey,MAX_VIDEO_BYTES).catch((error:unknown)=>{throw storageOperationError(error);});
       if(!videoBytes.length||videoBytes.length!==body.byteSize)throw new HttpError(409,'ASSET_OBJECT_NOT_READY','视频未完整上传');
+      try{
+        // Uploaded objects are immutable: inspect exact bytes, never transcode behind the saved key.
+        const media=await inspectVideoFile(videoBytes,{requireCompatible:true});
+        verifiedBody={...body,durationSeconds:media.durationSeconds,width:media.width,height:media.height,checksum:media.checksum};
+      }catch(error){
+        if(error instanceof VideoToolError)throw new HttpError(503,error.code,'视频校验工具暂不可用，请稍后重试登记');
+        throw new HttpError(400,'VIDEO_MEDIA_INVALID','视频不能完整解码、超过10分钟或4096分辨率，或不是兼容MP4/H.264/AAC；请检查后重新上传');
+      }
     }
-    const outcome = await registerUploadedAsset(user.workspaceId, user.id, body, request.requestId,attempt,videoBytes);
+    const outcome = await registerUploadedAsset(user.workspaceId, user.id, verifiedBody, request.requestId,attempt,videoBytes);
     reply.code(201);
     return ok(request, outcome);
   });
@@ -229,8 +239,8 @@ export async function registerAssetRoutes(app: FastifyInstance) {
     const { page = 1, pageSize = 20 } = request.query;
     const result = await withTransaction(async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const count = await client.query("SELECT count(*) FROM assets WHERE workspace_id=$1 AND deleted_at IS NULL AND COALESCE(metadata->>'kind','')<>'appeal-private'" + ' AND ' + creationAssetAccess('assets', '$2', false), [user.workspaceId, user.id]);
-      const rows = await client.query(`SELECT ${assetFields} FROM assets WHERE workspace_id=$1 AND deleted_at IS NULL AND COALESCE(metadata->>'kind','')<>'appeal-private' AND ${creationAssetAccess('assets', '$2', false)} ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`, [user.workspaceId, user.id, pageSize, (page - 1) * pageSize]);
+      const count = await client.query("SELECT count(*) FROM assets WHERE workspace_id=$1 AND deleted_at IS NULL AND COALESCE(metadata->>'kind','')<>'appeal-private'" + ' AND ' + publicAssetDeliverySql('assets') + ' AND ' + creationAssetAccess('assets', '$2', false), [user.workspaceId, user.id]);
+      const rows = await client.query(`SELECT ${assetFields} FROM assets WHERE workspace_id=$1 AND deleted_at IS NULL AND COALESCE(metadata->>'kind','')<>'appeal-private' AND ${publicAssetDeliverySql('assets')} AND ${creationAssetAccess('assets', '$2', false)} ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`, [user.workspaceId, user.id, pageSize, (page - 1) * pageSize]);
       return pageResult(rows.rows, Number(count.rows[0].count), page, pageSize);
     });
     return ok(request, result);
@@ -240,7 +250,7 @@ export async function registerAssetRoutes(app: FastifyInstance) {
     const user = await workspaceUser(request);
     const result = await query<PreviewObject>(
       `SELECT bucket, object_key AS "objectKey", mime_type AS "mimeType", byte_size AS "byteSize"
-        FROM assets WHERE id=$1 AND workspace_id=$2 AND status='ready' AND deleted_at IS NULL AND byte_size>0`,
+        FROM assets WHERE ${publicAssetDeliverySql('assets')} AND id=$1 AND workspace_id=$2 AND status='ready' AND deleted_at IS NULL AND byte_size>0`,
       [request.params.id, user.workspaceId]);
     if (!result?.rows[0]) throw new HttpError(404, 'ASSET_NOT_FOUND');
     return sendMediaPreview(request, reply, result.rows[0]);
@@ -249,7 +259,7 @@ export async function registerAssetRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>('/api/v1/assets/:id/download-url', { schema: { params: idParams } }, async (request, reply) => {
     const user = await workspaceUser(request);
     const result = await query<{ id: string; workspace_id: string; bucket: string; object_key: string }>(
-      `SELECT id, workspace_id, bucket, object_key FROM assets WHERE id=$1 AND workspace_id=$2 AND status='ready' AND deleted_at IS NULL`,
+      `SELECT id, workspace_id, bucket, object_key FROM assets WHERE ${publicAssetDeliverySql('assets')} AND id=$1 AND workspace_id=$2 AND status='ready' AND deleted_at IS NULL`,
       [request.params.id, user.workspaceId]);
     if (!result?.rows[0]) throw new HttpError(404, 'ASSET_NOT_FOUND');
     try {
@@ -349,3 +359,4 @@ export async function registerAssetRoutes(app: FastifyInstance) {
     return ok(request, asset);
   });
 }
+import { publicAssetDeliverySql } from './output-delivery-policy.js';

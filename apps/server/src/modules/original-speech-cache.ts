@@ -4,6 +4,7 @@ import {getObjectStorage} from '../infrastructure/storage.js';
 import {synthesizeSpeech,type SpeechConfig} from '../infrastructure/ai-providers/speech.js';
 import {cachedOriginalSpeech,inspectOriginalSpeech,originalSpeechFingerprint,speechSha256,validateSpeechBytes,type OriginalSpeechStore,type PreparedOriginalSpeech} from '../infrastructure/original-speech.js';
 import {withMediaTaskProgress} from '../infrastructure/media-task-progress.js';
+import {isFissionSpeechNotDispatched} from './fission-speech-spend-dispatch.js';
 
 type CacheRow={id:string;status:string;checksum:string|null;byteSize:string;durationSeconds:number|null;metadata:Record<string,unknown>};
 export async function originalSpeechCache(input:{workspaceId:string;taskId:string;cacheTaskId?:string;config:SpeechConfig;language:string;onProgress:()=>Promise<void>}) {
@@ -26,8 +27,11 @@ export async function originalSpeechCache(input:{workspaceId:string;taskId:strin
         if(prior.some(row=>row.storage_provider!==storage.storageProvider||row.bucket!==storage.defaultBucket||row.deleted_at))throw cacheInvalid();
         const created=await query('INSERT INTO assets(workspace_id,storage_provider,bucket,object_key,asset_type,mime_type,byte_size,status,metadata) '+
           "VALUES($1,$2,$3,$4,'audio','audio/wav',0,'pending',$5::jsonb) ON CONFLICT(workspace_id,storage_object_id) WHERE deleted_at IS NULL DO NOTHING RETURNING id",
-          [input.workspaceId,storage.storageProvider,storage.defaultBucket,key,JSON.stringify({kind:'ai-original-speech',generationTaskId:owner,fingerprint,version:1})]);
+          [input.workspaceId,storage.storageProvider,storage.defaultBucket,key,JSON.stringify({kind:'ai-original-speech',generationTaskId:owner,fingerprint,version:1,speechDispatchTaskId:input.taskId,language:input.language,targetSeconds:seconds})]);
         if(created?.rowCount)return 'claimed';
+        const reclaimed=await query("UPDATE assets SET metadata=(metadata-'speechNotDispatched')||jsonb_build_object('speechDispatchTaskId',$5::text),updated_at=now() WHERE workspace_id=$1 AND storage_provider=$2 AND bucket=$3 AND object_key=$4 AND status='pending' AND deleted_at IS NULL AND metadata->>'fingerprint'=$6 AND metadata->>'speechNotDispatched'='true' RETURNING id",
+          [input.workspaceId,storage.storageProvider,storage.defaultBucket,key,input.taskId,fingerprint]);
+        if(reclaimed?.rowCount)return 'claimed';
         return (await find())?.status==='ready'?'ready':'uncertain';
       },
       read:async()=>{
@@ -54,7 +58,14 @@ export async function originalSpeechCache(input:{workspaceId:string;taskId:strin
   };
   return {
     prepare:(text:string,seconds:number)=>cachedOriginalSpeech({store:storeFor(text,seconds),
-      synthesize:()=>withMediaTaskProgress(input.onProgress,signal=>synthesizeSpeech(input.config,text,signal)),
+      synthesize:async()=>{
+        const fingerprint=originalSpeechFingerprint(input.config,text,input.language,seconds);
+        try{return await withMediaTaskProgress(input.onProgress,signal=>synthesizeSpeech(input.config,text,signal,{requestKey:fingerprint}));}
+        catch(error){
+          if(isFissionSpeechNotDispatched(error))await query("UPDATE assets SET metadata=metadata||'{\"speechNotDispatched\":true}'::jsonb WHERE workspace_id=$1 AND status='pending' AND deleted_at IS NULL AND metadata->>'kind'='ai-original-speech' AND metadata->>'fingerprint'=$2 AND metadata->>'generationTaskId'=$3 AND metadata->>'speechDispatchTaskId'=$4",[input.workspaceId,fingerprint,owner,input.taskId]);
+          throw error;
+        }
+      },
       inspect:bytes=>inspectOriginalSpeech(bytes,input.onProgress)}),
     read:(text:string,seconds:number)=>storeFor(text,seconds).read(),
   };

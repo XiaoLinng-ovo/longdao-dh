@@ -1,5 +1,6 @@
 import { PageHeader } from '../../components/PageHeader';
 import { AiModelConfigSection } from '../workspace-members/AiModelConfigSection';
+import { ReferenceQualitySettingsPanel } from './ReferenceQualitySettingsPanel';
 
 /**
  * 单超级管理员模式下的平台模型配置入口。
@@ -19,6 +20,7 @@ export function ModelConfigPage() {
         </div>
       </section>
       <AiModelConfigSection />
+      <ReferenceQualitySettingsPanel />
     </div>
   );
 }

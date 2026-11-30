@@ -18,7 +18,7 @@ import { fallbackRecreationOptions, sameRecreationOptions } from './recreation-o
 type Props = {
   item:FissionBatchItem; recreationSessionId?:string; productBriefPath?:string; material?:VideoMaterial; sourceLoading:boolean; sourceError:string;
   busy:boolean; onDirtyChange:(dirty:boolean)=>void; onDraftChange:(draft:Partial<PersistedFission>)=>void;
-  onProductSaved:()=>void; onCreate:()=>void; onGenerate:()=>void; onConfirm:()=>void; onCountChange:(count:number)=>void;
+  onProductSaved:()=>void|Promise<void>; onCreate:()=>void; onGenerate:()=>void; onConfirm:()=>void; onCountChange:(count:number)=>void;
   notify:(message:string)=>void;
   onSaveStoryboard?:(detail:StoryboardDetail)=>Promise<StoryboardSaveResult>;
   paused?:boolean; progressStale?:boolean;

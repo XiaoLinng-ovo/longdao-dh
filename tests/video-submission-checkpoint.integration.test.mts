@@ -6,6 +6,7 @@ import { billingTestDatabase } from './billing-test-database.mts';
 import { query } from '../apps/server/src/infrastructure/postgres.ts';
 import { originalShot } from '../apps/server/src/modules/original-shot-service.ts';
 import { VideoProviderError } from '../apps/server/src/infrastructure/ai-providers/video.ts';
+import { startShotSubmission } from '../apps/server/src/modules/original-shot-attempts.ts';
 
 test('shot checkpoints distinguish explicit no-dispatch rejections from uncertain submissions', { skip: !process.env.DATABASE_URL, timeout: 120000 }, async () => {
   const restoreDatabase = await billingTestDatabase();
@@ -99,10 +100,12 @@ test('Seedance checkpoint lifecycle keeps quotes, paid jobs and local billing in
     const organizationId = randomUUID(), workspaceId = randomUUID();
     await query('INSERT INTO organizations(id,name) VALUES($1,$2)', [organizationId, 'Seedance fixture']);
     await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspaceId, organizationId, 'Seedance fixture']);
-    for (const scenario of ['quote-http-error', 'quote-invalid-parameter', 'invalid-quote', 'invalid-reference', 'stopped-before-submit', 'rejected', 'uncertain', 'duration-mismatch', 'cancelled', 'failed']) {
+    for (const scenario of ['quote-http-error', 'quote-invalid-parameter', 'invalid-quote', 'invalid-reference', 'unsupported-policy', 'legacy-no-journal', 'stopped-before-submit', 'competing-submission', 'rejected', 'uncertain', 'duration-mismatch', 'cancelled', 'failed']) {
       mode = scenario; quotes = 0; creates = 0; polls = 0;
       const taskId = randomUUID();
-      await query("INSERT INTO generation_tasks(id,workspace_id,task_type,status,idempotency_key) VALUES($1,$2,'product-video','running',$3)", [taskId, workspaceId, randomUUID()]);
+      await query("INSERT INTO generation_tasks(id,workspace_id,task_type,status,idempotency_key,parameters) VALUES($1,$2,'product-video','running',$3,'{\"videoQuoteJournalVersion\":1}'::jsonb)", [taskId, workspaceId, randomUUID()]);
+      if(scenario==='unsupported-policy')await query("UPDATE generation_tasks SET parameters='{\"videoQuoteJournalVersion\":2}'::jsonb WHERE id=$1",[taskId]);
+      if(scenario==='legacy-no-journal')await query("UPDATE generation_tasks SET parameters='{}'::jsonb WHERE id=$1",[taskId]);
       let readyToSubmit = false;
       const input = {
         workspaceId, taskId, variantIndex: 1,
@@ -113,6 +116,12 @@ test('Seedance checkpoint lifecycle keeps quotes, paid jobs and local billing in
         reference: scenario === 'invalid-reference' ? Buffer.from('not-png') : Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j4ZkAAAAASUVORK5CYII=', 'base64'),
         onStage: async (stage: string) => { readyToSubmit = stage === '提交视频镜头'; },
         onProgress: async () => {
+          if (scenario === 'competing-submission' && readyToSubmit) {
+            readyToSubmit = false;
+            const attempt=(await query('SELECT current_attempt_id FROM fission_original_shots WHERE task_id=$1',[taskId]))!.rows[0];
+            await startShotSubmission(attempt.current_attempt_id);
+            throw new Error('COMPETING_SUBMITTER_ALREADY_STARTED');
+          }
           if (scenario === 'stopped-before-submit' && readyToSubmit) {
             readyToSubmit = false;
             throw new Error('TASK_STOPPED');
@@ -121,15 +130,16 @@ test('Seedance checkpoint lifecycle keeps quotes, paid jobs and local billing in
       };
       await assert.rejects(() => originalShot(input));
       const state = (await query<{job:string|null}>("SELECT provider_job_id AS job FROM fission_original_shots WHERE task_id=$1", [taskId]))!.rows;
-      const safe = ['quote-http-error', 'quote-invalid-parameter', 'invalid-quote', 'invalid-reference', 'stopped-before-submit', 'rejected'].includes(scenario);
+      const safe = ['quote-http-error', 'quote-invalid-parameter', 'invalid-quote', 'invalid-reference', 'unsupported-policy', 'stopped-before-submit', 'rejected'].includes(scenario);
       assert.equal(state.length, safe ? 0 : 1, scenario);
       const before = { quotes, creates, polls };
       if (safe) {
         await assert.rejects(() => originalShot(input));
         assert.equal(creates, scenario === 'rejected' ? 2 : 0, scenario);
-        assert.equal(quotes, scenario === 'invalid-reference' ? 0 : 2, scenario);
-      } else if (scenario === 'uncertain') {
+        assert.equal(quotes, ['invalid-reference','unsupported-policy'].includes(scenario) ? 0 : 2, scenario);
+      } else if (scenario === 'uncertain' || scenario === 'competing-submission') {
         assert.equal(state[0].job, null);
+        if(scenario==='competing-submission')assert.equal(creates,0,'losing invocation must not submit');
         await assert.rejects(() => originalShot(input), { code: 'VIDEO_SUBMISSION_UNCERTAIN' });
         assert.deepEqual({ quotes, creates, polls }, before);
       } else {
@@ -142,6 +152,13 @@ test('Seedance checkpoint lifecycle keeps quotes, paid jobs and local billing in
       }
       const billing = (await query('SELECT count(*)::int AS count FROM billing_reservations WHERE task_id=$1', [taskId]))!.rows[0];
       assert.equal(billing.count, 0, 'gateway pricing must not create or modify internal compute billing');
+      const observations=(await query('SELECT evidence FROM original_video_quote_observations WHERE task_id=$1',[taskId]))!.rows;
+      assert.equal(observations.length,['quote-http-error','quote-invalid-parameter','invalid-quote','invalid-reference','unsupported-policy','legacy-no-journal'].includes(scenario)?0:safe?2:1,scenario+' quote retention');
+      for(const row of observations) {
+        assert.equal(row.evidence.monetaryStatus,'unavailable','amount_usd is not a verified exact-decimal amount contract');
+        assert.equal(row.evidence.amount,null);assert.equal(row.evidence.currency,null);
+        assert.ok(!JSON.stringify(row.evidence).includes('private-quote-token'));
+      }
     }
   } finally {
     mocked.mock.restore();

@@ -5,6 +5,7 @@ import { OriginalCreativePanel } from './OriginalCreativePanel';
 import * as resourceApi from '../../services/asset-resource-api';
 import { originalVideoTargetDurations } from '../../services/fission-pipeline-api';
 import { PlatformStateProvider, usePlatformState } from '../../app/usePlatformState';
+import { useGlobalStore } from '../../app/providers/global-store';
 
 const { request, uploadImage } = vi.hoisted(() => ({ request: vi.fn(), uploadImage: vi.fn() }));
 const fetchImage = vi.fn<typeof fetch>();
@@ -33,6 +34,54 @@ function setup(videoResponse = video, loadError?: Error, productResponse: typeof
   return { onReady, onProductSaved };
 }
 describe('原创改编资料与生成条件', () => {
+  it.each([false,true])('商品保存等待批次修订同步，失败时不重新开放创作；失败=%s',async failed=>{
+    let resolve!:()=>void,reject!:(error:Error)=>void;
+    const pending=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
+    request.mockImplementation(async(path:string,method:string,body:unknown)=>path.endsWith('video-config')?video:method==='PUT'?{...product,...body as object,revision:'revision2'}:product);
+    const onReady=vi.fn(),onProductSaved=vi.fn(()=>pending);
+    render(<OriginalCreativePanel productId="product1" productBriefPath="fission-batches/b/items/i/product-brief" busy={false} method={null} onReady={onReady} onProductSaved={onProductSaved}/>);
+    await waitFor(()=>expect(onReady).toHaveBeenLastCalledWith({product:true,video:true}));
+    fireEvent.click(screen.getByRole('button',{name:'重新确认商品资料'}));
+    await waitFor(()=>expect(onProductSaved).toHaveBeenCalledOnce());
+    expect(screen.getByRole('button',{name:'处理中…'})).toBeDisabled();
+    expect(onReady).toHaveBeenLastCalledWith({product:false,video:false});
+    await act(async()=>{if(failed)reject(new Error('批次状态同步失败'));else resolve();});
+    await waitFor(()=>expect(onReady).toHaveBeenLastCalledWith({product:!failed,video:true}));
+    if(failed)expect(await screen.findByRole('alertdialog')).toHaveTextContent('批次状态同步失败');
+  });
+  it.each(['brief','video'].flatMap(operation=>['creation','workspace','unmount'].map(change=>({operation,change}))))('ignores late $operation save results after $change changes',async({operation,change})=>{
+    let resolveSave!:(value:any)=>void;
+    const pending=new Promise(resolve=>{resolveSave=resolve;});
+    const oldPath='fission-batches/old/items/old/product-brief',newPath='fission-batches/new/items/new/product-brief';
+    const next={...product,name:'新创作商品',facts:['新创作事实'],appearance:'新创作外观'};
+    let switched=false;
+    request.mockImplementation(async(path:string,method:string)=>method==='PUT'?pending:path.endsWith('video-config')?video:switched?next:product);
+    const onProductSaved=vi.fn(),onReady=vi.fn();
+    const panel=(path:string)=><OriginalCreativePanel productId="product1" productBriefPath={path} busy={false} method={null} onReady={onReady} onProductSaved={onProductSaved}/>;
+    const view=render(panel(oldPath));
+    await waitFor(()=>expect(screen.getByLabelText('商品名称')).toHaveValue(product.name));
+    if(operation==='video'){
+      fireEvent.change(screen.getByLabelText('成片时长'),{target:{value:'10'}});
+      fireEvent.click(screen.getByRole('button',{name:'保存视频生成配置'}));
+    }else fireEvent.click(screen.getByRole('button',{name:'重新确认商品资料'}));
+    await waitFor(()=>expect(request.mock.calls.some(([,method])=>method==='PUT')).toBe(true));
+    switched=true;
+    if(change==='unmount')view.unmount();
+    else{
+      if(change==='creation')view.rerender(panel(newPath));
+      else act(()=>useGlobalStore.setState({currentWorkspace:{id:'next-workspace',name:'下一工作空间'}}));
+      await waitFor(()=>expect(screen.getByLabelText('商品名称')).toHaveValue(next.name));
+    }
+    await act(async()=>resolveSave(operation==='video'?{...video,durationSeconds:10}:{...product,name:'迟到的旧商品',revision:'old-response'}));
+    if(change!=='unmount'){
+      expect(screen.getByLabelText('商品名称')).toHaveValue(next.name);
+      expect(screen.getByLabelText('已确认的商品事实')).toHaveValue('新创作事实');
+      expect(screen.getByLabelText('成片时长')).toHaveValue('5');
+    }
+    expect(onProductSaved).not.toHaveBeenCalled();
+    expect(screen.queryByText('视频时长已保存，请重新生成分镜。')).not.toBeInTheDocument();
+    view.unmount();useGlobalStore.setState({currentWorkspace:null});
+  });
   it('loads and saves the creation-owned brief with an optimistic revision, never the catalog endpoint',async()=>{
     const path='fission-batches/batch-a/items/item-a/product-brief',onProductSaved=vi.fn();
     request.mockImplementation(async(current:string,method:string,body:any)=>current.endsWith('video-config')?video:method==='PUT'?{...body,revision:'revision2'}:product);

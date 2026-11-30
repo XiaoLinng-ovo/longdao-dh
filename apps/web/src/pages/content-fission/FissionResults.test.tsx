@@ -13,6 +13,23 @@ const material: VideoMaterial = {
 const props = { results: [], serverMode: true, onExportJson: vi.fn(), onPush: vi.fn() };
 
 describe('FissionResults playback', () => {
+  it('keeps warning-qualified videos downloadable and displays the actual style issue',()=>{
+    const {container}=render(<FissionResults {...props} generatedMaterials={[{...material,generationBasis:{audioSource:'tts',scriptValidation:'not-requested',visualValidation:'sampled-qualified-with-warnings',qualityWarnings:[{shotIndex:1,dimension:'pace',reason:'节奏略慢，商品身份和必需演示已核对'}]}}]}/>);
+    expect(container.querySelector('video')).not.toBeNull();
+    expect(screen.getByRole('button',{name:'下载视频'})).toBeEnabled();
+    fireEvent.click(screen.getByText('制作依据'));
+    expect(screen.getByText('镜头 1 · 节奏')).toBeVisible();
+    expect(screen.getByText('节奏略慢，商品身份和必需演示已核对')).toBeVisible();
+  });
+  it('distinguishes sampled output review from frame-by-frame or human verification',()=>{
+    const {rerender}=render(<FissionResults {...props} generatedMaterials={[{...material,generationBasis:{audioSource:'model-native',scriptValidation:'passed',visualValidation:'sampled-qualified'}}]}/>);
+    fireEvent.click(screen.getByText('制作依据'));
+    expect(screen.getByText('采样复核通过，非逐帧或人工核验')).toBeVisible();
+    expect(screen.queryByText('尚未自动核验')).not.toBeInTheDocument();
+    rerender(<FissionResults {...props} generatedMaterials={[{...material,generationBasis:{audioSource:'model-native',scriptValidation:'passed',visualValidation:'sampled-qualified-with-warnings'}}]}/>);
+    expect(screen.getByText('视频已完成，内容检查有提示')).toBeVisible();
+    expect(screen.getByText('采样复核通过，有质量提示；非逐帧或人工核验')).toBeVisible();
+  });
   it('labels human approval without claiming automatic transcript agreement', () => {
     render(<FissionResults {...props} generatedMaterials={[{...material,generationBasis:{audioSource:'model-native',scriptValidation:'human-approved',visualValidation:'not-assessed'}}]}/>);
     fireEvent.click(screen.getByText('制作依据'));

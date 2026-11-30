@@ -13,7 +13,7 @@ import { VideoSegmentPreview } from './VideoSegmentPreview';
 import { useOptionalPlatformState } from '../../app/usePlatformState';
 import { useResourceScope, useSavedResourceAssets } from '../resource-center/useSavedResourceAssets';
 
-type Props = { productId?: string; recreationSessionId?: string; productBriefPath?: string; busy: boolean; method: Record<string, unknown> | null; operatorMode?:boolean; taskSettings?:boolean; onVideoConfig?:(config:VideoConfiguration|null)=>void; onReady: (ready: { product: boolean; video: boolean }) => void; onProductSaved: () => void; onDirtyChange?: (dirty:boolean)=>void };
+type Props = { productId?: string; recreationSessionId?: string; productBriefPath?: string; busy: boolean; method: Record<string, unknown> | null; operatorMode?:boolean; taskSettings?:boolean; onVideoConfig?:(config:VideoConfiguration|null)=>void; onReady: (ready: { product: boolean; video: boolean }) => void; onProductSaved: () => void | Promise<void>; onDirtyChange?: (dirty:boolean)=>void };
 const emptyBrief: ProductBrief = { name: '', facts: [], appearance: '', prohibitedClaims: '', imageAssetIds: [] };
 const methodLabels: Record<string, string> = { hookPattern: '开场吸引方式', pacing: '节奏安排', demonstration: '卖点展示方法', conversion: '行动引导', reusableTechniques: '可借鉴的方法', avoidCopying: '需要重新设计的内容' };
 const videoDurations = originalVideoTargetDurations;
@@ -147,10 +147,12 @@ export function OriginalCreativePanel({ productId, recreationSessionId, productB
       </div>)}</div>}
       <div className="fission-brief-wide fission-brief-actions">
       <button className="btn outline" onClick={() => void perform(async () => {
+        const signal=lifecycle.current.signal;
         if (isRecreation && !brief.imageAssetIds.length) throw new Error('请至少上传 1 张复刻参考图');
         const { name, appearance, prohibitedClaims, imageAssetIds } = brief;
         const saved = await originalFissionApi.request<ProductBrief>(briefPath, 'PUT', { name, appearance, prohibitedClaims, imageAssetIds, facts: facts.split('\n').map(s => s.trim()).filter(Boolean), ...(productBriefPath ? { expectedRevision: brief.revision ?? null } : {}) });
-        setBrief(saved); setFacts(saved.facts.join('\n')); setDirty(false); onProductSaved(); platform?.notify(`${subject}已保存`, { duration: 3500 });
+        signal.throwIfAborted();
+        setBrief(saved); setFacts(saved.facts.join('\n')); setDirty(true); await onProductSaved(); signal.throwIfAborted(); setDirty(false); platform?.notify(`${subject}已保存`, { duration: 3500 });
       })}>{working ? '处理中…' : productReady ? `重新确认${subject}` : `确认并保存${subject}`}</button>
       </div>
       </fieldset>
@@ -168,15 +170,17 @@ export function OriginalCreativePanel({ productId, recreationSessionId, productB
         <label>镜头衔接<select className="ui-select" value={config.transitionMode ?? 'cut'} onChange={e => { setConfig({ ...config, transitionMode: e.target.value as VideoConfiguration['transitionMode'] }); setVideoDirty(true); setMessage(''); }}><option value="cut">普通切镜</option><option value="tail-reference">尾帧参考接续</option></select></label>
         {videoSettingsOpen && config.model.trim() && <VideoSegmentPreview key={`${config.model}:${config.durationSeconds}:${config.transitionMode ?? 'cut'}`} durationSeconds={config.durationSeconds} transitionMode={config.transitionMode} modelOverride={config.canEdit ? config.model.trim() : undefined} />}
         <div className="fission-brief-actions"><button className="btn outline" onClick={() => void perform(async () => {
+          const signal=lifecycle.current.signal;
           const configId = config.configId.trim();
           const model = config.model.trim();
           if (config.canEdit && !configId) throw new Error('请选择视频生成连接');
           if (config.canEdit && !model) throw new Error('请填写视频模型 ID。连接名称不能代替视频模型，请填写该连接支持的视频模型名称。');
           const saved = await originalFissionApi.request<VideoConfiguration>('fission-pipeline/video-config', 'PUT', { ...(config.canEdit && configId !== 'platform:video_generation' ? {configId, model} : {}), size: config.size, durationSeconds: config.durationSeconds, transitionMode: config.transitionMode ?? 'cut' });
           const durationChanged = savedDuration.current !== saved.durationSeconds;
+          signal.throwIfAborted();
           savedDuration.current = saved.durationSeconds;
           setConfig({ ...config, ...saved }); setVideoDirty(false);
-          if (durationChanged) onProductSaved();
+          if (durationChanged) await onProductSaved();
           setMessage(durationChanged ? '视频时长已保存，请重新生成分镜。' : '视频生成配置已保存。');
         })}>保存视频生成配置</button></div>
       </fieldset>

@@ -4,6 +4,9 @@ import { query, withTransaction } from '../infrastructure/postgres.js';
 import { HttpError } from '../infrastructure/http.js';
 import { getObjectStorage } from '../infrastructure/storage.js';
 import type { VideoConfig, VideoJob } from '../infrastructure/ai-providers/video.js';
+import { assertTaskProductFactsCurrent } from './product-fact-records.js';
+import { generationExecutionToken } from '../infrastructure/generation-execution.js';
+import { copyOriginalVideoQuotes } from './original-video-quote-observations.js';
 
 export type ShotRequestSnapshot = {
   version: 1; prompt: string; seconds: number; model: string; size: string;
@@ -62,9 +65,19 @@ export async function shotRequestSnapshot(input: {
   return shotRequestSnapshot(input);
 }
 
-export async function startShotSubmission(attemptId: string) {
-  const result = await query("UPDATE original_shot_attempts SET status='submitting',updated_at=now() WHERE id=$1 AND status='prepared' AND request_snapshot IS NOT NULL RETURNING id", [attemptId]);
-  if (!result?.rowCount) throw new HttpError(409, 'VIDEO_SUBMISSION_UNCERTAIN', '该片段尝试已提交或结果不明确，已阻止重复提交');
+export async function startShotSubmission(attemptId: string,beforeCommit?:(client:PoolClient)=>Promise<void>) {
+  await withTransaction(async c=>{
+    const shot=(await c.query('SELECT workspace_id,task_id FROM fission_original_shots WHERE current_attempt_id=$1',[attemptId])).rows[0];
+    if(!shot)throw new HttpError(409,'VIDEO_SHOT_CHECKPOINT_MISSING');
+      await assertQualityDispatchAllowed(shot.workspace_id,shot.task_id,c);
+    const token=generationExecutionToken();
+    if(token&&!(await c.query("SELECT 1 FROM generation_tasks WHERE id=$1 AND workspace_id=$2 AND status='running' AND execution_token=$3 FOR SHARE",[shot.task_id,shot.workspace_id,token])).rowCount)
+      throw new HttpError(409,'GENERATION_EXECUTION_REPLACED','执行权已转移，未提交新镜头');
+    await assertTaskProductFactsCurrent(c,shot.workspace_id,shot.task_id);
+    const result = await c.query("UPDATE original_shot_attempts SET status='submitting',updated_at=now() WHERE id=$1 AND status='prepared' AND request_snapshot IS NOT NULL RETURNING id", [attemptId]);
+    if (!result.rowCount) throw new HttpError(409, 'VIDEO_SUBMISSION_UNCERTAIN', '该片段尝试已提交或结果不明确，已阻止重复提交');
+    await beforeCommit?.(c);
+  });
 }
 
 export async function recordShotJob(attemptId: string, value: VideoJob) {
@@ -73,16 +86,20 @@ export async function recordShotJob(attemptId: string, value: VideoJob) {
 }
 
 export async function copyShotAttempts(c: PoolClient, fromTask: string, toTask: string) {
-  const shots = (await c.query('SELECT id,current_attempt_id FROM fission_original_shots WHERE task_id=$1 ORDER BY variant_index,shot_index', [fromTask])).rows;
+  const budget=(await c.query('SELECT source.budget_id,target.budget_id AS target_budget FROM fission_spend_task_links source LEFT JOIN fission_spend_task_links target ON target.task_id=$2 AND target.workspace_id=source.workspace_id WHERE source.task_id=$1',[fromTask,toTask])).rows[0];
+  if(budget&&budget.budget_id!==budget.target_budget)throw new HttpError(409,'FISSION_SPEND_RECOVERY_LINK_REQUIRED','恢复任务须先继承原金额预算，未复制付费镜头凭据');
+  const shots = (await c.query('SELECT id,workspace_id,current_attempt_id FROM fission_original_shots WHERE task_id=$1 ORDER BY variant_index,shot_index', [fromTask])).rows;
   for (const shot of shots) {
     const newShot = (await c.query('INSERT INTO fission_original_shots(workspace_id,task_id,variant_index,shot_index,plan_hash,provider_job_id,asset_id,provider_config_fingerprint,continuation_binding,enterprise_config_id,enterprise_config_revision) '
       + 'SELECT workspace_id,$2,variant_index,shot_index,plan_hash,provider_job_id,asset_id,provider_config_fingerprint,continuation_binding,enterprise_config_id,enterprise_config_revision FROM fission_original_shots WHERE id=$1 RETURNING id', [shot.id, toTask])).rows[0];
     const attempts = (await c.query('SELECT * FROM original_shot_attempts WHERE shot_id=$1 ORDER BY attempt_number', [shot.id])).rows;
     for (const a of attempts) {
       const id = randomUUID();
-      await c.query('INSERT INTO original_shot_attempts(id,shot_id,attempt_number,status,provider_job_id,asset_id,request_snapshot,error_code,error_message,upstream_request_id,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
-        [id,newShot.id,a.attempt_number,a.status,a.provider_job_id,a.asset_id,a.request_snapshot,a.error_code,a.error_message,a.upstream_request_id,a.created_at,a.updated_at]);
+      await c.query('INSERT INTO original_shot_attempts(id,shot_id,attempt_number,status,provider_job_id,asset_id,request_snapshot,error_code,error_message,upstream_request_id,created_at,updated_at,spend_origin_attempt_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',
+        [id,newShot.id,a.attempt_number,a.status,a.provider_job_id,a.asset_id,a.request_snapshot,a.error_code,a.error_message,a.upstream_request_id,a.created_at,a.updated_at,a.spend_origin_attempt_id??a.id]);
+      await copyOriginalVideoQuotes(c,shot.workspace_id,fromTask,toTask,a.id,id);
       if (a.id === shot.current_attempt_id) await c.query('UPDATE fission_original_shots SET current_attempt_id=$2 WHERE id=$1', [newShot.id,id]);
     }
   }
 }
+import { assertQualityDispatchAllowed } from '../infrastructure/quality-resilience-dispatch.js';

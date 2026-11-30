@@ -1,9 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID,createHash } from 'node:crypto';
 import { query } from '../infrastructure/postgres.js';
 import { getObjectStorage } from '../infrastructure/storage.js';
 import { MAX_VIDEO_BYTES } from '../infrastructure/video-ingest.js';
-import { extractVideoFrames } from '../infrastructure/video-frames.js';
+import { extractVideoFrames,validateReferenceFrameSampling,type ReferenceFrameSampling } from '../infrastructure/video-frames.js';
 import { isRecordLike } from '../workers/generation-output.js';
+import { planReferenceVisuals, referenceVisualPolicyVersion } from '../infrastructure/reference-visual-policy.js';
+import { planAdaptiveReferenceVisuals,validateReferenceSceneSurvey,type ReferenceSceneSurvey } from '../infrastructure/reference-scene-survey.js';
+import {planMotionReferenceVisuals,validateReferenceMotionSurvey,type ReferenceMotionSurvey} from '../infrastructure/reference-motion-survey.js';
 
 export async function resolveSourceVideo(workspaceId: string, sourceId: string) {
   const found = await query<{ videoId: string; assetId: string; productId: string | null; reviewStatus: string; bucket: string; objectKey: string }>(`
@@ -28,18 +31,41 @@ export async function readSourceVideo(workspaceId: string, sourceId: string) {
 }
 
 type FrameEvidence = { analysisBasis: string; videoId: string; inputAssetId: string; durationSeconds: number; width: number; height: number;
-  frames: { assetId: string; timestampSeconds: number }[]; audioAnalyzed: boolean; hasAudioTrack: boolean };
+  frames: { assetId: string; timestampSeconds: number }[]; audioAnalyzed: boolean; hasAudioTrack: boolean; visualPolicyVersion?: number;sceneSurvey?:ReferenceSceneSurvey;motionSurvey?:ReferenceMotionSurvey;frameSampling?:ReferenceFrameSampling };
 
-async function restoreFrames(workspaceId: string, source: Awaited<ReturnType<typeof resolveSourceVideo>>, checkpoint: unknown) {
+async function restoreFrames(workspaceId: string, source: Awaited<ReturnType<typeof resolveSourceVideo>>, checkpoint: unknown, windowed = false,samplingVersion=1,sourceSha256?:string,motionEnabled=false) {
   if (!isRecordLike(checkpoint) || checkpoint.videoId !== source.videoId || checkpoint.inputAssetId !== source.assetId ||
-      !Array.isArray(checkpoint.frames) || !checkpoint.frames.length || checkpoint.frames.length > 12 ||
+      !Array.isArray(checkpoint.frames) || !checkpoint.frames.length || checkpoint.frames.length > (windowed ? 180 : 16) ||
+      (windowed && checkpoint.visualPolicyVersion !== (samplingVersion===2?2:referenceVisualPolicyVersion)) ||
       !Number.isFinite(checkpoint.durationSeconds) || typeof checkpoint.hasAudioTrack !== 'boolean') return null;
   const evidence = checkpoint as FrameEvidence;
-  const assets = await query<{ id: string; bucket: string; objectKey: string }>(`SELECT id,bucket,object_key AS "objectKey" FROM assets
+  if(evidence.frameSampling!==undefined){
+    try{if(samplingVersion!==2)return null;validateReferenceFrameSampling(evidence.frameSampling,sourceSha256!);}catch{return null;}
+  }
+  if (windowed) {
+    const survey=evidence.sceneSurvey;
+    let expected:number[];
+    try{
+      if(!motionEnabled&&evidence.motionSurvey)return null;
+      const motion=motionEnabled?validateReferenceMotionSurvey(evidence.motionSurvey,evidence.durationSeconds,sourceSha256!):undefined;
+      expected=(motion?planMotionReferenceVisuals(evidence.durationSeconds,validateReferenceSceneSurvey(survey,evidence.durationSeconds,sourceSha256!).boundaries,motion):samplingVersion===2?planAdaptiveReferenceVisuals(evidence.durationSeconds,validateReferenceSceneSurvey(survey,evidence.durationSeconds,sourceSha256!).boundaries):planReferenceVisuals(evidence.durationSeconds)).flatMap(window=>window.timestamps);
+    }
+    catch{return null;}
+    if (expected.length !== evidence.frames.length || expected.some((time,i) => time !== evidence.frames[i].timestampSeconds)) return null;
+  }
+  const assets = await query<{ id: string; bucket: string; objectKey: string; frameSampling:unknown }>(`SELECT id,bucket,object_key AS "objectKey",metadata->'frameSampling' AS "frameSampling" FROM assets
     WHERE workspace_id=$1 AND source_asset_id=$2 AND id::text=ANY($3::text[]) AND status='ready'
       AND deleted_at IS NULL AND metadata->>'kind'='analysis-frame'`, [workspaceId, source.assetId, evidence.frames.map(f=>f.assetId)]);
   const byId = new Map(assets?.rows.map(row=>[row.id,row]));
   if (byId.size !== evidence.frames.length) return null;
+  try{
+    for(const object of byId.values()){
+      const hasSampling=object.frameSampling!==null&&object.frameSampling!==undefined;
+      if(hasSampling!==(evidence.frameSampling!==undefined))return null;
+      if(hasSampling&&JSON.stringify(validateReferenceFrameSampling(object.frameSampling,sourceSha256!))!==
+        JSON.stringify(validateReferenceFrameSampling(evidence.frameSampling,sourceSha256!)))return null;
+    }
+  }catch{return null;}
   try {
     const visualFrames = await Promise.all(evidence.frames.map(async frame=>{
       const object = byId.get(frame.assetId)!;
@@ -50,13 +76,13 @@ async function restoreFrames(workspaceId: string, source: Awaited<ReturnType<typ
   } catch { return null; }
 }
 
-export async function prepareVideoFrameAnalysis(workspaceId: string, taskId: string, sourceId: string, adaptive = false, checkpoint?: unknown) {
+export async function prepareVideoFrameAnalysis(workspaceId: string, taskId: string, sourceId: string, adaptive = false, checkpoint?: unknown, windowed = false,samplingVersion=1,motionEnabled=false) {
   const source = await resolveSourceVideo(workspaceId, sourceId);
   const storage = getObjectStorage();
   const bytes = await storage.readObject(source.bucket,source.objectKey,MAX_VIDEO_BYTES);
-  const restored = adaptive ? await restoreFrames(workspaceId,source,checkpoint) : null;
+  const restored = adaptive ? await restoreFrames(workspaceId,source,checkpoint,windowed,samplingVersion,samplingVersion===2?createHash('sha256').update(bytes).digest('hex'):undefined,motionEnabled) : null;
   if (restored) return { ...restored, sourceBytes:bytes, framesReused:true };
-  const decoded = await extractVideoFrames(bytes, adaptive);
+  const decoded = await extractVideoFrames(bytes, adaptive, windowed,samplingVersion,motionEnabled);
   const frames: { assetId: string; timestampSeconds: number }[] = [];
   const visualFrames: { dataUrl: string; timestampSeconds: number }[] = [];
   for (const frame of decoded.frames) {
@@ -67,7 +93,7 @@ export async function prepareVideoFrameAnalysis(workspaceId: string, taskId: str
       await query(`INSERT INTO assets(id,workspace_id,storage_provider,bucket,object_key,asset_type,mime_type,byte_size,status,source_asset_id,metadata)
         VALUES($1,$2,$3,$4,$5,'thumbnail','image/jpeg',$6,'ready',$7,$8::jsonb)`,
       [assetId, workspaceId, storage.storageProvider, uploaded.bucket, key, frame.buffer.length, source.assetId,
-        JSON.stringify({ kind: 'analysis-frame', taskId, timestampSeconds: frame.timestampSeconds })]);
+        JSON.stringify({ kind: 'analysis-frame', taskId, timestampSeconds: frame.timestampSeconds,...(decoded.frameSampling?{frameSampling:decoded.frameSampling}:{}) })]);
     } catch (error) {
       await storage.deleteObject(uploaded.bucket, key);
       throw error;
@@ -80,7 +106,9 @@ export async function prepareVideoFrameAnalysis(workspaceId: string, taskId: str
     sourceBytes: bytes,
     framesReused:false,
     evidence: { analysisBasis: 'video-frames', videoId: source.videoId, inputAssetId: source.assetId,
-      durationSeconds: decoded.durationSeconds, width: decoded.width, height: decoded.height, frames, audioAnalyzed: false, hasAudioTrack: decoded.hasAudioTrack },
+      durationSeconds: decoded.durationSeconds, width: decoded.width, height: decoded.height, frames, audioAnalyzed: false, hasAudioTrack: decoded.hasAudioTrack,
+      ...(decoded.frameSampling?{frameSampling:decoded.frameSampling}:{}),
+      ...(windowed ? {visualPolicyVersion:samplingVersion===2?2:referenceVisualPolicyVersion,...(decoded.sceneSurvey?{sceneSurvey:decoded.sceneSurvey}:{}),...(decoded.motionSurvey?{motionSurvey:decoded.motionSurvey}:{})} : {}) },
   };
 }
 

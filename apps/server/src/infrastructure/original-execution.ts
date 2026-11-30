@@ -19,7 +19,11 @@ export function assertNativeRecognitionQuality(transcript:Transcript) {
 
 export const LEGACY_ORIGINAL_EXECUTION_POLICY = 'saved-storyboard-native-v1';
 export const ORIGINAL_EXECUTION_POLICY = 'saved-storyboard-native-v2';
-export const originalExecutionPolicies = [LEGACY_ORIGINAL_EXECUTION_POLICY, ORIGINAL_EXECUTION_POLICY];
+export const COMPILED_ORIGINAL_EXECUTION_POLICY = 'saved-storyboard-native-v3';
+export const originalExecutionPolicies = [LEGACY_ORIGINAL_EXECUTION_POLICY, ORIGINAL_EXECUTION_POLICY, COMPILED_ORIGINAL_EXECUTION_POLICY];
+export function usesSavedCaptionPolicy(policy:string|undefined) {
+  return policy===ORIGINAL_EXECUTION_POLICY||policy===COMPILED_ORIGINAL_EXECUTION_POLICY;
+}
 export const ORIGINAL_NATIVE_AUDIO = 'model-native';
 export type NativeAudioDirection = {
   language: string; voiceover: boolean; soundEffects: boolean;
@@ -33,7 +37,7 @@ export function compileSavedStoryboard<T>(value: T): T {
   if (!record(value)) return value;
   if (Array.isArray(value.variants)) return { ...value, variants: value.variants.map(compileSavedStoryboard) } as T;
   if (!Array.isArray(value.shots)) return value;
-  return { ...value, shots: value.shots.map(shot => record(shot) ? { ...shot, videoPrompt: typeof shot.visual === 'string' ? shot.visual.trim() : '' } : shot) } as T;
+  return { ...value, shots: value.shots.map(shot => record(shot) ? { ...shot, videoPrompt: shot.shotPlan ? shot.videoPrompt : typeof shot.visual === 'string' ? shot.visual.trim() : '' } : shot) } as T;
 }
 
 export function nativeAudioDirection(plan: OriginalPlan, options?: { language: string; voiceover: boolean; soundEffects: boolean }, executionPolicy = ORIGINAL_EXECUTION_POLICY): NativeAudioDirection {

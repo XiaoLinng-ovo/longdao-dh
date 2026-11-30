@@ -129,7 +129,7 @@ export function FissionResults({ results, serverMode = false, generatedMaterials
     <div className="result-grid">{generatedMaterials.length ? generatedMaterials.map((item) => <div className="result-card condensed" key={item.id}>
       {isUsable(item) ? <ResultVideo key={item.assetId} sourceUrl={item.sourceUrl!} title={item.title} /> : <div className="result-cover">预览文件暂不可用</div>}
       <b>{item.title}</b><small>{item.durationSeconds} 秒</small>
-      {(item.generationBasis?.scriptValidation==='warning'||Boolean(item.generationBasis?.checkWarnings?.length))&&<p role="status">视频已完成，内容检查有提示</p>}
+      {(item.generationBasis?.scriptValidation==='warning'||item.generationBasis?.visualValidation==='sampled-qualified-with-warnings'||Boolean(item.generationBasis?.checkWarnings?.length))&&<p role="status">视频已完成，内容检查有提示</p>}
       {item.publishCopy || item.spokenScript || item.scriptHooks?.length ? <p className="result-copy">{item.publishCopy || item.spokenScript || item.scriptHooks?.join(' / ')}</p> : null}
       {item.generationBasis && <details className="generation-basis">
         <summary>制作依据</summary>
@@ -138,8 +138,9 @@ export function FissionResults({ results, serverMode = false, generatedMaterials
           {item.generationBasis.storyboardRevision !== undefined && <><dt>分镜版本</dt><dd>第 {item.generationBasis.storyboardRevision} 版</dd></>}
           {item.generationBasis.confirmedAt && <><dt>确认时间</dt><dd>{new Date(item.generationBasis.confirmedAt).toLocaleString('zh-CN', { hour12: false })}</dd></>}
           <dt>口播核对</dt><dd>{item.generationBasis.scriptValidation === 'passed' ? '原声转写与确认口播一致' : item.generationBasis.scriptValidation === 'human-approved' ? '人工核听确认' : item.generationBasis.scriptValidation === 'not-requested' ? '未要求口播' : item.generationBasis.scriptValidation === 'warning' ? '存在识别差异或检查不可用，原声已保留' : '未核验'}</dd>
-          <dt>画面核对</dt><dd>尚未自动核验</dd>
+          <dt>画面核对</dt><dd>{item.generationBasis.visualValidation==='sampled-qualified'?'采样复核通过，非逐帧或人工核验':item.generationBasis.visualValidation==='sampled-qualified-with-warnings'?'采样复核通过，有质量提示；非逐帧或人工核验':'尚未自动核验'}</dd>
           {item.generationBasis.checkWarnings?.map((warning,index)=><Fragment key={warning.stage+':'+warning.shotIndex+':'+index}><dt>镜头 {warning.shotIndex}</dt><dd>{warning.stage==='transcription'?'口播识别存在差异或不可用，字幕采用保存文案':'原片文字检查存在疑点或不可用'}</dd></Fragment>)}
+          {item.generationBasis.qualityWarnings?.map((warning,index)=><Fragment key={'quality:'+warning.shotIndex+':'+index}><dt>镜头 {warning.shotIndex} · {warning.dimension==='pace'?'节奏':'运镜'}</dt><dd>{warning.reason}</dd></Fragment>)}
         </dl>
       </details>}
       <div className="result-card-actions"><button className="btn outline small" disabled={!isUsable(item) || Boolean(downloading) || Boolean(exporting)} onClick={() => void download(item)}>{downloading === item.id ? '下载中...' : '下载视频'}</button>

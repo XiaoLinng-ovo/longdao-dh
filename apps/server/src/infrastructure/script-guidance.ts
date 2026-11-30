@@ -1,6 +1,7 @@
 export type LogicStep = { title: string; description: string; timeRange?: string };
 export type ProductionTip = { category: string; title: string; detail: string };
-export type ShotGuidance = { logicStage?: string; analysis?: string; subtitle?: string; camera?: string; transition?: string; soundEffect?: string };
+export type ShotGuidance = { logicStage?: string; analysis?: string; subtitle?: string; camera?: string; transition?: string; soundEffect?: string;
+  action?:string; performance?:string; delivery?:string; music?:string };
 export type ScriptGuidance = { logicSteps?: LogicStep[]; productionTips?: ProductionTip[]; musicSuggestion?: string; performanceDirection?: string };
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 function optionalText(value: Record<string, unknown>, key: string, max: number) {
@@ -14,7 +15,7 @@ function requiredText(value: Record<string, unknown>, key: string, max: number):
   return result;
 }
 export function validateShotGuidance(value: Record<string, unknown>): ShotGuidance {
-  return Object.assign({}, ...['logicStage', 'analysis', 'subtitle', 'camera', 'transition', 'soundEffect'].map(key => optionalText(value, key, key === 'analysis' ? 1200 : 500)));
+  return Object.assign({}, ...['logicStage', 'analysis', 'subtitle', 'camera', 'transition', 'soundEffect', 'action', 'performance', 'delivery', 'music'].map(key => optionalText(value, key, key === 'analysis' ? 1200 : 500)));
 }
 export function validateScriptGuidance(value: Record<string, unknown>): ScriptGuidance {
   const result: ScriptGuidance = { ...optionalText(value, 'musicSuggestion', 1000), ...optionalText(value, 'performanceDirection', 1000) };

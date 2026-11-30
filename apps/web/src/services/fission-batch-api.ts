@@ -15,6 +15,11 @@ export type AdaptationSummary = {
 };
 export type BatchTask = { id:string; stage:string; variant:number; status:string; progress:number; progressInfo?:unknown; error?:string; errorCode?:string;
   referenceCoverage?:{mode:string;omittedSegments:number}|null; missingFacts?:string[];
+  referenceQuality?:{policyVersion:number;status:'passed'|'warning'|'blocked';issues:string[];generationAllowed?:boolean;creativeBasis?:string};
+  audioChunks?:{completed:number;total:number;completedSeconds:number;runId:string};
+  visualWindows?:{completed:number;total:number;runId:string};
+  narrativeFusion?:{completed:number;total:number;runId:string};
+  outputQuality?:{policyVersion:1;candidates:number;qualified:number;insufficient:number;reviewCompleted:number;reviewUnknown:number;reviewMaxCalls:number|null};
   referenceAnalysis?:{status:string;basis:string;warnings:string[]} };
 export type FissionBatchItem = { id:string; sourceVideoId:string; productId:string | null; position:number; count:number; revision:number;
   draft:PersistedFission; state:string; completed:number; readiness:string; storyboardToken:string|null; storyboardConfirmed:boolean;
@@ -27,7 +32,7 @@ export type FissionBatchItem = { id:string; sourceVideoId:string; productId:stri
   source?:{title:string;creatorName:string;platform:string;productName:string;available:boolean;metadata?:Record<string,unknown>}; tasks:BatchTask[] };
 export type FissionBatch = { id:string; title?:string;archivedAt?:string|null;copiedFromBatchId?:string|null; status:string; paused:boolean; stopped:boolean; recreationSessionId?:string | null; planned:number; completed:number; items:FissionBatchItem[] };
 export type BatchPlan = { operationId:string; stage:BatchStage; total:number; durationSeconds:number; size?:'720x1280'|'1280x720'; maxCredits:number; available:number|null; committed:boolean;
-  costBreakdown?:{mode:'subscription';platformCharge:0;upstreamBilling:'enterprise-key';speechBilling:'included-quota'|'model-native-no-tts'};
+  costBreakdown?:{mode:'subscription';platformCharge:0;upstreamBilling:'enterprise-key';speechBilling:'included-quota'|'model-native-no-tts';outputReview?:{maxCalls:number;billing:'enterprise-key';priceStatus:'not-estimated';automaticVideoRegenerations:0}};
   specs:Array<{itemId:string;stage:string;variant:number;shotRetry?:ShotRetryPlan;body?:{parameters?:{recreationPolicy?:RecreationPolicy;recreationOptions?:RecreationOptions;durationSeconds?:number;size?:string}}}>; skipped:Array<{itemId:string;reason:string}> };
 const path=(id:string)=>'fission-batches/'+encodeURIComponent(id);
 export function createFissionBatchClient(identity?:RequestIdentity){

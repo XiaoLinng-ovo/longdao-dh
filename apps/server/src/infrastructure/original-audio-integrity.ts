@@ -68,10 +68,12 @@ export async function assembleOriginalAudio(input: {
 
 /** Verify native AAC decoding without resampling or repairing timestamps. */
 export async function verifyOriginalAudio(input: {
-  path: string; plan: OriginalAudioPlan; onProgress?: () => Promise<void>;
+  path: string; plan: OriginalAudioPlan; onProgress?: () => Promise<void>; signal?: AbortSignal;
 }): Promise<OriginalAudioIntegrity> {
   if (!Number.isSafeInteger(input.plan.sampleCount) || input.plan.sampleCount < 1 || input.plan.sampleCount > MAX_SAMPLES) fail('音频采样计划无效');
-  return withMediaTaskProgress(input.onProgress, signal => localOperation(async () => {
+  return withMediaTaskProgress(input.onProgress, progressSignal => localOperation(async () => {
+    const signals=[input.signal,progressSignal].filter((signal):signal is AbortSignal=>signal!==undefined);
+    const signal=signals.length?AbortSignal.any(signals):undefined;
     const info = await stat(input.path);
     if (!info.isFile() || info.size < 1 || info.size > 1024 * 1024 * 1024) fail('成片文件为空或超过 1GiB');
     const sourceArgs = ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-format_whitelist', localVideoFormats];
