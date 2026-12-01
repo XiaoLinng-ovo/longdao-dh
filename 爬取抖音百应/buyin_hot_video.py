@@ -1,0 +1,1497 @@
+# -*- coding: utf-8 -*-
+"""
+巨量百应 · 灵感中心-热门视频 三层采集（可断点续采）
+
+    一级类目 -> 二级类目 -> 每个二级类目前 N 个商品 -> 每商品前 N 个带货视频
+
+数据来源（只拦截页面自身请求，不做签名逆向）：
+
+  1) GET  /api/anchor/creative/search_videos
+     爆款视频页列表：视频的播放量/点赞量/类目结算金额区间 + 关联商品
+  2) POST /pc/selection/decision/pack_detail   data_module=core / pc-non-core
+     商品详情：价格、销量、结算金额、佣金率、转化率、30 天逐日序列
+  3) POST /pc/selection/decision/pack_detail   data_module=dynamic
+     「带货内容 > 视频」列表：每个带货视频的播放/点赞/销量/结算金额/转化率
+
+重要：接口带 a_bogus 签名且与请求体绑定（实测复用同一签名改 body 返回
+      10001010A 风控），所以必须驱动页面真实点击，不能自己拼请求。
+      所有交互已做拟人化处理，避免被风控。
+
+断点续采：
+    列表结果存 output_secondary/state/lists/<一级id>_<二级id>.json
+    商品详情存 output_secondary/state/details/<推广id>.json
+    每完成一个商品就落盘并刷新 CSV，中途 Ctrl+C / 崩溃 / 风控中断后
+    再次执行同样的命令即可从断点继续。用 --restart 清空重来。
+
+用法：
+    python buyin_hot_video.py --login
+    python buyin_hot_video.py --industries 4 --products 20 --videos 20
+    python buyin_hot_video.py --industries all --products 20 --videos 20
+"""
+
+from __future__ import annotations
+
+# ==================== 常用参数：直接修改这里 ====================
+DEFAULT_INDUSTRIES = "all"         # 行业类目，例："4,7"；"all" 为全部
+DEFAULT_SUBCATEGORIES = "all"      # 空=行业整体；all=选中行业下全部二级类目；也可填二级类目 ID
+DEFAULT_PRODUCTS_PER_INDUSTRY = 20
+DEFAULT_VIDEOS_PER_PRODUCT = 20    # 每个商品的视频数，可改为 30、50 等
+DEFAULT_LEVEL = "3"               # 达人等级
+DEFAULT_TIME_RANGE = "3"          # 热门列表：3=上1周，4=近一个月
+DEFAULT_SORT = "2"                # 2=新增结算金额，1=新增播放量
+DEFAULT_OUTPUT_FOLDER = "output_secondary"
+DEFAULT_DELAY_SECONDS = (8.0, 20.0)
+DEFAULT_CHROME_DEBUG_PORT = 9222
+# 命令行显式传入的参数优先于上面的默认值。
+# ==============================================================
+
+import argparse
+import csv
+import json
+import random
+import re
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
+from urllib.request import urlopen
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+
+from playwright.sync_api import TimeoutError as PWTimeoutError
+from playwright.sync_api import Error as PWError
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent
+PROFILE_DIR = ROOT / ".chrome-profile"
+OUT_DIR = ROOT / DEFAULT_OUTPUT_FOLDER
+
+LOGIN_URL = "https://buyin.jinritemai.com/mpa/account/login?type=24"
+
+HOT_VIDEO_URL = (
+    "https://buyin.jinritemai.com/dashboard/inspiration-center/hot-video"
+    "?category_id={industry}&first_category_id=&level={level}&duration=&special_select="
+    "&time_range_id={time_range}&sort_options={sort}&pre_universal_page_params_id="
+    "&universal_page_params_id={page_id}"
+)
+
+DETAIL_URL = (
+    "https://buyin.jinritemai.com/dashboard/merch-picking-library/merch-promoting?id={pid}"
+)
+
+LIST_API = "/api/anchor/creative/search_videos"
+DETAIL_API = "/pc/selection/decision/pack_detail"
+
+INDUSTRIES: Dict[int, str] = {
+    4: "服装",
+    7: "家居日用",
+    13: "食品饮料",
+    9: "美妆",
+    8: "生鲜",
+    20: "珠宝文玩",
+    10: "母婴宠物",
+    14: "3C数码家电",
+    16: "鞋靴箱包",
+    18: "运动户外",
+    23: "酒类",
+    5: "个人护理",
+    19: "钟表饰品",
+    24: "滋补保健",
+    2: "玩具乐器",
+    15: "图书教育",
+    11: "鲜花园艺",
+}
+
+# 百应页面当前返回的行业 -> 二级类目映射（first_category_id）。
+# 采集时仍以页面真实点击和实际接口参数为准，避免仅拼 URL 导致筛选未生效。
+SUBCATEGORIES: Dict[int, Dict[int, str]] = {
+    4: {1000003282: "服装"},
+    7: {1000005069: "居家日用", 1000004471: "家具", 1000004647: "家清纸品",
+        1000003143: "电器", 1000002719: "电子/电工", 1000001142: "五金/工具",
+        1000009092: "餐饮厨具", 1000004788: "家装建材", 1000006002: "汽车用品",
+        1000004472: "家装灯饰光源"},
+    13: {1000009089: "冷冻/冷藏制品", 1000007625: "现制餐饮美食",
+         1000009090: "粮油干货/方便速食", 1000001823: "水饮冲调", 1000000724: "休闲食品"},
+    9: {1000002395: "彩妆香水"},
+    8: {1000003801: "海鲜水产", 1000006263: "肉禽蛋品", 1000001991: "水果蔬菜"},
+    20: {1000001468: "文玩收藏", 1000007741: "工艺品", 1000007740: "黄金珠宝玉石"},
+    10: {1000002529: "宠物生活", 1000005784: "母婴用品"},
+    14: {1000007020: "3C数码及配件"},
+    16: {1000000958: "箱包", 1000000957: "鞋靴"},
+    18: {1000000024: "运动休闲用品", 1000004259: "户外装备"},
+    23: {1000004960: "酒类"},
+    5: {1000003462: "个人护理"},
+    19: {1000000026: "钟表眼镜", 1000001822: "时尚饰品"},
+    24: {1000002718: "传统滋补"},
+    2: {1000005222: "乐器及配件", 1000001467: "玩具"},
+    15: {1000002394: "办公设备及耗材", 1000006345: "书籍/杂志/报纸"},
+    11: {1000005603: "农资园艺"},
+}
+
+# 与飞书表头逐列对齐（A..S）
+PRODUCT_COLUMNS = [
+    "商品主图",
+    "商品标题",
+    "商品ID",
+    "价格",
+    "销量",
+    "总结算金额",
+    "近月结算金额",
+    "佣金率",
+    "GMV(结算/佣金)",
+    "转化率",
+    "近周占比",
+    "近周占比得分",
+    "总播放量",
+    "类目结算金额",
+    "千次播放结算金额（类目结算金额/总播放量）",
+    "总点赞量",
+    "千次播放结算排名",
+    "千次播放结算得分",
+    "加权综合得分",
+]
+
+# 附加的排查/追溯列，写在单独文件里，不干扰上面的对齐
+PRODUCT_EXTRA_COLUMNS = ["行业类目", "一级类目ID", "二级类目", "二级类目ID", "推广ID", "佣金金额", "详情状态", "视频采集状态", "已采视频数", "平台视频总数"]
+
+VIDEO_COLUMNS = [
+    "行业类目",
+    "一级类目ID",
+    "二级类目",
+    "二级类目ID",
+    "商品ID",
+    "商品标题",
+    "视频ID",
+    "视频标题",
+    "视频封面",
+    "视频链接",
+    "带货达人",
+    "达人等级",
+    "达人粉丝数",
+    "达人地区",
+    "发布时间",
+    "播放量",
+    "点赞量",
+    "评论数",
+    "分享数",
+    "本品销量",
+    "本品结算金额",
+    "下单转化率",
+    "点击率",
+    "视频时长(秒)",
+]
+
+
+# ==========================================================================
+# 基础工具
+# ==========================================================================
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+class RiskControl(Exception):
+    """页面出现风控/验证信号。"""
+
+
+RISK_MARKERS = (
+    "安全验证", "验证码", "环境存在风险", "请稍后重试",
+    "滑动验证", "操作过于频繁", "访问异常",
+)
+
+
+def human_delay(base: float = 1.0, spread: float = 0.6,
+                long_chance: float = 0.15, long_range=(2.0, 5.5)) -> None:
+    """非均匀停顿：高斯分布 + 偶发长停顿。"""
+    d = max(0.35, random.gauss(base, spread))
+    if random.random() < long_chance:
+        d += random.uniform(*long_range)
+    time.sleep(d)
+
+
+def pause(a: float = 0.8, b: float = 2.0) -> None:
+    human_delay(base=(a + b) / 2, spread=max(0.15, (b - a) / 3))
+
+
+def pick(node: Any, *path: str) -> Any:
+    cur = node
+    for key in path:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+    return cur
+
+
+def to_number(text: Any) -> Optional[float]:
+    """区间取中值；各端点独立换算，+ 号保留其展示下限。"""
+    if text is None:
+        return None
+    if isinstance(text, (int, float)):
+        return float(text)
+    raw = str(text).strip()
+    if not raw:
+        return None
+    tokens = re.findall(r"(\d+(?:\.\d+)?)\s*([百千万亿]?)", raw.replace(",", ""))
+    if not tokens:
+        return None
+    units = {"": 1.0, "百": 100.0, "千": 1000.0, "万": 10000.0, "亿": 100000000.0}
+    left, left_unit = float(tokens[0][0]), tokens[0][1]
+    if len(tokens) >= 2:
+        right, right_unit = float(tokens[1][0]), tokens[1][1]
+        # "10-50万" 省略了左侧单位；"5000-1万" 则是混合单位。
+        if not left_unit and right_unit and left <= right:
+            left_unit = right_unit
+        return round((left * units[left_unit] + right * units[right_unit]) / 2, 2)
+    sign = -1 if raw.lstrip("¥￥ ").startswith("-") else 1
+    return round(sign * left * units[left_unit], 2)
+
+
+def format_cn(value: Any) -> str:
+    """按百应展示风格格式化：200万+ / 4000+ / 1.2亿+。"""
+    if value is None or value == "":
+        return ""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if num >= 100_000_000:
+        return f"{num / 100_000_000:.1f}亿+".replace(".0亿", "亿")
+    if num >= 10_000:
+        return f"{num / 10_000:.0f}万+"
+    if num >= 1_000:
+        return f"{int(num // 1000) * 1000}+"
+    return f"{num:.0f}"
+
+
+def cents(value: Any) -> Optional[float]:
+    """百应金额字段单位是「分」。"""
+    if value is None:
+        return None
+    try:
+        return round(float(value) / 100.0, 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def ts_to_str(ts: Any) -> str:
+    try:
+        ts = int(ts)
+    except (TypeError, ValueError):
+        return ""
+    if ts <= 0:
+        return ""
+    tz = timezone(timedelta(hours=8))
+    return datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def min_max_score(values: List[Optional[float]]) -> List[float]:
+    nums = [v for v in values if v is not None]
+    if not nums:
+        return [0.0 for _ in values]
+    lo, hi = min(nums), max(nums)
+    out: List[float] = []
+    for v in values:
+        if v is None:
+            out.append(0.0)
+        elif hi == lo:
+            out.append(100.0)
+        else:
+            out.append(round((v - lo) / (hi - lo) * 100, 2))
+    return out
+
+
+# ==========================================================================
+# 拟人化浏览器交互
+# ==========================================================================
+
+def is_logged_in(page) -> bool:
+    url = page.url
+    if "buyin.jinritemai.com" not in url:
+        return False
+    return not re.search(r"passport|sso|account/login|/mpa/", url, re.I)
+
+
+def wait_for_login(page, timeout_s: int = 900) -> bool:
+    deadline = time.time() + timeout_s
+    tick = 0
+    while time.time() < deadline:
+        try:
+            url = page.url
+        except Exception:
+            log("浏览器窗口已关闭。")
+            return False
+        tick += 1
+        if tick % 5 == 1:
+            log(f"[状态] {time.strftime('%H:%M:%S')} {url}")
+        if is_logged_in(page):
+            body = page.evaluate("() => document.body ? document.body.innerText : ''") or ""
+            if len(body) > 200:
+                return True
+        page.wait_for_timeout(3000)
+    return False
+
+
+def page_text(page, limit: int = 5000) -> str:
+    try:
+        return page.evaluate(
+            "(n) => document.body ? document.body.innerText.slice(0, n) : ''", limit
+        ) or ""
+    except Exception:
+        return ""
+
+
+def check_risk(page) -> None:
+    txt = page_text(page)
+    for marker in RISK_MARKERS:
+        if marker in txt:
+            raise RiskControl(marker)
+    if "/verify" in page.url or "captcha" in page.url.lower():
+        raise RiskControl("跳转到验证页")
+
+
+def human_click_text(page, text: str) -> bool:
+    """鼠标先移到目标附近，再分步移入，最后带抖动点击。"""
+    box = page.evaluate(
+        """(needle) => {
+            const all = [...document.querySelectorAll('div,span,li,a,button,section')];
+            const exact = all.filter(el => (el.textContent || '').trim() === needle);
+            const visible = exact.filter(el => {
+                const r = el.getBoundingClientRect();
+                return r.width > 2 && r.height > 2
+                       && r.top > -200 && r.bottom < innerHeight + 400;
+            });
+            const el = visible[visible.length - 1] || exact[exact.length - 1];
+            if (!el) return null;
+            el.scrollIntoView({ block: 'center' });
+            const r = el.getBoundingClientRect();
+            return { x: r.x, y: r.y, w: r.width, h: r.height };
+        }""",
+        text,
+    )
+    if not box:
+        return click_by_text_dom(page, text)
+    tx = box["x"] + box["w"] * random.uniform(0.32, 0.68)
+    ty = box["y"] + box["h"] * random.uniform(0.35, 0.65)
+    page.mouse.move(tx + random.uniform(-160, 160), ty + random.uniform(-110, 110),
+                    steps=random.randint(8, 18))
+    human_delay(0.18, 0.09)
+    page.mouse.move(tx, ty, steps=random.randint(10, 24))
+    human_delay(0.12, 0.06)
+    page.mouse.down()
+    time.sleep(random.uniform(0.05, 0.14))
+    page.mouse.up()
+    return True
+
+
+def click_by_text_dom(page, text: str) -> bool:
+    """兜底：个别 tab 被判定不可见时直接派发 DOM click。"""
+    info = page.evaluate(
+        """(needle) => {
+            const all = [...document.querySelectorAll('div,span,li,a,button,section')];
+            const exact = all.filter(el => (el.textContent || '').trim() === needle);
+            const target = exact[exact.length - 1];
+            if (!target) return false;
+            target.click();
+            return true;
+        }""",
+        text,
+    )
+    return bool(info)
+
+
+def click_with_retry(page, text: str, tries: int = 5, interval_ms: int = 1500) -> bool:
+    for _ in range(tries):
+        if human_click_text(page, text):
+            return True
+        if click_by_text_dom(page, text):
+            return True
+        page.wait_for_timeout(interval_ms + random.randint(-300, 700))
+    log(f"  [点击] 「{text}」重试 {tries} 次失败")
+    return False
+
+
+def wait_for_text(page, text: str, timeout_s: float = 20.0) -> bool:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        found = page.evaluate(
+            """(needle) => [...document.querySelectorAll('div,span,li,a,button')]
+                 .some(el => (el.textContent || '').trim() === needle)""",
+            text,
+        )
+        if found:
+            return True
+        page.wait_for_timeout(600)
+    return False
+
+
+def human_wheel_scroll(page, rounds: int = 1) -> None:
+    """鼠标滚轮分段滚动，偶尔回滚，像人在看列表。"""
+    size = page.evaluate("() => ({w: innerWidth, h: innerHeight})") or {"w": 1440, "h": 900}
+    page.mouse.move(size["w"] * random.uniform(0.4, 0.62),
+                    size["h"] * random.uniform(0.45, 0.7),
+                    steps=random.randint(6, 14))
+    for _ in range(rounds):
+        for _ in range(random.randint(2, 4)):
+            page.mouse.wheel(0, random.randint(280, 620))
+            time.sleep(random.uniform(0.25, 0.7))
+        human_delay(0.9, 0.45)
+        if random.random() < 0.25:
+            page.mouse.wheel(0, -random.randint(80, 260))
+            human_delay(0.6, 0.3)
+
+
+# ==========================================================================
+# 断点续采：状态存取
+# ==========================================================================
+
+def state_dir(out_dir: Path) -> Path:
+    d = out_dir / "state"
+    (d / "lists").mkdir(parents=True, exist_ok=True)
+    (d / "details").mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def load_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def save_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)  # 原子替换，避免写一半被中断
+
+
+def query_signature(args, subcategory_id: Optional[int] = None) -> Dict[str, str]:
+    signature = {"date": getattr(args, "batch_date", None) or datetime.now().strftime("%Y-%m-%d"),
+                 "level": str(args.level), "time_range": str(args.time_range),
+                 "sort": str(args.sort)}
+    if subcategory_id is not None:
+        signature["subcategory_id"] = str(subcategory_id)
+        signature["selection_version"] = "2"
+    return signature
+
+
+def cached_product_list(cached: Any, args,
+                        subcategory_id: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
+    # 旧格式没有筛选条件，首次升级时重抓列表，不删除旧详情。
+    if not isinstance(cached, dict) or cached.get("query") != query_signature(args, subcategory_id):
+        return None
+    products = cached.get("products")
+    if not isinstance(products, list) or (len(products) < args.products and not (
+            cached.get("collection", {}).get("validated") is True
+            and cached.get("collection", {}).get("source_exhausted") is True
+            and len(products) >= cached.get("collection", {}).get("collected_products", len(products)))):
+        return None
+    return products[:args.products]
+
+
+def detail_complete(detail: Any, target: int) -> bool:
+    if not isinstance(detail, dict):
+        return False
+    info = detail.get("info") or {}
+    if not any(info.get(key) is not None for key in ("sales", "sales_amount", "price")) \
+            and not info.get("daily_series"):
+        return False
+    count = len({str(v.get("content_id")) for v in detail.get("videos") or []
+                 if isinstance(v, dict) and v.get("content_id")})
+    if count >= target:
+        return True
+    meta = detail.get("collection") or {}
+    total = meta.get("total_videos")
+    if not meta.get("source_exhausted"):
+        return False
+    return count >= total if isinstance(total, int) else count == meta.get("collected_videos")
+
+
+def detail_cache_matches(detail: Any, args) -> bool:
+    return (isinstance(detail, dict)
+            and (detail.get("collection") or {}).get("query") == query_signature(args))
+
+
+def preserve_partial_detail(previous: Any, current: Dict[str, Any], args) -> Dict[str, Any]:
+    if not detail_cache_matches(previous, args) or not detail_cache_matches(current, args):
+        return current
+    old_meta, meta = previous.get("collection") or {}, current["collection"]
+    old_total, total = old_meta.get("total_videos"), meta.get("total_videos")
+    # 平台总数发生变化时以新快照为准，避免混入已经不在列表中的视频。
+    if meta.get("source_exhausted") or (total is not None and old_total is not None and total != old_total):
+        return current
+    videos = {}
+    for item in (current.get("videos") or []) + (previous.get("videos") or []):
+        cid = str(item.get("content_id") or "")
+        if cid:
+            videos.setdefault(cid, item)
+    merged_meta = {**meta, "total_videos": total if total is not None else old_total,
+                   "collected_videos": len(videos),
+                   "pages": sorted(set(meta.get("pages") or []) | set(old_meta.get("pages") or []))}
+    return {**current, "info": {**(previous.get("info") or {}), **(current.get("info") or {})},
+            "videos": list(videos.values()), "collection": merged_meta}
+
+
+def chrome_debugging_endpoint(port: Any) -> Optional[str]:
+    """返回可连接的本机 Chrome 调试地址，无效端口返回空。"""
+    try:
+        port = int(port)
+        if not 1 <= port <= 65535:
+            return None
+        endpoint = f"http://127.0.0.1:{port}"
+        with urlopen(endpoint + "/json/version", timeout=1) as response:
+            payload = json.load(response)
+            debugger_url = payload.get("webSocketDebuggerUrl") if isinstance(payload, dict) else None
+            if isinstance(debugger_url, str) and debugger_url.startswith("ws"):
+                return endpoint
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    return None
+
+
+def existing_chrome_endpoint() -> Optional[str]:
+    """查找可复用的本工具 Chrome 调试端口，不结束用户浏览器进程。"""
+    ports = []
+    try:
+        ports.append(int((PROFILE_DIR / "DevToolsActivePort").read_text().splitlines()[0]))
+    except (OSError, ValueError, IndexError):
+        pass
+
+    # 登录窗口由平台启动器以固定端口 9222 打开。DevToolsActivePort 可能保留上次
+    # Chrome 退出前的随机端口，失效时必须继续探测这个稳定端口。
+    ports.append(DEFAULT_CHROME_DEBUG_PORT)
+    for port in dict.fromkeys(ports):
+        endpoint = chrome_debugging_endpoint(port)
+        if endpoint:
+            return endpoint
+    return None
+
+
+def update_category_catalog(payload: Any) -> None:
+    categories = pick(payload, "data", "search_options", "category")
+    if not isinstance(categories, list) or not categories:
+        raise RuntimeError("未取得网站当前类目树，停止采集以免遗漏二级类目")
+    industries, children = {}, {}
+    for category in categories:
+        industry = category["industry"]
+        industry_id = int(industry["id"])
+        industries[industry_id] = industry["name"]
+        children[industry_id] = {int(item["id"]): item["name"]
+                                 for item in category.get("first_category", [])}
+    INDUSTRIES.clear()
+    INDUSTRIES.update(industries)
+    SUBCATEGORIES.clear()
+    SUBCATEGORIES.update(children)
+
+
+def load_category_catalog(page, args, out_dir: Path) -> None:
+    with page.expect_response(lambda response: "/api/anchor/creative/get_video_search_option" in response.url,
+                              timeout=30000) as pending:
+        page.reload(wait_until="domcontentloaded", timeout=60000)
+    response = pending.value
+    payload = response.json()
+    if response.status != 200 or payload.get("code", 0) not in (0, "0"):
+        raise RuntimeError("读取类目树失败")
+    update_category_catalog(payload)
+    save_json(out_dir / "category_catalog.json", {"captured_at": datetime.now().astimezone().isoformat(),
+              "categories": pick(payload, "data", "search_options", "category")})
+    log(f"[类目] 网站当前 {len(INDUSTRIES)} 个一级类目、{sum(map(len, SUBCATEGORIES.values()))} 个二级类目")
+
+
+def list_request_matches(url: str, industry_id: int, subcategory_id: Optional[int], args) -> bool:
+    if LIST_API not in url:
+        return False
+    query = parse_qs(urlparse(url).query, keep_blank_values=True)
+    expected = {"industry_id": str(industry_id),
+                "first_category_id": str(subcategory_id) if subcategory_id is not None else "",
+                "level": str(args.level), "time_range_id": str(args.time_range),
+                "sort_id": str(args.sort), "sort_type": "2"}
+    return all(query.get(key, ["" if key == "first_category_id" else None])[0] == value
+               for key, value in expected.items())
+
+
+class CollectedProducts(list):
+    def __init__(self, products, collection):
+        super().__init__(products)
+        self.collection = collection
+
+
+def select_list_filters(page, industry_id, subcategory_id, args) -> None:
+    # URL 中的类目和时间参数可能被页面默认状态覆盖，必须操作可见控件。
+    level_text = f"Lv {args.level}"
+    level = page.locator("div[class*='valueItem']").filter(has_text=re.compile(r"^" + re.escape(level_text) + r"$"))
+    level.wait_for(state="visible", timeout=15000)
+    if "valueItemAllSelected" not in (level.get_attribute("class") or ""):
+        level.click()
+    time_tabs = page.locator("div[class*='timeRan'] > div")
+    time_tab = time_tabs.nth(0 if str(args.time_range) == "3" else 1)
+    if "item_selected" not in (time_tab.get_attribute("class") or ""):
+        time_tab.click()
+    sort_text = "新增结算金额" if str(args.sort) == "2" else "新增播放量"
+    sort = page.locator("div[class*='sortOptions_item']").filter(has_text=sort_text)
+    if "item_selected" not in (sort.get_attribute("class") or ""):
+        sort.click()
+    parent = page.locator("span[class*='valueItem']").filter(
+        has_text=re.compile(r"^" + re.escape(INDUSTRIES[industry_id]) + r"$"))
+    if subcategory_id is None:
+        # 行业整体模式也要真实点击，不能仅依赖 URL。
+        parent.click()
+    else:
+        child = page.locator("section[class*='childrenMenuItem']:visible").filter(
+            has_text=re.compile(r"^" + re.escape(SUBCATEGORIES[industry_id][subcategory_id]) + r"$"))
+        for _ in range(4):
+            try:
+                parent.hover(timeout=10000)
+                child.wait_for(state="visible", timeout=4000)
+                if child.evaluate("el => { if (!el.getBoundingClientRect().width) return false; el.click(); return true; }"):
+                    return
+            except PWError:
+                if page.is_closed():
+                    raise
+            page.wait_for_timeout(300)
+        raise RuntimeError(f"二级类目菜单未能稳定显示：{SUBCATEGORIES[industry_id][subcategory_id]}")
+
+
+def collect_products(page, industry_id: int, args,
+                     subcategory_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    pages: Dict[int, Dict[str, Any]] = {}
+    requests: Dict[int, Dict[str, str]] = {}
+    errors = []
+
+    def capture(response) -> None:
+        if not list_request_matches(response.url, industry_id, subcategory_id, args):
+            return
+        try:
+            payload = response.json()
+            if response.status != 200 or payload.get("code", 0) not in (0, "0"):
+                errors.append(str(payload.get("msg") or payload.get("message") or response.status))
+                return
+            data = payload.get("data")
+            if not isinstance(data, dict) or not isinstance(data.get("video_list"), list):
+                return
+            number = int(parse_qs(urlparse(response.url).query)["page"][0])
+            if number >= 1:
+                pages[number] = data
+                # 保存筛选与页码，排除带签名的完整 URL。
+                requests[number] = {k: v[0] for k, v in parse_qs(urlparse(response.url).query).items()
+                                    if k in ("industry_id", "first_category_id", "level", "time_range_id",
+                                             "sort_id", "sort_type", "page", "page_size")}
+        except (ValueError, KeyError, TypeError, PWError):
+            pass
+
+    page.on("response", capture)
+    label = INDUSTRIES[industry_id] + (" > " + SUBCATEGORIES[industry_id][subcategory_id]
+                                      if subcategory_id is not None else "")
+    log(f"[列表] {label}")
+    try:
+        page.goto(HOT_VIDEO_URL.format(industry=industry_id, level=args.level,
+                  time_range=args.time_range, sort=args.sort, page_id=args.page_id),
+                  wait_until="domcontentloaded", timeout=60000)
+        check_risk(page)
+        select_list_filters(page, industry_id, subcategory_id, args)
+        deadline = time.monotonic() + args.video_page_timeout
+        while 1 not in pages and time.monotonic() < deadline and not errors:
+            page.wait_for_timeout(250)
+        if 1 not in pages:
+            check_risk(page)
+            raise RuntimeError(f"{label} 未取得匹配类目、等级、时间、排序的成功首页响应：{errors}")
+
+        def products_from_pages():
+            products, seen = [], set()
+            for number in sorted(pages):
+                if number > 1 and number - 1 not in pages:
+                    break
+                for video in pages[number]["video_list"]:
+                    vb = video.get("video_basic") or {}
+                    for prod in vb.get("product_list") or []:
+                        pid = str(prod.get("promotion_id") or "")
+                        if not pid or pid in seen:
+                            continue
+                        seen.add(pid)
+                        products.append({"industry_id": industry_id, "industry_name": INDUSTRIES[industry_id],
+                            "subcategory_id": subcategory_id,
+                            "subcategory_name": SUBCATEGORIES[industry_id].get(subcategory_id, ""),
+                            "promotion_id": pid, "product_id": str(prod.get("product_id") or ""),
+                            "name": prod.get("name") or "", "cover": prod.get("cover") or "",
+                            "page_views": vb.get("page_views"), "likes": vb.get("likes"),
+                            "gmv_range": vb.get("gmv_range"), "video_id": vb.get("id") or ""})
+            return products
+
+        exhausted = False
+        idle_scrolls = 0
+        for attempt in range(args.max_scroll + 1):
+            products = products_from_pages()
+            contiguous = sorted(pages) == list(range(1, max(pages) + 1))
+            exhausted = contiguous and pages[max(pages)].get("has_more") is False
+            if len(products) >= args.products or exhausted or attempt == args.max_scroll:
+                break
+            check_risk(page)
+            previous_page = max(pages)
+            human_wheel_scroll(page, 1)
+            deadline = time.monotonic() + min(3, args.video_page_timeout)
+            while max(pages) == previous_page and time.monotonic() < deadline and not errors:
+                page.wait_for_timeout(250)
+            idle_scrolls = idle_scrolls + 1 if max(pages) == previous_page else 0
+            if errors or idle_scrolls >= 6:
+                break
+        meta = {"validated": True, "source_exhausted": exhausted, "pages": sorted(pages),
+                "requests": [requests[n] for n in sorted(requests)],
+                "collected_products": len(products), "api_errors": errors,
+                "incomplete_reason": "" if len(products) >= args.products or exhausted else "翻页未完成，需重试"}
+        log(f"[列表] {label}：取得 {min(args.products, len(products))} 个商品" +
+            ("，平台列表已结束" if exhausted else ""))
+        return CollectedProducts(products[:args.products], meta)
+    finally:
+        page.remove_listener("response", capture)
+
+
+def _sink(response, api_marker: str, out: List[Dict[str, Any]]) -> None:
+    if api_marker not in response.url:
+        return
+    try:
+        out.append(response.json())
+    except Exception:
+        pass
+
+
+# ==========================================================================
+# 第二层：商品详情 + 带货视频
+# ==========================================================================
+
+def video_request_params(response, promotion_id: str) -> Optional[Dict[str, Any]]:
+    if DETAIL_API not in response.url:
+        return None
+    try:
+        body = response.request.post_data_json or {}
+    except Exception:
+        return None
+    params = pick(body, "dynamic_params", "sale_content_data_params")
+    if (str(body.get("biz_id")) != str(promotion_id) or not isinstance(params, dict)
+            or params.get("content_type") != "video"):
+        return None
+    return params
+
+
+def video_next_button(page):
+    # 页面还有其他分页器，优先限定在“共 N 个视频”的容器中。
+    section = page.locator("div[class*='paginationContainer']").filter(
+        has_text=re.compile(r"共\s*\d+\s*个视频"))
+    buttons = section.locator("li.aurora-pagination-next:visible")
+    if buttons.count() == 1:
+        return buttons.first
+    buttons = page.locator("li.aurora-pagination-next:visible")
+    return buttons.first if buttons.count() == 1 else None
+
+
+def collect_video_pages(page, payloads: List[Dict[str, Any]],
+                        pages: Dict[int, Dict[str, Any]], args) -> Dict[str, Any]:
+    exhausted = False
+    reason = ""
+    while True:
+        count = len(merge_videos(payloads))
+        totals = [p["total"] for p in pages.values() if p["total"] is not None]
+        total = max(totals) if totals else None
+        contiguous = bool(pages) and sorted(pages) == list(range(1, max(pages) + 1))
+        if contiguous and total is not None and count >= total:
+            exhausted = True
+            break
+        if count >= args.videos:
+            break
+        if not contiguous:
+            reason = "未收到有效的视频首页响应"
+            break
+
+        button = video_next_button(page)
+        for _ in range(args.video_scroll):
+            if button is not None:
+                break
+            human_wheel_scroll(page, 1)
+            page.wait_for_timeout(500)
+            check_risk(page)
+            button = video_next_button(page)
+        if button is None:
+            reason = "未找到唯一的视频下一页按钮"
+            break
+        disabled = (button.get_attribute("aria-disabled") == "true"
+                    or "pagination-disabled" in (button.get_attribute("class") or "")
+                    or button.locator("button:disabled").count() > 0)
+        if disabled:
+            exhausted = total is None
+            reason = "" if exhausted else f"分页已结束，但只取得 {count}/{total} 条视频"
+            break
+
+        expected = max(pages) + 1
+        before = count
+        try:
+            button.scroll_into_view_if_needed(timeout=10000)
+            human_delay(1.5, 0.4)
+            button.click(timeout=10000)
+            deadline = time.monotonic() + args.video_page_timeout
+            while expected not in pages and time.monotonic() < deadline:
+                page.wait_for_timeout(400)
+                check_risk(page)
+        except PWTimeoutError:
+            reason = f"第 {expected} 页点击超时"
+            break
+        if expected not in pages:
+            reason = f"第 {expected} 页未收到有效响应"
+            break
+        count = len(merge_videos(payloads))
+        log(f"      [视频] 第 {expected} 页，去重后 {count} 条，目标 {args.videos} 条")
+        if count <= before:
+            reason = f"第 {expected} 页没有新增视频，停止以避免重复翻页"
+            break
+
+    return {"requested_videos": args.videos, "total_videos": total,
+            "source_exhausted": exhausted, "pages": sorted(pages),
+            "collected_videos": len(merge_videos(payloads)), "incomplete_reason": reason,
+            "query": query_signature(args)}
+
+
+def fetch_product(context, product: Dict[str, Any], args) -> Dict[str, Any]:
+    core: List[Dict[str, Any]] = []
+    videos: List[Dict[str, Any]] = []
+    video_pages: Dict[int, Dict[str, Any]] = {}
+    api_errors: List[str] = []
+    header: Dict[str, Any] = {}
+    page = context.new_page()
+
+    def on_response(resp):
+        if DETAIL_API not in resp.url:
+            return
+        try:
+            data = resp.json()
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        if data.get("st", 0) not in (0, "0") or data.get("code", 0) not in (0, "0"):
+            api_errors.append(str(data.get("msg") or data.get("message") or data.get("st")))
+            return
+        model = pick(data, "data", "model") or {}
+        if "sale_content_data" not in model:
+            core.append(data)
+            return
+        params = video_request_params(resp, product["promotion_id"])
+        content = model["sale_content_data"]
+        if params is None or not isinstance(content, dict):
+            return
+        if content.get("code", 0) not in (0, "0"):
+            api_errors.append(str(content.get("msg") or content.get("code")))
+            return
+        if not isinstance(content.get("content_list"), list):
+            return
+        try:
+            page_no = int(params["page_no"])
+            total = int(content["count"]) if content.get("count") is not None else None
+        except (KeyError, TypeError, ValueError):
+            return
+        if page_no < 1 or (total is not None and total < 0):
+            return
+        videos.append(data)
+        video_pages[page_no] = {"total": total}
+
+    page.on("response", on_response)
+    try:
+        page.goto(DETAIL_URL.format(pid=product["promotion_id"]),
+                  wait_until="domcontentloaded", timeout=60000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=30000)
+        except PWTimeoutError:
+            pass
+        page.wait_for_timeout(2000)
+        check_risk(page)
+
+        # 有些商品不在接口的 product_infos 里，价格/佣金率从页面头部兜底读
+        header = read_detail_header(page)
+
+        wait_for_text(page, "带货数据", timeout_s=25)
+        if click_with_retry(page, "带货内容"):
+            human_delay(2.2, 0.9)
+        check_risk(page)
+        if click_with_retry(page, "视频"):
+            deadline = time.time() + 20
+            while time.time() < deadline and not videos:
+                page.wait_for_timeout(800)
+        check_risk(page)
+
+        collection = collect_video_pages(page, videos, video_pages, args)
+        if api_errors:
+            collection["api_errors"] = api_errors
+            for error in api_errors:
+                if any(marker in error for marker in RISK_MARKERS):
+                    raise RiskControl(error)
+    finally:
+        try:
+            page.close()
+        except Exception:
+            pass
+
+    info = merge_core(core, product)
+    if info.get("price") is None and header.get("price") is not None:
+        info["price"] = header["price"]
+        info["price_source"] = "dom"
+    if not info.get("cos_ratio") and header.get("cos_ratio"):
+        info["cos_ratio"] = header["cos_ratio"]
+        info["cos_ratio_source"] = "dom"
+    # 缓存保留已请求到的整页，CSV 再按目标裁剪，调大目标时可直接复用。
+    return {"info": info, "videos": merge_videos(videos), "collection": collection,
+            "collected_at": datetime.now().astimezone().isoformat(timespec="seconds")}
+
+
+def read_detail_header(page) -> Dict[str, Any]:
+    """从商品详情页头部读「到手价 / 佣金率」，接口没给时兜底。"""
+    try:
+        return page.evaluate(
+            r"""() => {
+                const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+                const nodes = [...document.querySelectorAll('div,span')];
+                const out = {};
+
+                const label = nodes.find(el => el.children.length === 0
+                                               && clean(el.textContent) === '到手价');
+                if (label) {
+                    let box = label;
+                    for (let i = 0; i < 4 && box; i++) {
+                        box = box.parentElement;
+                        if (!box) break;
+                        const m = clean(box.innerText).match(/¥\s*(\d+(?:\.\d+)?)/);
+                        if (m) { out.price = parseFloat(m[1]); break; }
+                    }
+                }
+
+                const cosLabel = nodes.find(el => el.children.length === 0
+                                                  && clean(el.textContent).startsWith('佣金'));
+                if (cosLabel) {
+                    let box = cosLabel;
+                    for (let i = 0; i < 4 && box; i++) {
+                        box = box.parentElement;
+                        if (!box) break;
+                        const m = clean(box.innerText).match(/(\d+(?:\.\d+)?)\s*%/);
+                        if (m) { out.cos_ratio = parseFloat(m[1]); break; }
+                    }
+                }
+                return out;
+            }"""
+        ) or {}
+    except Exception:
+        return {}
+
+
+def merge_core(payloads: List[Dict[str, Any]], product: Dict[str, Any]) -> Dict[str, Any]:
+    result: Dict[str, Any] = {}
+    want_pid = product.get("product_id")
+    for payload in payloads:
+        model = pick(payload, "data", "model") or {}
+
+        base = pick(model, "product", "product_base") or {}
+        if base.get("title"):
+            result.setdefault("title", base["title"])
+        if base.get("cover"):
+            result.setdefault("cover", base["cover"])
+
+        calc = pick(model, "promotion_data", "calculate_data") or {}
+        if calc.get("sales") is not None:
+            result["sales"] = calc.get("sales")
+            result["sales_amount"] = cents(calc.get("sales_amount"))
+            result["format_sales_amount"] = calc.get("format_sales_amount")
+            result["conversion_text"] = calc.get("format_order_conversion_rate")
+            result["conversion_rate"] = calc.get("order_conversion_rate")
+
+        series = pick(model, "promotion_data", "calculate_data_list") or []
+        if series:
+            result["daily_series"] = series
+
+        for info in pick(model, "shop_product_data", "product_infos") or []:
+            if not isinstance(info, dict):
+                continue
+            if want_pid and str(info.get("product_id") or "") != str(want_pid):
+                continue
+            bm = info.get("base_model") or {}
+            cos = pick(bm, "promotion_info", "cos_info", "cos") or {}
+            price = pick(bm, "marketing_info", "price_desc", "price", "origin")
+            if price is not None:
+                result["price"] = cents(price)
+            result["cos_fee"] = cents(pick(cos, "cos_fee", "origin"))
+            result["cos_ratio"] = pick(cos, "cos_ratio", "origin")
+            break
+    return result
+
+
+def merge_videos(payloads: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for payload in payloads:
+        for item in pick(payload, "data", "model", "sale_content_data", "content_list") or []:
+            cid = str(item.get("content_id") or "")
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            out.append(item)
+    return out
+
+
+def week_ratio(detail: Dict[str, Any], days: int = 7) -> Optional[float]:
+    rows = []
+    for row in detail.get("daily_series") or []:
+        amount = row.get("sales_amount")
+        if amount is None:
+            continue
+        rows.append((str(row.get("calculate_time") or ""), float(amount)))
+    if not rows:
+        return None
+    rows.sort(key=lambda x: x[0])
+    total = sum(v for _, v in rows)
+    if total <= 0:
+        return None
+    return round(sum(v for _, v in rows[-days:]) / total, 4)
+
+
+# ==========================================================================
+# 组装行 + 评分
+# ==========================================================================
+
+def build_product_rows(products: List[Dict[str, Any]],
+                       details: Dict[str, Dict[str, Any]],
+                       display: bool) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for product in products:
+        detail = (details.get(product["promotion_id"]) or {}).get("info") or {}
+        sales_amount = detail.get("sales_amount")
+        cos_ratio = detail.get("cos_ratio")
+        gmv = None
+        if sales_amount is not None and cos_ratio:
+            try:
+                gmv = round(sales_amount / (float(cos_ratio) / 100.0), 2)
+            except (TypeError, ZeroDivisionError):
+                gmv = None
+
+        play = to_number(product.get("page_views"))
+        likes = to_number(product.get("likes"))
+        category_amount = to_number(product.get("gmv_range"))
+        per_1000 = round(category_amount / play * 1000, 2) if (category_amount and play) else None
+
+        row = {
+            "商品主图": product["cover"] or detail.get("cover") or "",
+            "商品标题": product["name"] or detail.get("title") or "",
+            "商品ID": product["product_id"],
+            "价格": detail.get("price"),
+            "销量": detail.get("sales"),
+            "总结算金额": detail.get("format_sales_amount") if display else sales_amount,
+            "近月结算金额": detail.get("format_sales_amount") if display else sales_amount,
+            "佣金率": f"{cos_ratio}%" if cos_ratio else "",
+            "GMV(结算/佣金)": gmv,
+            "转化率": detail.get("conversion_text") or "",
+            "近周占比": week_ratio(detail),
+            "总播放量": format_cn(play) if display else play,
+            "类目结算金额": product.get("gmv_range") or "",
+            "千次播放结算金额（类目结算金额/总播放量）": per_1000,
+            "总点赞量": format_cn(likes) if display else likes,
+            # 扩展列（写到单独文件）
+            "行业类目": product["industry_name"],
+            "一级类目ID": product.get("industry_id", ""),
+            "二级类目": product.get("subcategory_name", ""),
+            "二级类目ID": product.get("subcategory_id", "") or "",
+            "推广ID": product["promotion_id"],
+            "佣金金额": detail.get("cos_fee"),
+            "详情状态": "OK" if detail else "缺失",
+        }
+        rows.append(row)
+    return rows
+
+
+def build_video_rows(products: List[Dict[str, Any]],
+                     details: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for product in products:
+        for item in (details.get(product["promotion_id"]) or {}).get("videos") or []:
+            media = item.get("media_info") or {}
+            duration = media.get("duration")
+            rows.append({
+                "行业类目": product["industry_name"],
+                "一级类目ID": product.get("industry_id", ""),
+                "二级类目": product.get("subcategory_name", ""),
+                "二级类目ID": product.get("subcategory_id", "") or "",
+                "商品ID": product["product_id"],
+                "商品标题": product["name"],
+                "视频ID": item.get("content_id") or "",
+                "视频标题": item.get("content_title") or "",
+                "视频封面": item.get("content_cover") or media.get("cover_url") or "",
+                "视频链接": f"https://www.douyin.com/video/{item.get('content_id')}"
+                if item.get("content_id") else "",
+                "带货达人": item.get("author_name") or "",
+                "达人等级": item.get("author_level"),
+                "达人粉丝数": item.get("author_fans_count"),
+                "达人地区": item.get("author_resident") or "",
+                "发布时间": ts_to_str(item.get("publish_time")),
+                "播放量": item.get("play_count"),
+                "点赞量": item.get("like_count"),
+                "评论数": item.get("comment_count"),
+                "分享数": item.get("share_count"),
+                "本品销量": item.get("format_sales") or "",
+                "本品结算金额": item.get("format_sales_amount") or "",
+                "下单转化率": item.get("format_order_conversion_rate") or "",
+                "点击率": item.get("click_rate"),
+                "视频时长(秒)": round(duration / 1000, 2)
+                if isinstance(duration, (int, float)) else "",
+            })
+    return rows
+
+
+def score_products(rows: List[Dict[str, Any]], w_week: float, w_per1000: float) -> None:
+    week = min_max_score([to_number(r.get("近周占比")) for r in rows])
+    per = min_max_score([to_number(r.get("千次播放结算金额（类目结算金额/总播放量）")) for r in rows])
+    for row, ws, ps in zip(rows, week, per):
+        row["近周占比得分"] = ws
+        row["千次播放结算得分"] = ps
+
+    ordered = sorted(
+        rows,
+        key=lambda r: (to_number(r.get("千次播放结算金额（类目结算金额/总播放量）")) is None,
+                       -(to_number(r.get("千次播放结算金额（类目结算金额/总播放量）")) or 0)),
+    )
+    for idx, row in enumerate(ordered, 1):
+        row["千次播放结算排名"] = idx
+
+    total = (w_week + w_per1000) or 1.0
+    for row in rows:
+        row["加权综合得分"] = round(
+            (row.get("近周占比得分", 0) * w_week + row.get("千次播放结算得分", 0) * w_per1000) / total,
+            2,
+        )
+
+
+def write_csv(rows: List[Dict[str, Any]], columns: List[str], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", newline="", encoding="utf-8-sig") as fh:
+        writer = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    tmp.replace(path)
+
+
+def flush_outputs(products: List[Dict[str, Any]], details: Dict[str, Dict[str, Any]],
+                  out_dir: Path, args) -> None:
+    """每完成一个商品就刷新一次 CSV —— 中断也不丢已采数据。"""
+    rows = build_product_rows(products, details, args.display_format)
+    for product, row in zip(products, rows):
+        detail = details.get(product["promotion_id"]) or {}
+        meta = detail.get("collection") or {}
+        row["视频采集状态"] = ("平台视频已采完" if detail_complete(detail, args.videos)
+                             and len(detail.get("videos") or []) < args.videos
+                             else "达到目标" if detail_complete(detail, args.videos) else "待补采")
+        row["已采视频数"] = min(args.videos, len(detail.get("videos") or []))
+        row["平台视频总数"] = meta.get("total_videos")
+    score_products(rows, args.weight_week, args.weight_per1000)
+    done = [p for p in products if p["promotion_id"] in details]
+
+    write_csv(rows, PRODUCT_COLUMNS, out_dir / "buyin_products.csv")
+    write_csv(
+        [r for r in rows if r["详情状态"] == "OK"],
+        PRODUCT_COLUMNS + PRODUCT_EXTRA_COLUMNS,
+        out_dir / "buyin_products_full.csv",
+    )
+    export_details = {key: {**value, "videos": (value.get("videos") or [])[:args.videos]}
+                      for key, value in details.items()}
+    write_csv(build_video_rows(done, export_details), VIDEO_COLUMNS, out_dir / "buyin_videos.csv")
+
+
+# ==========================================================================
+# CLI / 主流程
+# ==========================================================================
+
+def positive_int(value: str) -> int:
+    result = int(value)
+    if result <= 0:
+        raise argparse.ArgumentTypeError("必须是大于 0 的整数")
+    return result
+
+
+def batch_date(value: str) -> str:
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("批次日期必须为有效的 YYYY-MM-DD 日期") from exc
+    if parsed != value:
+        raise argparse.ArgumentTypeError("批次日期必须为 YYYY-MM-DD 格式")
+    return parsed
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="巨量百应 类目->商品->带货视频 三层采集（可续采）")
+    p.add_argument("--batch-date", type=batch_date, default=datetime.now().strftime("%Y-%m-%d"),
+                   help="断点批次日期，默认启动当天；跨日续采时指定原日期，不是历史数据筛选")
+    p.add_argument("--industries", default=DEFAULT_INDUSTRIES, help="行业类目 id，逗号分隔；all=网站全部行业")
+    p.add_argument("--subcategories", default=DEFAULT_SUBCATEGORIES,
+                   help="二级类目 ID，逗号分隔；all=所选行业下全部二级类目；none 或留空=行业整体")
+    p.add_argument("--products", type=positive_int, default=DEFAULT_PRODUCTS_PER_INDUSTRY, help="每个类目取前 N 个商品")
+    p.add_argument("--videos", type=positive_int, default=DEFAULT_VIDEOS_PER_PRODUCT, help="每个商品取前 N 个带货视频")
+    p.add_argument("--level", default=DEFAULT_LEVEL, help="作者等级")
+    p.add_argument("--time-range", default=DEFAULT_TIME_RANGE, help="3=近1周，4=近1个月")
+    p.add_argument("--sort", default=DEFAULT_SORT, help="2=新增结算金额，1=新增播放量")
+    p.add_argument("--page-id", default="edbc451b-64a9-48be-b744-de9d6e231106")
+    p.add_argument("--max-scroll", type=int, default=40)
+    p.add_argument("--video-scroll", type=int, default=8, help="查找视频分页器的最多滚动次数，不限制翻页数量")
+    p.add_argument("--video-page-timeout", type=positive_int, default=25, help="等待每页视频有效响应的秒数")
+    p.add_argument("--delay", nargs=2, type=float, default=list(DEFAULT_DELAY_SECONDS),
+                   metavar=("MIN", "MAX"), help="商品之间随机停顿秒数")
+    p.add_argument("--risk-wait", type=float, default=90.0, help="触发风控后的退避秒数")
+    p.add_argument("--out-dir", default=str(OUT_DIR))
+    p.add_argument("--cdp-url", default="", help="复用现有 Chrome 的调试地址；默认检测本工具已开启的 Chrome")
+    p.add_argument("--login", action="store_true", help="只打开浏览器完成登录")
+    p.add_argument("--headless", action="store_true")
+    p.add_argument("--display-format", action="store_true",
+                   help="金额/播放/点赞输出百应展示格式（¥140万+ / 200万+）")
+    p.add_argument("--weight-week", type=float, default=1.0)
+    p.add_argument("--weight-per1000", type=float, default=1.0)
+    p.add_argument("--refresh-list", action="store_true", help="忽略已缓存的列表，重新抓商品列表")
+    p.add_argument("--redo", default="",
+                   help="强制重采这些推广ID（逗号分隔），忽略其断点缓存")
+    p.add_argument("--restart", action="store_true", help="清空断点状态，从头再来")
+    p.add_argument("--keep-json", action="store_true")
+    args = p.parse_args(argv)
+    if args.subcategories.strip().lower() == "none":
+        args.subcategories = ""
+    if str(args.time_range) not in ("3", "4") or str(args.sort) not in ("1", "2") or str(args.level) not in tuple(map(str, range(8))):
+        p.error("时间范围仅支持 3/4，排序仅支持 1/2，等级仅支持 0～7")
+    if args.products <= 0 or args.videos <= 0:
+        p.error("顶部配置中的商品数和视频数必须大于 0")
+    if args.max_scroll < 0 or args.video_scroll < 0:
+        p.error("滚动次数不能为负数")
+    if args.delay[0] < 0 or args.delay[1] < args.delay[0] or args.risk_wait < 0:
+        p.error("停顿必须非负，且 MAX 不得小于 MIN")
+    if args.industries.strip().lower() != "all":
+        try:
+            ids = [int(x) for x in args.industries.split(",") if x.strip()]
+        except ValueError:
+            p.error("行业类目必须是逗号分隔的数字或 all")
+        if not ids:
+            p.error("至少指定一个行业类目")
+    subcategory_arg = args.subcategories.strip().lower()
+    if subcategory_arg and subcategory_arg != "all":
+        try:
+            selected = [int(x.strip()) for x in args.subcategories.split(",") if x.strip()]
+        except ValueError:
+            p.error("二级类目必须是逗号分隔的数字 ID 或 all")
+        if not selected:
+            p.error("二级类目 ID 不能为空")
+    return args
+
+
+def collection_targets(args) -> List[tuple[int, Optional[int]]]:
+    if args.industries.strip().lower() == "all":
+        industry_ids = list(INDUSTRIES)
+    else:
+        industry_ids = [int(x.strip()) for x in args.industries.split(",") if x.strip()]
+    industry_ids = list(dict.fromkeys(industry_ids))
+    unknown = set(industry_ids) - INDUSTRIES.keys()
+    if unknown:
+        raise ValueError(f"网站当前没有这些一级类目：{sorted(unknown)}")
+    subcategories = args.subcategories.strip().lower()
+    if not subcategories:
+        return [(industry_id, None) for industry_id in industry_ids]
+    if subcategories == "all":
+        return [(industry_id, child_id) for industry_id in industry_ids
+                for child_id in SUBCATEGORIES[industry_id]]
+    child_ids = list(dict.fromkeys(int(x.strip()) for x in args.subcategories.split(",") if x.strip()))
+    parent = {child: industry for industry, children in SUBCATEGORIES.items() for child in children}
+    unknown = set(child_ids) - parent.keys()
+    if unknown:
+        raise ValueError(f"网站当前没有这些二级类目：{sorted(unknown)}")
+    if any(parent[child] not in industry_ids for child in child_ids):
+        raise ValueError("指定的二级类目不属于 --industries 中的行业")
+    return [(parent[child], child) for child in child_ids]
+
+
+def main() -> int:
+    args = parse_args()
+    log(f"[批次] {args.batch_date}（缓存标识；页面返回数据按实际采集时间为准）")
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir = Path(args.out_dir)
+    st = state_dir(out_dir)
+
+    if args.restart:
+        for f in st.rglob("*.json"):
+            f.unlink()
+        log("[状态] 已清空断点，将从头采集。")
+
+    with sync_playwright() as pw:
+        endpoint = args.cdp_url or existing_chrome_endpoint()
+        owns_context = not bool(endpoint)
+        if endpoint:
+            browser = pw.chromium.connect_over_cdp(endpoint)
+            context = browser.contexts[0]
+            page = context.new_page()
+            log("[浏览器] 复用已打开的 Chrome 登录态，新建采集标签页")
+        else:
+            context = pw.chromium.launch_persistent_context(
+                str(PROFILE_DIR), channel="chrome", headless=args.headless,
+                viewport=None, slow_mo=60,
+                args=["--disable-popup-blocking", "--start-maximized", "--remote-debugging-port=0"],
+            )
+            page = context.pages[0] if context.pages else context.new_page()
+
+        try:
+            if args.login:
+                page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
+                log("请在浏览器窗口扫码登录巨量百应...")
+                ok = wait_for_login(page, timeout_s=1800)
+                log("登录完成，登录态已保存。" if ok else "等待登录超时。")
+                return 0 if ok else 1
+
+            page.goto(HOT_VIDEO_URL.format(
+                industry=4, level=args.level, time_range=args.time_range,
+                sort=args.sort, page_id=args.page_id),
+                wait_until="domcontentloaded", timeout=60000)
+            if not wait_for_login(page, timeout_s=120):
+                log("未检测到登录态。请先运行: python buyin_hot_video.py --login")
+                return 1
+
+            load_category_catalog(page, args, out_dir)
+            try:
+                targets = collection_targets(args)
+            except ValueError as exc:
+                log(f"[参数] {exc}")
+                return 1
+            if not targets:
+                log("[类目] 所选行业没有可采集的二级类目")
+                return 1
+            log(f"[任务] {len(targets)} 个类目，每类最多 {args.products} 个商品，每商品最多 {args.videos} 个视频")
+
+            # 拟人化预热
+            size = page.evaluate("() => ({w: innerWidth, h: innerHeight})") or {"w": 1440, "h": 900}
+            for _ in range(random.randint(3, 6)):
+                page.mouse.move(random.uniform(80, max(200, size["w"] - 80)),
+                                random.uniform(120, max(240, size["h"] - 120)),
+                                steps=random.randint(8, 22))
+                human_delay(0.5, 0.3)
+            check_risk(page)
+            human_delay(1.5, 0.8)
+
+            # ---------- 列表（带缓存） ----------
+            all_products: List[Dict[str, Any]] = []
+            incomplete_lists: List[tuple[int, Optional[int]]] = []
+            for industry_id, subcategory_id in targets:
+                category_name = SUBCATEGORIES.get(industry_id, {}).get(subcategory_id, "")
+                cache_name = f"{industry_id}_{subcategory_id}.json" if subcategory_id else f"{industry_id}.json"
+                cache = st / "lists" / cache_name
+                cached = None if args.refresh_list else cached_product_list(
+                    load_json(cache), args, subcategory_id)
+                if cached is not None:
+                    label = f"{INDUSTRIES.get(industry_id, industry_id)} > {category_name}" if subcategory_id else INDUSTRIES.get(industry_id, industry_id)
+                    log(f"[列表] {label}: 使用缓存 {len(cached)} 个商品")
+                    all_products.extend(cached)
+                    continue
+                try:
+                    products = collect_products(page, industry_id, args, subcategory_id)
+                except RiskControl as rc:
+                    log(f"[列表] 风控信号（{rc}），退避 {args.risk_wait:.0f}s 后跳过该类目")
+                    time.sleep(args.risk_wait)
+                    incomplete_lists.append((industry_id, subcategory_id))
+                    continue
+                except (RuntimeError, PWTimeoutError) as exc:
+                    log(f"[列表] 筛选或请求失败：{exc}（保留其他类目，待续采）")
+                    incomplete_lists.append((industry_id, subcategory_id))
+                    continue
+                collection = getattr(products, "collection", {})
+                save_json(cache, {"query": query_signature(args, subcategory_id), "products": products,
+                                  "collection": collection})
+                if len(products) < args.products and not collection.get("source_exhausted"):
+                    incomplete_lists.append((industry_id, subcategory_id))
+                    log(f"[列表] 数量不足：目标 {args.products}，实际 {len(products)}，下次将重新检查")
+                all_products.extend(products)
+                pause(2.0, 4.0)
+
+            if not all_products:
+                log("没有采集到商品。")
+                flush_outputs([], {}, out_dir, args)
+                return 2 if incomplete_lists else 0
+
+            # ---------- 详情（断点续采） ----------
+            details: Dict[str, Dict[str, Any]] = {}
+            redo = {x.strip() for x in args.redo.split(",") if x.strip()}
+            for product in all_products:
+                if product["promotion_id"] in redo:
+                    continue
+                cached = load_json(st / "details" / f"{product['promotion_id']}.json")
+                if detail_cache_matches(cached, args):
+                    details[product["promotion_id"]] = cached
+
+            todo = []
+            todo_ids: Set[str] = set()
+            for product in all_products:
+                pid = product["promotion_id"]
+                if pid not in todo_ids and not detail_complete(details.get(pid), args.videos):
+                    todo.append(product)
+                    todo_ids.add(pid)
+            log("")
+            unique_products = len({p["promotion_id"] for p in all_products})
+            log(f"[详情] {len(all_products)} 条类目来源记录，去重后 {unique_products} 个商品："
+                f"已完成 {unique_products - len(todo)}，待采集 {len(todo)}")
+
+            # 先把已完成的部分落盘，保证中断状态下 CSV 也是最新的
+            flush_outputs(all_products, details, out_dir, args)
+
+            risk_wait = args.risk_wait
+            for idx, product in enumerate(todo, 1):
+                log(f"  ({idx}/{len(todo)}) {product['name'][:24]}  id={product['promotion_id']}")
+                got: Dict[str, Any] = {}
+                for _ in range(2):
+                    try:
+                        got = fetch_product(context, product, args)
+                        break
+                    except RiskControl as rc:
+                        log(f"      -> 风控（{rc}），退避 {risk_wait:.0f}s 后重试")
+                        time.sleep(risk_wait)
+                        risk_wait = min(risk_wait * 1.6, 600.0)
+                if not got:
+                    log("      -> 本次未取到，跳过（下次运行会重试）")
+                    pause(args.delay[0], args.delay[1])
+                    continue
+
+                got = preserve_partial_detail(details.get(product["promotion_id"]), got, args)
+                details[product["promotion_id"]] = got
+                save_json(st / "details" / f"{product['promotion_id']}.json", got)
+                status = "完成" if detail_complete(got, args.videos) else "待补采"
+                log(f"      -> 详情{'OK' if got['info'] else '缺失'} / 视频 {min(len(got['videos']), args.videos)} 条 / {status}")
+                if got.get("collection", {}).get("incomplete_reason"):
+                    log(f"      -> {got['collection']['incomplete_reason']}")
+                flush_outputs(all_products, details, out_dir, args)
+                pause(args.delay[0], args.delay[1])
+
+            # ---------- 汇总 ----------
+            flush_outputs(all_products, details, out_dir, args)
+            done = sum(detail_complete(details.get(p["promotion_id"]), args.videos) for p in all_products)
+            video_n = sum(min(args.videos, len((details.get(p["promotion_id"]) or {}).get("videos") or []))
+                          for p in all_products)
+            log("")
+            complete = done == len(all_products) and not incomplete_lists
+            log(f"{'完成' if complete else '未全部完成'}：商品 {done}/{len(all_products)}，带货视频 {video_n} 行")
+            if not complete:
+                log("未采全的数据已保留。重复运行同一命令可重试补采；本次退出码为 2。")
+            log(f"商品表（对齐飞书）: {out_dir / 'buyin_products.csv'}")
+            log(f"商品表（含附加列）: {out_dir / 'buyin_products_full.csv'}")
+            log(f"带货视频表:        {out_dir / 'buyin_videos.csv'}")
+            log(f"断点状态目录:      {st}")
+
+            if args.keep_json:
+                save_json(out_dir / "buyin_raw.json",
+                          {"products": all_products, "details": details})
+            return 0 if complete else 2
+        except KeyboardInterrupt:
+            log("")
+            log("已手动中断。数据已落盘，重新执行同样的命令即可续采。")
+            return 130
+        finally:
+            try:
+                if owns_context:
+                    context.close()
+                else:
+                    page.close()
+            except Exception:
+                pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

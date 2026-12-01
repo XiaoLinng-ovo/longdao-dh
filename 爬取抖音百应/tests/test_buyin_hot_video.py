@@ -1,0 +1,460 @@
+import contextlib
+import csv
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, call, patch
+
+import buyin_hot_video as app
+
+
+def payload(ids, total):
+    return {"data": {"model": {"sale_content_data": {
+        "content_list": [{"content_id": str(i)} for i in ids], "count": total}}}}
+
+
+def detail(count, total=None, exhausted=False):
+    return {"info": {"price": 10},
+            "videos": [{"content_id": str(i)} for i in range(count)],
+            "collection": {"total_videos": total, "source_exhausted": exhausted,
+                           "collected_videos": count}}
+
+
+class FakeNext:
+    def __init__(self, page):
+        self.page = page
+
+    def get_attribute(self, name):
+        if name == "aria-disabled":
+            return "true" if self.page.current == len(self.page.batches) else "false"
+        return "aurora-pagination-next"
+
+    def locator(self, selector):
+        return self
+
+    def count(self):
+        return 0
+
+    def scroll_into_view_if_needed(self, **kwargs):
+        pass
+
+    def click(self, **kwargs):
+        self.page.current += 1
+        if self.page.deliver:
+            self.page.payloads.append(payload(self.page.batches[self.page.current - 1], self.page.total))
+            self.page.pages[self.page.current] = {"total": self.page.total}
+
+
+class FakePage:
+    def __init__(self, batches, total, deliver=True):
+        self.current = 1
+        self.batches, self.total, self.deliver = batches, total, deliver
+        self.payloads = [payload(batches[0], total)]
+        self.pages = {1: {"total": total}}
+
+    def wait_for_timeout(self, ms):
+        pass
+
+
+class ChromeEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.profile = Path(self.tmp.name) / "profile"
+        self.profile.mkdir()
+
+    @staticmethod
+    def response():
+        response = MagicMock()
+        response.__enter__.return_value = response
+        return response
+
+    def test_uses_live_port_recorded_by_chrome(self):
+        (self.profile / "DevToolsActivePort").write_text("59255\n/devtools/browser/test\n")
+        with patch.object(app, "PROFILE_DIR", self.profile), \
+             patch.object(app, "urlopen", return_value=self.response()) as urlopen, \
+             patch.object(app.json, "load", return_value={"webSocketDebuggerUrl": "ws://127.0.0.1:59255/devtools/browser/test"}):
+            self.assertEqual(app.existing_chrome_endpoint(), "http://127.0.0.1:59255")
+        urlopen.assert_called_once_with("http://127.0.0.1:59255/json/version", timeout=1)
+
+    def test_falls_back_to_fixed_port_after_stale_record(self):
+        (self.profile / "DevToolsActivePort").write_text("59255\n/devtools/browser/old\n")
+        with patch.object(app, "PROFILE_DIR", self.profile), \
+             patch.object(app, "urlopen", side_effect=[OSError("closed"), self.response()]) as urlopen, \
+             patch.object(app.json, "load", return_value={"webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser/live"}):
+            self.assertEqual(app.existing_chrome_endpoint(), "http://127.0.0.1:9222")
+        self.assertEqual([call.args[0] for call in urlopen.call_args_list], [
+            "http://127.0.0.1:59255/json/version", "http://127.0.0.1:9222/json/version"])
+
+    def test_uses_fixed_port_when_record_is_missing(self):
+        with patch.object(app, "PROFILE_DIR", self.profile), \
+             patch.object(app, "urlopen", return_value=self.response()) as urlopen, \
+             patch.object(app.json, "load", return_value={"webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser/live"}):
+            self.assertEqual(app.existing_chrome_endpoint(), "http://127.0.0.1:9222")
+        urlopen.assert_called_once_with("http://127.0.0.1:9222/json/version", timeout=1)
+
+    def test_rejects_non_chrome_response(self):
+        with patch.object(app, "urlopen", return_value=self.response()), \
+             patch.object(app.json, "load", return_value={"Browser": "Chrome"}):
+            self.assertIsNone(app.chrome_debugging_endpoint(9222))
+
+
+class NumberTests(unittest.TestCase):
+    def test_units_and_ranges(self):
+        cases = [(None, None), ("", None), ("--", None), (123, 123),
+                 ("1千+", 1000), ("2百", 200), ("200万+", 2000000),
+                 ("5000-1万", 7500), ("10万-50万", 300000),
+                 ("10-50万", 300000), ("1亿~5000万", 75000000),
+                 ("1千-2万", 10500), ("¥0~50", 25), ("1,234", 1234),
+                 ("-12.5", -12.5), ("2.5%~5%", 3.75)]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(app.to_number(text), expected)
+
+
+class CacheTests(unittest.TestCase):
+    def test_incomplete_old_cache_is_not_done(self):
+        self.assertFalse(app.detail_complete(detail(12), 20))
+        self.assertFalse(app.detail_complete({"info": {}, "videos": []}, 20))
+
+    def test_increased_target_requires_more(self):
+        self.assertTrue(app.detail_complete(detail(24, 31), 20))
+        self.assertFalse(app.detail_complete(detail(24, 31), 30))
+
+    def test_exhausted_and_zero_total(self):
+        self.assertTrue(app.detail_complete(detail(7, 7, True), 30))
+        self.assertTrue(app.detail_complete(detail(0, 0, True), 30))
+        self.assertFalse(app.detail_complete(detail(7, 31, True), 30))
+        self.assertFalse(app.detail_complete(detail(7, 7, False), 30))
+
+    def test_duplicates_do_not_count(self):
+        value = detail(20)
+        value["videos"] = [{"content_id": "same"}] * 20
+        self.assertFalse(app.detail_complete(value, 20))
+
+    def test_list_cache_signature_and_target(self):
+        args = app.parse_args(["--products", "1"])
+        cached = {"query": app.query_signature(args), "products": [{"id": 1}, {"id": 2}]}
+        self.assertEqual(app.cached_product_list(cached, args), [{"id": 1}])
+        args.products = 3
+        self.assertIsNone(app.cached_product_list(cached, args))
+        args.products, args.sort = 1, "1"
+        self.assertIsNone(app.cached_product_list(cached, args))
+        self.assertIsNone(app.cached_product_list([{"id": 1}], args))
+
+    def test_detail_cache_date_and_filters(self):
+        args = app.parse_args([])
+        value = detail(30)
+        self.assertFalse(app.detail_cache_matches(value, args))
+        value["collection"]["query"] = app.query_signature(args)
+        self.assertTrue(app.detail_cache_matches(value, args))
+        value["collection"]["query"]["date"] = "2000-01-01"
+        self.assertFalse(app.detail_cache_matches(value, args))
+
+    def test_explicit_batch_date_resumes_original_cache(self):
+        args = app.parse_args(["--batch-date", "2026-10-15", "--products", "1"])
+        query = {"date": "2026-10-15", "level": "3", "time_range": "3", "sort": "2"}
+        self.assertEqual(app.query_signature(args), query)
+        self.assertEqual(app.cached_product_list({"query": query, "products": [{"id": 1}]}, args),
+                         [{"id": 1}])
+        value = detail(20)
+        value["collection"]["query"] = query
+        self.assertTrue(app.detail_cache_matches(value, args))
+        args.batch_date = "2026-10-16"
+        self.assertFalse(app.detail_cache_matches(value, args))
+
+    def test_default_batch_date_stays_fixed_after_start(self):
+        args = app.parse_args([])
+        expected = app.query_signature(args)
+        with patch.object(app, "datetime") as clock:
+            clock.now.return_value.strftime.return_value = "2099-01-01"
+            self.assertEqual(app.query_signature(args), expected)
+
+
+    def test_retry_preserves_previous_partial_data(self):
+        args = app.parse_args(["--videos", "30"])
+        previous, current = detail(24, 31), detail(12, 31)
+        for value in (previous, current):
+            value["collection"]["query"] = app.query_signature(args)
+        merged = app.preserve_partial_detail(previous, current, args)
+        self.assertEqual(len(merged["videos"]), 24)
+        self.assertFalse(app.detail_complete(merged, 30))
+        current["collection"]["total_videos"] = 7
+        current["videos"] = current["videos"][:7]
+        self.assertEqual(len(app.preserve_partial_detail(previous, current, args)["videos"]), 7)
+
+
+class PaginationTests(unittest.TestCase):
+    def collect(self, page, target):
+        args = app.parse_args(["--videos", str(target)])
+        args.video_page_timeout = 0
+        with patch.object(app, "video_next_button", side_effect=lambda p: FakeNext(p)), \
+                patch.object(app, "human_delay"), patch.object(app, "check_risk"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return app.collect_video_pages(page, page.payloads, page.pages, args)
+
+    def test_twenty_videos_requires_two_pages(self):
+        page = FakePage([range(12), range(12, 24), range(24, 31)], 31)
+        result = self.collect(page, 20)
+        self.assertEqual(result["pages"], [1, 2])
+        self.assertEqual(result["collected_videos"], 24)
+        self.assertFalse(result["source_exhausted"])
+
+    def test_thirty_videos_requires_three_pages(self):
+        page = FakePage([range(12), range(12, 24), range(24, 31)], 31)
+        result = self.collect(page, 30)
+        self.assertEqual(result["pages"], [1, 2, 3])
+        self.assertEqual(result["collected_videos"], 31)
+        self.assertTrue(result["source_exhausted"])
+
+    def test_less_than_target_is_complete_only_when_exhausted(self):
+        page = FakePage([range(7)], 7)
+        self.assertTrue(self.collect(page, 30)["source_exhausted"])
+
+    def test_disabled_button_cannot_override_known_total(self):
+        page = FakePage([range(12)], 31)
+        result = self.collect(page, 20)
+        self.assertFalse(result["source_exhausted"])
+        self.assertIn("分页已结束", result["incomplete_reason"])
+
+    def test_repeated_page_stops(self):
+        page = FakePage([range(12), range(12)], 31)
+        result = self.collect(page, 30)
+        self.assertIn("没有新增视频", result["incomplete_reason"])
+        self.assertFalse(result["source_exhausted"])
+
+    def test_missing_response_stops(self):
+        page = FakePage([range(12), range(12, 24)], 31, deliver=False)
+        self.assertIn("未收到有效响应", self.collect(page, 20)["incomplete_reason"])
+
+    def test_missing_first_page_is_not_exhausted(self):
+        page = FakePage([range(12)], 31)
+        page.pages.clear()
+        self.assertFalse(self.collect(page, 20)["source_exhausted"])
+
+    def test_video_request_filter(self):
+        body = {"biz_id": "123", "dynamic_params": {"sale_content_data_params": {
+            "content_type": "video", "page_no": 2}}}
+        response = SimpleNamespace(url=app.DETAIL_API, request=SimpleNamespace(post_data_json=body))
+        self.assertEqual(app.video_request_params(response, "123")["page_no"], 2)
+        self.assertIsNone(app.video_request_params(response, "other"))
+        body["dynamic_params"]["sale_content_data_params"]["content_type"] = "live"
+        self.assertIsNone(app.video_request_params(response, "123"))
+
+
+class OutputTests(unittest.TestCase):
+    def test_export_target_and_keep_full_page_cache(self):
+        product = {"promotion_id": "p", "product_id": "x", "cover": "", "name": "test",
+                   "industry_name": "test", "subcategory_id": 1000004471,
+                   "subcategory_name": "家具"}
+        details = {"p": detail(24, 31)}
+        with tempfile.TemporaryDirectory() as tmp:
+            args = app.parse_args(["--videos", "20"])
+            app.flush_outputs([product], details, Path(tmp), args)
+            with (Path(tmp) / "buyin_videos.csv").open(encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+                self.assertEqual(len(rows), 20)
+                self.assertEqual(rows[0]["二级类目"], "家具")
+                self.assertEqual(rows[0]["二级类目ID"], "1000004471")
+            self.assertEqual(len(details["p"]["videos"]), 24)
+            with (Path(tmp) / "buyin_products_full.csv").open(encoding="utf-8-sig", newline="") as f:
+                row = next(csv.DictReader(f))
+                self.assertEqual(row["二级类目"], "家具")
+            app.save_json(Path(tmp) / "detail.json", details["p"])
+            self.assertEqual(app.load_json(Path(tmp) / "detail.json"), details["p"])
+
+    def test_top_defaults_and_cli_override(self):
+        with patch.object(app, "DEFAULT_VIDEOS_PER_PRODUCT", 30):
+            self.assertEqual(app.parse_args([]).videos, 30)
+            self.assertEqual(app.parse_args(["--videos", "20"]).videos, 20)
+
+    def test_invalid_counts(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            for argv in (["--videos", "0"], ["--products", "-1"], ["--industries", ""],
+                         ["--delay", "20", "8"], ["--batch-date", "2026-02-30"],
+                         ["--batch-date", "2026-1-1"], ["--batch-date", "yesterday"]):
+                with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                    app.parse_args(argv)
+
+    def test_subcategory_target_expansion_and_validation(self):
+        args = app.parse_args(["--industries", "7", "--subcategories", "1000004471"])
+        self.assertEqual(app.collection_targets(args), [(7, 1000004471)])
+        args = app.parse_args(["--industries", "7", "--subcategories", "all"])
+        self.assertEqual(len(app.collection_targets(args)), len(app.SUBCATEGORIES[7]))
+        args = app.parse_args(["--industries", "all", "--subcategories", "1000004471,1000000024"])
+        self.assertEqual(app.collection_targets(args), [(7, 1000004471), (18, 1000000024)])
+        with self.assertRaises(ValueError):
+            app.collection_targets(app.parse_args(["--industries", "4", "--subcategories", "1000004471"]))
+
+
+class SecondaryCollectionTests(unittest.TestCase):
+    def test_live_catalog_accepts_new_categories(self):
+        args = app.parse_args(["--industries", "999", "--subcategories", "12345"])
+        payload = {"data": {"search_options": {"category": [
+            {"industry": {"id": "999", "name": "new parent"},
+             "first_category": [{"id": "12345", "name": "new child"}]}]}}}
+        with patch.object(app, "INDUSTRIES", {}), patch.object(app, "SUBCATEGORIES", {}):
+            app.update_category_catalog(payload)
+            self.assertEqual(app.collection_targets(args), [(999, 12345)])
+
+    def test_menu_rerender_retries_visible_child(self):
+        page = MagicMock()
+        level, times, sort, parent, child = [MagicMock() for _ in range(5)]
+        for locator in (level, sort, parent, child):
+            locator.filter.return_value = locator
+        level.get_attribute.return_value = "valueItemAllSelected"
+        times.nth.return_value.get_attribute.return_value = "timeSelect_item_selected"
+        sort.get_attribute.return_value = "sortOptions_item_selected"
+        page.locator.side_effect = [level, times, sort, parent, child]
+        child.evaluate.side_effect = [False, True]
+        app.select_list_filters(page, 7, 1000004471, app.parse_args([]))
+        self.assertEqual(parent.hover.call_count, 2)
+        self.assertEqual(child.evaluate.call_count, 2)
+
+    def test_list_listener_removed_after_selection_failure(self):
+        page = MagicMock()
+        with patch.object(app, "check_risk"), patch.object(app, "select_list_filters", side_effect=RuntimeError("menu failed")):
+            with self.assertRaises(RuntimeError):
+                app.collect_products(page, 7, app.parse_args([]), 1000004471)
+        page.remove_listener.assert_called_once_with("response", page.on.call_args.args[1])
+
+    def test_list_waits_for_matching_success_not_default_response(self):
+        args = app.parse_args(["--products", "1", "--max-scroll", "0"])
+        page = MagicMock()
+        good = MagicMock()
+        good.url = "https://buyin.jinritemai.com" + app.LIST_API + "?industry_id=7&first_category_id=1000004471&level=3&time_range_id=3&sort_id=2&sort_type=2&page=1"
+        good.status = 200
+        good.json.return_value = {"code": 0, "data": {"has_more": False, "video_list": [
+            {"video_basic": {"id": "v", "product_list": [{"promotion_id": "p"}]}}]}}
+        wrong = MagicMock()
+        wrong.url = good.url.replace("industry_id=7", "industry_id=4")
+        def navigate(*args, **kwargs):
+            capture = page.on.call_args.args[1]
+            capture(wrong)
+            capture(good)
+        page.goto.side_effect = navigate
+        with patch.object(app, "check_risk"), patch.object(app, "select_list_filters"):
+            products = app.collect_products(page, 7, args, 1000004471)
+        wrong.json.assert_not_called()
+        self.assertEqual(products[0]["subcategory_name"], "家具")
+        self.assertTrue(products.collection["source_exhausted"])
+        page.remove_listener.assert_called_once()
+
+    def test_default_expands_all_secondary_categories(self):
+        self.assertEqual(len(app.collection_targets(app.parse_args([]))), 40)
+
+    def test_response_must_match_every_filter(self):
+        args = app.parse_args([])
+        url = "https://buyin.jinritemai.com" + app.LIST_API + "?industry_id=7&first_category_id=1000004471&level=3&time_range_id=3&sort_id=2&sort_type=2&page=1"
+        self.assertTrue(app.list_request_matches(url, 7, 1000004471, args))
+        for old, new in (("industry_id=7", "industry_id=4"), ("first_category_id=1000004471", "first_category_id="),
+                         ("level=3", "level=4"), ("time_range_id=3", "time_range_id=4"),
+                         ("sort_id=2", "sort_id=1"), ("sort_type=2", "sort_type=1")):
+            with self.subTest(field=old):
+                self.assertFalse(app.list_request_matches(url.replace(old, new), 7, 1000004471, args))
+
+    def test_industry_response_can_omit_empty_subcategory_parameter(self):
+        url = "https://buyin.jinritemai.com" + app.LIST_API + "?industry_id=7&level=3&time_range_id=3&sort_id=2&sort_type=2&page=1"
+        self.assertTrue(app.list_request_matches(url, 7, None, app.parse_args([])))
+        self.assertFalse(app.list_request_matches(url, 7, 1000004471, app.parse_args([])))
+
+    def test_confirmed_empty_list_can_resume_but_failed_list_cannot(self):
+        args = app.parse_args(["--industries", "7", "--subcategories", "1000004647"])
+        cached = {"query": app.query_signature(args, 1000004647), "products": [],
+                  "collection": {"validated": True, "source_exhausted": True}}
+        self.assertEqual(app.cached_product_list(cached, args, 1000004647), [])
+        cached["collection"]["validated"] = False
+        self.assertIsNone(app.cached_product_list(cached, args, 1000004647))
+
+    def test_truncated_cache_is_not_exhausted_for_a_larger_target(self):
+        args = app.parse_args(["--products", "3"])
+        cached = {"query": app.query_signature(args, 1000004471), "products": [{"id": 1}],
+                  "collection": {"validated": True, "source_exhausted": True, "collected_products": 2}}
+        self.assertIsNone(app.cached_product_list(cached, args, 1000004471))
+
+    def test_shared_product_preserves_both_category_sources(self):
+        product = {"promotion_id": "p", "product_id": "x", "name": "test", "cover": "",
+                   "industry_id": 7, "industry_name": "家居日用", "subcategory_id": 1000004471,
+                   "subcategory_name": "家具"}
+        products = [product, {**product, "subcategory_id": 1000005069, "subcategory_name": "居家日用"}]
+        rows = app.build_video_rows(products, {"p": detail(1)})
+        self.assertEqual([r["二级类目"] for r in rows], ["家具", "居家日用"])
+        self.assertEqual([r["一级类目ID"] for r in rows], [7, 7])
+
+
+class MainTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.output = Path(self.tmp.name) / "output"
+        self.product = {"promotion_id": "p", "product_id": "x", "cover": "", "name": "test",
+                        "industry_name": "test"}
+
+    def run_main(self, count, result, products=None, endpoint=None):
+        args = app.parse_args(["--industries", "4", "--subcategories", "", "--products", "1", "--videos", str(count),
+                               "--out-dir", str(self.output)])
+        manager = MagicMock()
+        context = manager.__enter__.return_value.chromium.launch_persistent_context.return_value
+        if endpoint:
+            manager.__enter__.return_value.chromium.connect_over_cdp.return_value.contexts = [context]
+            page = context.new_page.return_value
+        else:
+            page = context.pages[0]
+        page.evaluate.return_value = {"w": 1440, "h": 900}
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(app, "parse_args", return_value=args))
+            stack.enter_context(patch.object(app, "PROFILE_DIR", Path(self.tmp.name) / "profile"))
+            stack.enter_context(patch.object(app, "sync_playwright", return_value=manager))
+            stack.enter_context(patch.object(app, "existing_chrome_endpoint", return_value=endpoint))
+            stack.enter_context(patch.object(app, "load_category_catalog"))
+            stack.enter_context(patch.object(app, "wait_for_login", return_value=True))
+            stack.enter_context(patch.object(app, "check_risk"))
+            stack.enter_context(patch.object(app, "human_delay"))
+            stack.enter_context(patch.object(app, "pause"))
+            collect = stack.enter_context(patch.object(app, "collect_products", return_value=(
+                [self.product] if products is None else products)))
+            fetch = stack.enter_context(patch.object(app, "fetch_product", return_value=result))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            code = app.main()
+            if endpoint:
+                context.close.assert_not_called()
+                page.close.assert_called_once()
+            return code, collect.call_count, fetch.call_count
+
+    def test_partial_cache_is_retried_and_returns_nonzero(self):
+        value = detail(12, 31)
+        value["collection"]["query"] = app.query_signature(app.parse_args([]))
+        self.assertEqual(self.run_main(20, value), (2, 1, 1))
+        self.assertEqual(self.run_main(20, value), (2, 0, 1))
+        self.assertEqual(len(app.load_json(self.output / "state/details/p.json")["videos"]), 12)
+
+    def test_target_increase_and_completed_resume(self):
+        value = detail(24, 31)
+        value["collection"]["query"] = app.query_signature(app.parse_args([]))
+        self.assertEqual(self.run_main(20, value), (0, 1, 1))
+        self.assertEqual(self.run_main(20, value), (0, 0, 0))
+        value = detail(31, 31, True)
+        value["collection"]["query"] = app.query_signature(app.parse_args([]))
+        self.assertEqual(self.run_main(30, value), (0, 0, 1))
+        self.assertEqual(self.run_main(40, value), (0, 0, 0))
+
+    def test_existing_chrome_keeps_user_context_open(self):
+        value = detail(1, 1, True)
+        value["collection"]["query"] = app.query_signature(app.parse_args([]))
+        self.assertEqual(self.run_main(1, value, endpoint="http://127.0.0.1:52004"), (0, 1, 1))
+
+    def test_confirmed_empty_category_finishes_successfully(self):
+        products = app.CollectedProducts([], {"validated": True, "source_exhausted": True,
+                                              "collected_products": 0})
+        self.assertEqual(self.run_main(1, {}, products=products), (0, 1, 0))
+        self.assertEqual(self.run_main(1, {}, products=products), (0, 0, 0))
+
+    def test_empty_detail_cannot_complete(self):
+        self.assertEqual(self.run_main(20, {"info": {}, "videos": []})[0], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,8 @@
+node_modules/
+.chrome-profile/
+.chrome-profile-*/
+output/
+output_*/
+verification/
+_ref/
+*.log

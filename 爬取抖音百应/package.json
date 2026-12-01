@@ -1,0 +1,15 @@
+{
+  "name": "buyin-scraper",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "巨量百应灵感中心-热门视频 采集工具",
+  "scripts": {
+    "login": "node scripts/open_session.mjs",
+    "probe": "node scripts/probe_hot_video.mjs",
+    "import-chrome": "node scripts/import_chrome_profile.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  }
+}
