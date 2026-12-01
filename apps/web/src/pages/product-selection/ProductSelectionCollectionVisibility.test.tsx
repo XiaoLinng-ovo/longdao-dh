@@ -151,3 +151,17 @@ it('shows a paused task error directly and hides it after administrator demotion
   rerender(<ProductSelectionPage {...props} />);
   expect(screen.queryByText(errorMessage)).not.toBeInTheDocument();
 });
+
+it('shows skipped products and a partial result without presenting it as paused', async () => {
+  authState.role = 'platform_admin';
+  const partial = { ...overview, latestRun: { ...overview.latestRun!, status: 'partial' as const,
+    importSummary: { committedProducts: 1, committedVideos: 20, skippedCount: 1 },
+    errorMessage: '1 个商品尝试三次后已跳过' } };
+  render(<ProductSelectionPage selectedProductIds={[]} listProducts={vi.fn().mockResolvedValue([])}
+    buyinCollections={{ status: vi.fn().mockResolvedValue(partial) }}
+    onSelectedProductIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+  expect(await screen.findByText('数据部分完成')).toBeInTheDocument();
+  expect(screen.getByText(/已跳过 1 条商品/)).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('尝试三次');
+  expect(screen.getByTestId('buyin.collection.start')).toHaveTextContent('立即采集');
+});

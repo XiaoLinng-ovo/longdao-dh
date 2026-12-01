@@ -8,7 +8,7 @@ import Fastify from 'fastify';
 import { billingTestDatabase } from './billing-test-database.mts';
 import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
-import { commitBuyinProduct } from '../apps/server/src/modules/buyin-product-delivery.ts';
+import { commitBuyinProduct, recordSkippedBuyinProduct } from '../apps/server/src/modules/buyin-product-delivery.ts';
 import { createBuyinCollectionRun, executeBuyinCollectionRun, pauseBuyinCollectionRun, recoverInterruptedBuyinCollectionRuns, resumeBuyinCollectionRun, cancelBuyinCollectionRun, dispatchDueBuyinCollectionSchedules } from '../apps/server/src/modules/buyin-collection.ts';
 import { registerBuyinCollectionRoutes } from '../apps/server/src/modules/buyin-collections.ts';
 import { registerBuyinBrowserLoginRoutes, buyinBrowserLogins } from '../apps/server/src/modules/buyin-browser-login.ts';
@@ -224,6 +224,53 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       assert.equal(await receiptCount(id), 1);
       assert.equal((await readRun(id)).import_summary.committedVideos, 0);
       await query("UPDATE buyin_collection_runs SET status='succeeded' WHERE id=$1", [id]);
+    });
+    await t.test('skip acknowledgements are durable, idempotent, bounded and cannot overwrite committed products', async () => {
+      const id = await makeRun();
+      const skipped = {type: 'skipped', productId: '1', attempts: 3, timeRange: '3', reason: 'product metrics missing'};
+      await assert.rejects(recordSkippedBuyinProduct(id, workspace, config, {...skipped, attempts: 2}), /INVALID_SKIP/);
+      await recordSkippedBuyinProduct(id, workspace, config, skipped);
+      assert.equal((await recordSkippedBuyinProduct(id, workspace, config, skipped)).duplicate, true);
+      assert.equal((await readRun(id)).import_summary.skippedCount, 1);
+      await assert.rejects(commitBuyinProduct(id, workspace, config, bundle('1')), /ALREADY_SKIPPED/);
+      await commitBuyinProduct(id, workspace, config, bundle('2'));
+      await assert.rejects(recordSkippedBuyinProduct(id, workspace, config, {...skipped, productId: '2'}), /ALREADY_COMMITTED/);
+      await assert.rejects(recordSkippedBuyinProduct(id, workspace, config, {...skipped, productId: '3'}), /LIMIT_EXCEEDED/);
+      await query("UPDATE buyin_collection_runs SET status='partial' WHERE id=$1", [id]);
+    });
+    await t.test('three incomplete attempts skip the first product, commit the next and finish partial; restart keeps both checkpoints', async () => {
+      const id = await makeRun('queued');
+      process.env.BUYIN_FIXTURE_INCOMPLETE_FIRST = '1';
+      try {
+        await executeBuyinCollectionRun(id);
+        const run = await readRun(id);
+        assert.equal(run.status, 'partial', JSON.stringify(run));
+        assert.equal(run.import_summary.skippedCount, 1);
+        assert.equal(run.import_summary.skippedProducts[0].productId, '1');
+        assert.equal(run.import_summary.skippedProducts[0].attempts, 3);
+        assert.equal(await receiptCount(id), 1);
+        assert.match(run.error_message, /三次/);
+        assert.match(run.error_message, /商品 1.*近7天/);
+        const out = join(directory, workspace, id);
+        assert.deepEqual(JSON.parse(await readFile(join(out, 'skipped.json'), 'utf8')), ['1']);
+        assert.deepEqual(JSON.parse(await readFile(join(out, 'committed.json'), 'utf8')), ['2']);
+        await query("UPDATE buyin_collection_runs SET status='queued' WHERE id=$1", [id]);
+        await executeBuyinCollectionRun(id);
+        assert.equal((await readRun(id)).status, 'partial');
+        assert.equal(await receiptCount(id), 1);
+        assert.equal((await readRun(id)).import_summary.skippedCount, 1);
+      } finally { delete process.env.BUYIN_FIXTURE_INCOMPLETE_FIRST; }
+    });
+    await t.test('all products skipped is partial with zero receipts, never a full success', async () => {
+      const id = await makeRun('queued', {...config, productsPerTarget: 1});
+      process.env.BUYIN_FIXTURE_INCOMPLETE_FIRST = '1';
+      try {
+        await executeBuyinCollectionRun(id);
+        const run = await readRun(id);
+        assert.equal(run.status, 'partial', JSON.stringify(run));
+        assert.equal(run.import_summary.skippedCount, 1);
+        assert.equal(await receiptCount(id), 0);
+      } finally { delete process.env.BUYIN_FIXTURE_INCOMPLETE_FIRST; }
     });
     await t.test('startup pauses interrupted runs and legacy runs cannot resume', async () => {
       const legacy = { ...config, industries: '4,7,13', subcategories: 'all', deliveryMode: undefined };

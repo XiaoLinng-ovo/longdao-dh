@@ -4,7 +4,15 @@ import contextlib
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
+
+
+class ProductCollectionIncomplete(RuntimeError):
+    def __init__(self, period, reason):
+        self.period = period
+        self.reason = reason
+        super().__init__(f"period={period}; {reason}")
 
 
 def deliver(bundle, outbox, save, incoming=None, outgoing=None):
@@ -21,12 +29,28 @@ def deliver(bundle, outbox, save, incoming=None, outgoing=None):
         raise RuntimeError("Database did not acknowledge this product")
 
 
-def collect_sequence(products, completed, collect, commit, checkpoint):
+def collect_sequence(products, completed, collect, commit, checkpoint, skipped=None, skip=None, sleep=time.sleep):
+    skipped = skipped if skipped is not None else set()
     for product in products:
         pid = str(product["product_id"])
-        if pid in completed:
+        if pid in completed or pid in skipped:
             continue
-        bundle = collect(product)
+        for attempt in range(1, 4):
+            try:
+                bundle = collect(product)
+                break
+            except ProductCollectionIncomplete as error:
+                print(f"[product-retry] product={pid}; attempt={attempt}/3; {error}", file=sys.stderr, flush=True)
+                if attempt == 3:
+                    if skip is None:
+                        raise
+                    skip({"type": "skipped", "productId": pid, "attempts": 3,
+                          "timeRange": error.period, "reason": error.reason})
+                    skipped.add(pid)
+                else:
+                    sleep(attempt * 2)
+        else:
+            continue
         commit(bundle)
         completed.add(pid)
         checkpoint(completed)
@@ -54,11 +78,13 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     pending = out / "pending.json"
     completed = set(source.load_json(out / "committed.json") or [])
+    skipped = set(source.load_json(out / "skipped.json") or [])
     previous = source.load_json(pending)
-    if previous and previous["productId"] not in completed:
+    if previous and previous["productId"] not in completed | skipped:
         deliver(previous, pending, source.save_json)
-        completed.add(previous["productId"])
-        source.save_json(out / "committed.json", sorted(completed))
+        target = skipped if previous.get("type") == "skipped" else completed
+        target.add(previous["productId"])
+        source.save_json(out / ("skipped.json" if previous.get("type") == "skipped" else "committed.json"), sorted(target))
     pending.unlink(missing_ok=True)
     args_by_period = {}
     for period in config["timeRanges"]:
@@ -119,7 +145,13 @@ def main():
                         current = {**product, "page_views": None, "likes": None, "gmv_range": None}
                     detail = source.fetch_product(context, current, args)
                     if not source.detail_complete(detail, args.videos):
-                        raise RuntimeError("Product or video metadata incomplete: " + str(product["product_id"]))
+                        incomplete = detail if isinstance(detail, dict) else {}
+                        info = incomplete.get("info") or {}
+                        count = len({str(v.get("content_id")) for v in incomplete.get("videos") or []
+                                     if isinstance(v, dict) and v.get("content_id")})
+                        missing = not any(info.get(k) is not None for k in ("sales", "sales_amount", "price")) and not info.get("daily_series")
+                        raise ProductCollectionIncomplete(period, "product metrics missing" if missing else
+                                                         f"video metadata incomplete: valid={count}, target={args.videos}")
                     details = {current["promotion_id"]: detail}
                     rows = source.build_product_rows([current], details, False)
                     meta = detail.get("collection") or {}
@@ -142,13 +174,18 @@ def main():
                 source.save_json(out / "committed.json", sorted(ids))
                 pending.unlink(missing_ok=True)
 
-            collect_sequence(selected, completed, collect, commit, checkpoint)
+            def skip(bundle):
+                deliver(bundle, pending, source.save_json, outgoing=sys.__stdout__)
+                source.save_json(out / "skipped.json", sorted(skipped | {bundle["productId"]}))
+                pending.unlink(missing_ok=True)
+
+            collect_sequence(selected, completed, collect, commit, checkpoint, skipped, skip)
         finally:
             if owns_context:
                 context.close()
             else:
                 page.close()
-    print(json.dumps({"type": "done", "products": len(completed)}), flush=True)
+    print(json.dumps({"type": "done", "products": len(completed), "skipped": len(skipped)}), flush=True)
     return 0
 
 

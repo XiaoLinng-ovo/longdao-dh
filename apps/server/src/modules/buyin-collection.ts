@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { buyinRuntimePath } from '../infrastructure/project-root.js';
 import { createInterface } from 'node:readline';
 import { requireBuyinCategory } from './buyin-categories.js';
-import { commitBuyinProduct } from './buyin-product-delivery.js';
+import { commitBuyinProduct, recordSkippedBuyinProduct } from './buyin-product-delivery.js';
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { buyinBrowserLogins } from './buyin-browser-login.js';
@@ -285,6 +285,7 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
   let lineBytes = 0;
   let done = false;
   let doneCount = -1;
+  let doneSkipped = 0;
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const closed = new Promise<number | null>((resolveClose) => {
     child.once('error', (error) => { protocolError = error; });
@@ -307,8 +308,12 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
       if (message.type === 'done' && Number.isInteger(message.products) && message.products >= 0) {
         done = true;
         doneCount = message.products;
+        doneSkipped = message.skipped ?? 0;
+        if (!Number.isInteger(doneSkipped) || doneSkipped < 0) throw new Error('BUYIN_INVALID_SKIP_COUNT');
       } else {
-        const receipt = await commitBuyinProduct(run.id, run.workspaceId, run.config, message);
+        const receipt = message.type === 'skipped'
+          ? await recordSkippedBuyinProduct(run.id, run.workspaceId, run.config, message)
+          : await commitBuyinProduct(run.id, run.workspaceId, run.config, message);
         if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
         child.stdin.write(JSON.stringify({ type: 'ack', productId: receipt.productId }) + '\n');
       }
@@ -318,6 +323,8 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
     if (exitCode !== 0 || !done) throw new Error('BUYIN_COLLECTOR_INCOMPLETE: ' + log);
     const count = await query<{ count: number }>('SELECT count(*)::int AS count FROM buyin_collection_receipts WHERE run_id=$1', [run.id]);
     if (count?.rows[0]?.count !== doneCount) throw new Error('BUYIN_RECEIPT_COUNT_MISMATCH');
+    const finalRun = await getRun(run.id);
+    if (Number(finalRun?.importSummary?.skippedCount ?? 0) !== doneSkipped) throw new Error('BUYIN_SKIP_COUNT_MISMATCH');
     return log;
   } catch (error) {
     child.kill();
@@ -368,7 +375,13 @@ async function executeBuyinCollectionRunInternal(runId: string) {
     const command = runCommand(root, run.config, destination, shanghaiDate(run.createdAt), login?.endpoint);
     const log = await executeProductProcess(run, command.executable, command.args, root);
     if (await isCollectionRunPaused(run.id)) return;
-    await updateRun(run.id, { status: 'succeeded', exitCode: 0, logExcerpt: log, finished: true });
+    const finalRun = await getRun(run.id);
+    const skipped = Number(finalRun?.importSummary?.skippedCount ?? 0);
+    const skippedItems = (finalRun?.importSummary?.skippedProducts ?? []) as Array<{ productId: string; timeRange: string; reason: string }>;
+    const skipMessage = [`已处理完所选商品，${skipped} 个商品数据不完整，尝试三次后已跳过；完整商品已入库。`,
+      ...skippedItems.map(item => `商品 ${item.productId} · ${item.timeRange === '3' ? '近7天' : '近30天'}：${item.reason === 'product metrics missing' ? '价格、销量、结算金额及每日数据均未取得' : item.reason}`)].join('\n').slice(0, 4000);
+    await updateRun(run.id, { status: skipped ? 'partial' : 'succeeded', exitCode: 0, logExcerpt: log, finished: true,
+      ...(skipped ? { errorMessage: skipMessage } : {}) });
   } catch (error) {
     if (await isCollectionRunPaused(run.id)) return;
     const message = error instanceof Error ? error.message : String(error);

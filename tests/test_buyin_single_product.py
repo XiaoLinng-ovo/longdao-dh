@@ -108,7 +108,70 @@ runpy.run_path(script, run_name='__main__')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(profile.read_text(encoding="utf8"), "must not touch")
             self.assertEqual((out / "browser-endpoint.txt").read_text(encoding="utf8"), "http://127.0.0.1:9876")
-            self.assertEqual(json.loads(result.stdout.splitlines()[-1]), {"type": "done", "products": 1})
+            self.assertEqual(json.loads(result.stdout.splitlines()[-1]), {"type": "done", "products": 1, "skipped": 0})
+
+    def test_incomplete_product_retries_three_times_then_continues(self):
+        calls, bundles, skips, delays = [], [], [], []
+        def collect(product):
+            calls.append(product['product_id'])
+            if product['product_id'] == '1':
+                raise collector.ProductCollectionIncomplete('4', 'product metrics missing')
+            return {'productId': product['product_id']}
+        completed, skipped = set(), set()
+        collector.collect_sequence([{'product_id': '1'}, {'product_id': '2'}], completed,
+            collect, bundles.append, lambda _: None, skipped, skips.append, delays.append)
+        self.assertEqual(calls, ['1', '1', '1', '2'])
+        self.assertEqual(delays, [2, 4])
+        self.assertEqual(completed, {'2'})
+        self.assertEqual(skipped, {'1'})
+        self.assertEqual(bundles, [{'productId': '2'}])
+        self.assertEqual(skips, [{'type': 'skipped', 'productId': '1', 'attempts': 3,
+                                 'timeRange': '4', 'reason': 'product metrics missing'}])
+
+    def test_transient_incomplete_product_succeeds_without_skip(self):
+        attempts, committed, skipped = [], [], []
+        def collect(product):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise collector.ProductCollectionIncomplete('3', 'product metrics missing')
+            return {'productId': '1'}
+        collector.collect_sequence([{'product_id': '1'}], set(), collect, committed.append,
+            lambda _: None, set(), skipped.append, lambda _: None)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(len(committed), 1)
+        self.assertEqual(skipped, [])
+
+    def test_session_and_database_failures_are_not_retried_or_skipped(self):
+        for failure in ['Buyin login required', 'Target page, context or browser has been closed', 'risk control']:
+            calls, skips = [], []
+            def collect(product):
+                calls.append(1)
+                raise RuntimeError(failure)
+            with self.assertRaises(RuntimeError):
+                collector.collect_sequence([{'product_id': '1'}, {'product_id': '2'}], set(), collect,
+                    lambda _: None, lambda _: None, set(), skips.append, lambda _: None)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(skips, [])
+
+    def test_confirmed_skips_are_not_collected_again(self):
+        calls = []
+        collector.collect_sequence([{'product_id': '1'}], set(), calls.append,
+            calls.append, calls.append, {'1'}, calls.append)
+        self.assertEqual(calls, [])
+
+    def test_lost_skip_ack_replays_pending_skip_before_resuming(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, out = self.fixture_paths(directory)
+            failed = self.run_fixture(root, out, 'http://127.0.0.1:9876',
+                                      env={'BUYIN_FIXTURE_INCOMPLETE_FIRST': '1'}, reply='')
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(json.loads((out / 'pending.json').read_text())['type'], 'skipped')
+            self.assertFalse((out / 'skipped.json').exists())
+            resumed = self.run_fixture(root, out, 'http://127.0.0.1:9876')
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertEqual(json.loads((out / 'skipped.json').read_text()), ['1'])
+            self.assertFalse((out / 'committed.json').exists())
+            self.assertEqual(json.loads(resumed.stdout.splitlines()[-1]), {'type': 'done', 'products': 0, 'skipped': 1})
 
     def test_standalone_collection_creates_owned_profile(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -5,6 +5,28 @@ import { requireBuyinCategory } from './buyin-categories.js';
 import type { BuyinCollectionConfig } from './buyin-collection.js';
 
 type Row = Record<string, string>;
+export type SkippedProduct = { type: 'skipped'; productId: string; attempts: 3; timeRange: '3' | '4'; reason: string };
+
+export async function recordSkippedBuyinProduct(runId: string, workspaceId: string, config: BuyinCollectionConfig, input: unknown) {
+  const item = input as SkippedProduct;
+  if (!item || item.type !== 'skipped' || typeof item.productId !== 'string' || !/^\d{1,25}$/.test(item.productId) || item.attempts !== 3
+    || !config.timeRanges.includes(item.timeRange) || typeof item.reason !== 'string'
+    || !/^(product metrics missing|video metadata incomplete: valid=\d+, target=\d+)$/.test(item.reason)) throw new Error('BUYIN_INVALID_SKIP');
+  return withTransaction(async client => {
+    const run = await client.query<{status: string; summary: { skippedProducts?: SkippedProduct[] } | null}>(
+      'SELECT status,import_summary AS summary FROM buyin_collection_runs WHERE id=$1 AND workspace_id=$2 FOR UPDATE', [runId, workspaceId]);
+    if (run.rows[0]?.status !== 'running') throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
+    const receipts = await client.query<{productId: string}>('SELECT product_source_id AS "productId" FROM buyin_collection_receipts WHERE run_id=$1', [runId]);
+    if (receipts.rows.some(row => row.productId === item.productId)) throw new Error('BUYIN_ALREADY_COMMITTED');
+    const skipped = run.rows[0].summary?.skippedProducts ?? [];
+    if (skipped.some(row => row.productId === item.productId)) return { productId: item.productId, duplicate: true };
+    if (receipts.rowCount! + skipped.length >= config.productsPerTarget) throw new Error('BUYIN_PRODUCT_LIMIT_EXCEEDED');
+    skipped.push(item);
+    await client.query(`UPDATE buyin_collection_runs SET import_summary=COALESCE(import_summary,'{}'::jsonb) ||
+      jsonb_build_object('skippedProducts',$2::jsonb,'skippedCount',$3::int),updated_at=now() WHERE id=$1`, [runId, JSON.stringify(skipped), skipped.length]);
+    return { productId: item.productId, duplicate: false };
+  });
+}
 export type ProductBundle = {
   type: 'product'; productId: string;
   periods: Array<{ timeRange: '3' | '4'; product: Row; videos: Row[]; sourceExhausted: boolean; totalVideos: number | null }>;
@@ -37,15 +59,17 @@ export async function commitBuyinProduct(runId: string, workspaceId: string, con
   const hash = createHash('sha256').update(JSON.stringify(bundle)).digest('hex');
   return withTransaction(async (client) => {
     // Pause/cancel and product delivery serialize on the run row.
-    const run = await client.query<{ status: string }>('SELECT status FROM buyin_collection_runs WHERE id=$1 AND workspace_id=$2 FOR UPDATE', [runId, workspaceId]);
+    const run = await client.query<{ status: string; summary: { skippedProducts?: SkippedProduct[] } | null }>('SELECT status,import_summary AS summary FROM buyin_collection_runs WHERE id=$1 AND workspace_id=$2 FOR UPDATE', [runId, workspaceId]);
     if (run.rows[0]?.status !== 'running') throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
+    const skipped = run.rows[0].summary?.skippedProducts ?? [];
+    if (skipped.some(row => row.productId === bundle.productId)) throw new Error('BUYIN_ALREADY_SKIPPED');
     const existing = await client.query<{ payload_hash: string }>('SELECT payload_hash FROM buyin_collection_receipts WHERE run_id=$1 AND product_source_id=$2', [runId, bundle.productId]);
     if (existing.rows[0]) {
       if (existing.rows[0].payload_hash !== hash) throw new Error('BUYIN_RECEIPT_PAYLOAD_CHANGED');
       return { productId: bundle.productId, duplicate: true };
     }
     const count = await client.query<{ count: number }>('SELECT count(*)::int AS count FROM buyin_collection_receipts WHERE run_id=$1', [runId]);
-    if (count.rows[0].count >= config.productsPerTarget) throw new Error('BUYIN_PRODUCT_LIMIT_EXCEEDED');
+    if (count.rows[0].count + skipped.length >= config.productsPerTarget) throw new Error('BUYIN_PRODUCT_LIMIT_EXCEEDED');
     const videoIds = new Set<string>();
     for (const period of bundle.periods) {
       await importBuyinCsv({ client, workspaceId, collectionRunId: runId, replace: false,
