@@ -19,6 +19,7 @@
 - 服务运行账号必须能启动 Chrome，且 `BUYIN_COLLECTOR_PYTHON` 对应的 Python 已安装 Playwright 及原采集器依赖。
 - `BUYIN_COLLECTOR_ENABLED=true`，`BUYIN_COLLECTOR_ROOT` 指向原采集器目录。生产配置保持 `BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN=true`；未设置也默认要求网页登录。`false` 仅用于兼容旧执行模式及离线测试，不是新流程的配置方式。
 - 必须部署仓库的 `scripts/buyin-browser-login.py` 和 `scripts/buyin-single-product-collector.py`，不能只复制 server/dist。
+- 原始采集器 `爬取抖音百应/buyin_hot_video.py` 及其辅助脚本已纳入仓库，也必须随服务部署。`BUYIN_COLLECTOR_ROOT` 指向部署后的该目录；配置示例中的相对路径要求从仓库根目录启动服务，其他启动目录请使用绝对路径。
 - 登录浏览器无界面运行，无需桌面会话或 DISPLAY。Chrome 调试连接仅限服务端环回地址，不得向公网转发端口。
 - 本次新增网页登录不需要额外数据库迁移；当前分支此前增加的官方授权迁移仍应按既有版本迁移流程处理。
 - 会话保存在 API 进程内，采集也在该进程启动。当前应使用单 API 实例；多实例必须让登录、轮询和任务请求固定到同一实例，或先实现独立会话代理。重启服务后在网页重新扫码即可。

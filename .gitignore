@@ -75,6 +75,18 @@ secrets*.json
 *secret*.json
 service-account*.json
 
+# Browser authentication state (never publish collector logins)
+**/.chrome-profile/
+**/.chrome-profile-*/
+**/storage-state*.json
+**/storage_state*.json
+**/cookies.json
+**/cookies.txt
+**/Cookies
+**/Cookies-journal
+**/Local State
+*.har
+
 # Local exports and potentially sensitive datasets
 *.xlsx
 *.xls
