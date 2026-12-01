@@ -72,7 +72,6 @@ def main():
             argv += ["--headless"]
         args_by_period[period] = source.parse_args(argv)
     first = next(iter(args_by_period.values()))
-    source.PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     with contextlib.redirect_stdout(sys.stderr), source.sync_playwright() as pw:
         endpoint = cli.cdp_url or source.existing_chrome_endpoint()
         owns_context = not bool(endpoint)
@@ -81,6 +80,8 @@ def main():
             context = browser.contexts[0]
             page = context.new_page()
         else:
+            # Attached web-login browsers own their profiles outside the source tree.
+            source.PROFILE_DIR.mkdir(parents=True, exist_ok=True)
             context = pw.chromium.launch_persistent_context(
                 str(source.PROFILE_DIR), channel="chrome", headless=cli.headless,
                 viewport=None, slow_mo=60, args=["--disable-popup-blocking", "--start-maximized", "--remote-debugging-port=0"])

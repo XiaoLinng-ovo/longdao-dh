@@ -5,7 +5,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-PROFILE_DIR = Path(__file__).parent
+PROFILE_DIR = Path(__file__).parent / ".chrome-profile"
 HOT_VIDEO_URL = "https://example.invalid/{industry}/{level}/{time_range}/{sort}/{page_id}"
 
 def load_json(path):
