@@ -19,6 +19,8 @@ import { useOptionalAuthSession } from '../../features/auth/auth-session';
 import { useGlobalStore } from '../../app/providers/global-store';
 import './snapshot-review.css';
 import { watchSnapshotArchive } from '../../app/useSnapshotArchiveNotifications';
+import { BuyinConnectionPanel } from './BuyinConnectionPanel';
+import { BuyinBrowserLoginPanel } from './BuyinBrowserLoginPanel';
 
 type ProductSelectionListResult = ProductSelectionPageResult | Product[];
 type ProductList = (filters: ProductFilters & { page?: number; pageSize?: number }) => Promise<ProductSelectionListResult>;
@@ -185,7 +187,10 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
   const [collectionDialogOpen, setCollectionDialogOpen] = useState(false);
   const productSelectionApi = (apiClient as typeof apiClient & { productSelection?: ProductSelectionFilterOptionsApi }).productSelection;
   const resolvedListProducts = listProducts ?? productSelectionApi?.list ?? unavailableProductList;
-  const buyinCollections = injectedBuyinCollections ?? (apiClient as typeof apiClient & { buyinCollections?: BuyinCollectionsApi }).buyinCollections;
+  const canViewCollectionState = (auth?.status === 'authenticated' && auth.session?.role === 'platform_admin') || (!auth && Boolean(injectedBuyinCollections));
+  const buyinCollections = canViewCollectionState
+    ? injectedBuyinCollections ?? (apiClient as typeof apiClient & { buyinCollections?: BuyinCollectionsApi }).buyinCollections
+    : undefined;
   const collectionStatus = buyinCollections?.status;
   const collectionStart = buyinCollections?.start;
   const collectionPause = buyinCollections?.pause;
@@ -195,6 +200,12 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
   const appliedCollectionRunId = useRef<string | undefined>(undefined);
   const filters = useMemo(() => ({ ...toFilters(industry, category, keyword, period, subcategory, leafCategory, leaderboard, priceRange), selectionMode }), [industry, category, keyword, period, subcategory, leafCategory, leaderboard, priceRange, selectionMode]);
   const selectionScopeKey = useMemo(() => JSON.stringify(filters), [filters]);
+  useEffect(() => {
+    if (canViewCollectionState) return;
+    setCollectionOverview(undefined);
+    setCollectionError('');
+    setCollectionDialogOpen(false);
+  }, [canViewCollectionState, setCollectionError]);
   useEffect(() => {
     if (typeof collectionStatus !== 'function') return;
     let active = true;
@@ -404,7 +415,7 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
   };
   const collectionActive = activeCollectionStatuses.has(collectionOverview?.latestRun?.status ?? '');
   const collectionPaused = collectionOverview?.latestRun?.status === 'paused';
-  const collectionLabel = collectionStatusLabel(collectionOverview);
+  const collectionLabel = canViewCollectionState ? collectionStatusLabel(collectionOverview) : null;
   const collectionPausable = pausableCollectionStatuses.has(collectionOverview?.latestRun?.status ?? '');
   const collectionBlocked = collectionActive || collectionPaused;
   const startCollection = async () => {
@@ -494,12 +505,12 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
   };
 
   return <div className="product-selection-page">
-    {collectionDialogOpen && collectionOverview?.canManage && <BuyinCollectionDialog loadCategories={buyinCollections?.categories} busy={collectionLoading} error={collectionError} onClose={() => setCollectionDialogOpen(false)} onSubmit={submitCollection} />}
-    <div className="page-header"><div><span className="eyebrow">数据选品</span><div className="product-selection-title-row"><h2>从高潜商品开始</h2><div className="product-selection-mode-switch" role="group" aria-label="选品模式">
+    {canViewCollectionState && collectionDialogOpen && collectionOverview?.canManage && <BuyinCollectionDialog loadCategories={buyinCollections?.categories} busy={collectionLoading} error={collectionError} onClose={() => setCollectionDialogOpen(false)} onSubmit={submitCollection} />}
+    <div className="page-header"><div><div className="product-selection-title-row"><div className="product-selection-mode-switch" role="group" aria-label="选品模式">
       <button type="button" className={`product-selection-mode-button${selectionMode === 'creator' ? ' active' : ''}`} aria-pressed={selectionMode === 'creator'} data-testid="product.mode.creator" onClick={() => changeSelectionMode('creator')}>达人</button>
       <button type="button" className={`product-selection-mode-button${selectionMode === 'merchant' ? ' active' : ''}`} aria-pressed={selectionMode === 'merchant'} data-testid="product.mode.merchant" onClick={() => changeSelectionMode('merchant')}>商家</button>
-    </div></div></div><div className="inline-actions">{collectionLabel && <span className={`status ${collectionOverview?.latestRun?.status === 'failed' ? 'red' : collectionOverview?.latestRun?.status === 'partial' || collectionPaused ? 'yellow' : 'green'}`} title={collectionOverview?.latestRun?.errorMessage ?? undefined}>{collectionLabel}</span>}{collectionOverview?.enabled && collectionOverview.canManage && <><small className="buyin-collection-progress">{collectionProgressLabel(collectionOverview)}</small><button type="button" className="btn outline" onClick={toggleDailyCollection} disabled={collectionLoading || collectionBlocked || (!collectionOverview.schedule?.enabled && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1' && collectionOverview.schedule?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.schedule">{collectionOverview.schedule?.enabled ? '关闭每日采集' : '开启每日采集'}</button><button type="button" className="btn outline" onClick={pauseCollection} disabled={collectionLoading || !collectionPausable} data-testid="buyin.collection.pause">{collectionPaused ? '已暂停' : '暂停采集'}</button>{collectionPaused && <button type="button" className="btn outline" disabled={collectionLoading} onClick={endCollection}>结束任务</button>}<button type="button" className="btn primary" onClick={startCollection} disabled={collectionLoading || collectionActive || (collectionPaused && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.start">{collectionActive ? '采集中' : collectionPaused ? '继续采集' : '立即采集'}</button></>}</div></div>
-    {collectionError && <div className="empty error" role="alert">{collectionError}</div>}
+    </div></div></div><div className="inline-actions"><BuyinBrowserLoginPanel key={`browser-${scope}`} role={auth?.status === 'authenticated' ? auth.session?.role : null} /><BuyinConnectionPanel key={scope} role={auth?.status === 'authenticated' ? auth.session?.role : null} />{collectionLabel && <span className={`status ${collectionOverview?.latestRun?.status === 'failed' ? 'red' : collectionOverview?.latestRun?.status === 'partial' || collectionPaused ? 'yellow' : 'green'}`} title={collectionOverview?.latestRun?.errorMessage ?? undefined}>{collectionLabel}</span>}{canViewCollectionState && collectionOverview?.enabled && collectionOverview.canManage && <><small className="buyin-collection-progress">{collectionProgressLabel(collectionOverview)}</small><button type="button" className="btn outline" onClick={toggleDailyCollection} disabled={collectionLoading || collectionBlocked || (!collectionOverview.schedule?.enabled && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1' && collectionOverview.schedule?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.schedule">{collectionOverview.schedule?.enabled ? '关闭每日采集' : '开启每日采集'}</button><button type="button" className="btn outline" onClick={pauseCollection} disabled={collectionLoading || !collectionPausable} data-testid="buyin.collection.pause">{collectionPaused ? '已暂停' : '暂停采集'}</button>{collectionPaused && <button type="button" className="btn outline" disabled={collectionLoading} onClick={endCollection}>结束任务</button>}<button type="button" className="btn primary" onClick={startCollection} disabled={collectionLoading || collectionActive || (collectionPaused && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.start">{collectionActive ? '采集中' : collectionPaused ? '继续采集' : '立即采集'}</button></>}</div></div>
+    {canViewCollectionState && collectionError && <div className="empty error" role="alert">{collectionError}</div>}
     <ProductFiltersPanel
       industry={industry} category={category} subcategory={subcategory} leafCategory={leafCategory} categories={categories}
       categoriesLoading={categoriesLoading} categoriesError={categoriesError}

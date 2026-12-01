@@ -94,6 +94,7 @@ import type {
   BuyinCollectionOverview,
   BuyinCollectionRun,
   BuyinCollectionSchedule,
+  BuyinConnection,
 } from '../features/workspace/types';
 import type {
   Budget,
@@ -108,6 +109,7 @@ import type {
 import type { MockApi, MockRequestOptions } from './mock-api';
 import { apiBaseUrl, productSelectionSourceOverride } from './api-config';
 import { confirmCreditQuote, type CreditQuote } from '../features/billing/quote-confirmation';
+import type { BuyinBrowserLogin, BuyinBrowserLoginCommand } from '../features/workspace/types';
 
 type ServerApi = Omit<MockApi, 'productSelection'> & {
   productSelection: MockApi['productSelection'] & {
@@ -127,6 +129,18 @@ type ServerApi = Omit<MockApi, 'productSelection'> & {
       list(): Promise<PlatformAiCapabilityConfig[]>;
       save(capability: PlatformAiCapability, input: PlatformAiCapabilityInput): Promise<{ saved: boolean; config: PlatformAiCapabilityConfig }>;
     };
+  };
+  buyinConnection: {
+    get(): Promise<BuyinConnection>;
+    authorize(): Promise<{ authorizationUrl: string; expiresInSeconds: number }>;
+    verify(): Promise<BuyinConnection>;
+    disconnect(): Promise<{ status: 'disconnected'; upstreamRevoked?: boolean }>;
+  };
+  buyinBrowserLogin: {
+    get(): Promise<BuyinBrowserLogin>;
+    start(): Promise<BuyinBrowserLogin>;
+    command(id: string, command: BuyinBrowserLoginCommand): Promise<{ accepted: boolean }>;
+    cancel(id: string): Promise<BuyinBrowserLogin>;
   };
 };
 
@@ -1082,6 +1096,8 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
       body: JSON.stringify(body ?? {}),
     });
 
+  const remove = <T>(path: string): Promise<T> => request<T>(path, { method: 'DELETE' });
+
   const createBilledGeneration = async (body: Record<string, unknown>): Promise<ServerGenerationTask> => {
     try { return await post<ServerGenerationTask>('/api/v1/generation-tasks', body); }
     catch (error) {
@@ -1310,6 +1326,12 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
         } satisfies ProductSelectionPage;
       },
     },
+    buyinBrowserLogin: {
+      get: () => request<BuyinBrowserLogin>('/api/v1/buyin-browser-login'),
+      start: () => post<BuyinBrowserLogin>('/api/v1/buyin-browser-login', {}),
+      command: (id, command) => post<{ accepted: boolean }>('/api/v1/buyin-browser-login/command', { id, ...command }),
+      cancel: id => del<BuyinBrowserLogin>(`/api/v1/buyin-browser-login?id=${encodeURIComponent(id)}`),
+    },
     buyinCollections: {
       categories: async () => (await request<{ items: Array<{ id: string; name: string; industryId: string; industryName: string }> }>('/api/v1/buyin-collections/categories')).items,
       cancel: (runId) => post<BuyinCollectionRun>(`/api/v1/buyin-collections/runs/${runId}/cancel`, {}),
@@ -1319,6 +1341,12 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
       pause: (runId) => post<BuyinCollectionRun>(`/api/v1/buyin-collections/runs/${runId}/pause`, {}),
       resume: (runId) => post<BuyinCollectionRun>(`/api/v1/buyin-collections/runs/${runId}/resume`, {}),
       saveSchedule: (input) => put<BuyinCollectionSchedule>('/api/v1/buyin-collections/schedule', input),
+    },
+    buyinConnection: {
+      get: () => request<BuyinConnection>('/api/v1/buyin-connection'),
+      authorize: () => post<{ authorizationUrl: string; expiresInSeconds: number }>('/api/v1/buyin-connection/authorize', {}),
+      verify: () => post<BuyinConnection>('/api/v1/buyin-connection/verify', {}),
+      disconnect: () => remove<{ status: 'disconnected'; upstreamRevoked?: boolean }>('/api/v1/buyin-connection'),
     },
     videos: {
       getFissionSource: async (videoId, selectedProductIds) => {

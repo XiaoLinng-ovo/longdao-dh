@@ -37,6 +37,8 @@ import { registerWorkspaceMemberRoutes } from './modules/workspace-members.js';
 import { registerOpenApiRoutes } from './modules/openapi.js';
 import { registerProductSelectionRoutes } from './modules/product-selection/index.js';
 import { registerBuyinCollectionRoutes } from './modules/buyin-collections.js';
+import { registerBuyinBrowserLoginRoutes } from './modules/buyin-browser-login.js';
+import { registerBuyinConnectionRoutes } from './modules/buyin-connection.js';
 import { registerSettingsRoutes } from './modules/settings/index.js';
 import { registerPlatformAdminRoutes } from './modules/platform-admin.js';
 import { HttpError, workspaceUser, platformUser } from './infrastructure/http.js';
@@ -147,7 +149,8 @@ export function buildApp({ downloadFissionProductImage, paymentService }: { down
     if (path === '/api/v1/analytics/ai-cost' || path.startsWith('/api/v1/platform/') || path.startsWith('/api/v1/platform-billing') || /^\/api\/v1\/admin\/(users(?:\/|$)|ai-config$)/.test(path) || /^\/api\/v1\/settings\/smtp(?:\/(?:verify|test))?$/.test(path)) await platformUser(request);
     else if (/^\/api\/v1\/my\/(appeals|notifications)(\/|$)/.test(path)) {
       if(!await getSessionUser(request))throw new HttpError(401,'UNAUTHENTICATED');
-    } else if (path.startsWith('/api/v1/') && path !== '/api/v1/openapi.json') await workspaceUser(request);
+    } else if (path.startsWith('/api/v1/') && path !== '/api/v1/openapi.json'
+      && path !== '/api/v1/buyin-connection/callback') await workspaceUser(request);
     // Retired configuration paths cannot bypass enterprise AI or platform-only operations.
     if (path.startsWith('/api/v1/ai-model-configs') || path.startsWith('/api/v1/roles') || path.startsWith('/api/v1/role-bindings')) await platformUser(request);
     if (/^\/api\/v1\/workspaces\/[^/]+\/members/.test(path)) {
@@ -205,7 +208,9 @@ export function buildApp({ downloadFissionProductImage, paymentService }: { down
   void registerWorkspaceMemberRoutes(app);
   void registerCatalogRoutes(app);
   void registerProductSelectionRoutes(app);
+  registerBuyinConnectionRoutes(app);
   void registerBuyinCollectionRoutes(app);
+  void registerBuyinBrowserLoginRoutes(app);
   void registerCatalogExtendedRoutes(app);
   void registerPlatformConnectionRoutes(app);
   void registerAdAccountRoutes(app);

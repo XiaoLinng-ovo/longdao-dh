@@ -8,6 +8,7 @@ import { requireBuyinCategory } from './buyin-categories.js';
 import { commitBuyinProduct } from './buyin-product-delivery.js';
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../infrastructure/postgres.js';
+import { buyinBrowserLogins } from './buyin-browser-login.js';
 
 const ACTIVE_STATUSES = ['queued', 'running', 'importing', 'paused'] as const;
 const INTERRUPTED_STATUSES = ['queued', 'running', 'importing'] as const;
@@ -18,6 +19,7 @@ const activeCollectionExecutions = new Map<string, Promise<void>>();
 const pausedCollectionRuns = new Set<string>();
 
 export type BuyinCollectionStatus = 'queued' | 'running' | 'importing' | 'paused' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
+export type BuyinCollectionSourceMode = 'official_api' | 'browser_legacy';
 export type BuyinCollectionTimeRange = '3' | '4';
 export type BuyinCollectionConfig = {
   deliveryMode?: 'per-product-v1';
@@ -47,6 +49,9 @@ type RunRow = {
   workspaceId: string;
   requestedBy: string | null;
   triggerSource: 'manual' | 'schedule';
+  sourceMode: BuyinCollectionSourceMode;
+  connectionId: string | null;
+  authorizationSubjectId: string | null;
   status: BuyinCollectionStatus;
   config: BuyinCollectionConfig;
   outputDirectory: string | null;
@@ -204,7 +209,8 @@ function shanghaiDate(value: string) {
 }
 
 async function getRun(runId: string) {
-  const result = await query<RunDatabaseRow>(`SELECT id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource", status,
+  const result = await query<RunDatabaseRow>(`SELECT id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource",
+      source_mode AS "sourceMode", connection_id AS "connectionId", authorization_subject_id AS "authorizationSubjectId", status,
       config, output_directory AS "outputDirectory", exit_code AS "exitCode", import_summary AS "importSummary", error_message AS "errorMessage",
       log_excerpt AS "logExcerpt", started_at AS "startedAt", finished_at AS "finishedAt", created_at AS "createdAt", updated_at AS "updatedAt"
     FROM buyin_collection_runs WHERE id=$1`, [runId]);
@@ -239,23 +245,24 @@ async function queueBuyinCollectionRun(client: PoolClient, workspaceId: string, 
   requireBuyinCategory(baseConfig);
   const config = { ...baseConfig, deliveryMode: 'per-product-v1' as const };
 
-  const inserted = await client.query<RunDatabaseRow>(`INSERT INTO buyin_collection_runs(workspace_id,requested_by,trigger_source,status,config)
-    VALUES($1,$2,$3,'queued',$4::jsonb)
-    RETURNING id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource", status, config,
+  const inserted = await client.query<RunDatabaseRow>(`INSERT INTO buyin_collection_runs(workspace_id,requested_by,trigger_source,source_mode,status,config)
+    VALUES($1,$2,$3,'browser_legacy','queued',$4::jsonb)
+    RETURNING id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource",
+      source_mode AS "sourceMode", connection_id AS "connectionId", authorization_subject_id AS "authorizationSubjectId", status, config,
       output_directory AS "outputDirectory", exit_code AS "exitCode", import_summary AS "importSummary", error_message AS "errorMessage",
       log_excerpt AS "logExcerpt", started_at AS "startedAt", finished_at AS "finishedAt", created_at AS "createdAt", updated_at AS "updatedAt"`,
   [workspaceId, requestedBy, triggerSource, JSON.stringify(config)]);
   return runFromRow(inserted.rows[0]);
 }
 
-function runCommand(root: string, config: BuyinCollectionConfig, destination: string, batchDate: string) {
+function runCommand(root: string, config: BuyinCollectionConfig, destination: string, batchDate: string, loginEndpoint?: string) {
   const moduleRoot = projectPath();
   const args = [join(moduleRoot, 'scripts', 'buyin-single-product-collector.py'),
     '--collector-root', root, '--config', JSON.stringify(config), '--out-dir', destination, '--batch-date', batchDate];
-  const cdpUrl = process.env.BUYIN_COLLECTOR_CDP_URL?.trim();
+  const cdpUrl = loginEndpoint || process.env.BUYIN_COLLECTOR_CDP_URL?.trim();
   if (cdpUrl) args.push('--cdp-url', cdpUrl);
   if (process.env.BUYIN_COLLECTOR_HEADLESS?.trim().toLowerCase() === 'true') args.push('--headless');
-  return { executable: process.env.BUYIN_COLLECTOR_PYTHON?.trim() || 'py', args };
+  return { executable: process.env.BUYIN_COLLECTOR_PYTHON?.trim() || (process.platform === 'win32' ? 'py' : 'python3'), args };
 }
 
 async function executeProductProcess(run: RunRow, executable: string, args: string[], cwd: string) {
@@ -327,6 +334,10 @@ async function isCollectionRunPaused(runId: string) {
 async function executeBuyinCollectionRunInternal(runId: string) {
   const run = await getRun(runId);
   if (!run || run.status !== 'queued') return;
+  if (run.sourceMode !== 'browser_legacy') {
+    await updateRun(runId, { status: 'failed', errorMessage: 'BUYIN_OFFICIAL_EXECUTOR_NOT_CONFIGURED', finished: true });
+    return;
+  }
   if (run.config.deliveryMode !== 'per-product-v1') {
     await updateRun(runId, { status: 'paused', errorMessage: '旧批量任务已保留，请结束后重新选择二级类目。' });
     return;
@@ -334,21 +345,28 @@ async function executeBuyinCollectionRunInternal(runId: string) {
   const claimed = await query(`UPDATE buyin_collection_runs SET status='running',started_at=COALESCE(started_at,now()),updated_at=now()
     WHERE id=$1 AND status='queued' RETURNING id`, [runId]);
   if (!claimed?.rowCount) return;
+  let login: ReturnType<typeof buyinBrowserLogins.acquire> | undefined;
+  let loginExpired = false;
   try {
     requireBuyinCategory(run.config);
     const root = await assertCollectorAvailable();
     const destination = run.outputDirectory ? resolve(run.outputDirectory) : join(collectorRunsRoot(), run.workspaceId, run.id);
     await mkdir(destination, { recursive: true });
     if (!await updateRun(run.id, { outputDirectory: destination })) return;
-    const command = runCommand(root, run.config, destination, shanghaiDate(run.createdAt));
+    if (process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN !== 'false') login = buyinBrowserLogins.acquire(run.workspaceId, run.requestedBy);
+    const command = runCommand(root, run.config, destination, shanghaiDate(run.createdAt), login?.endpoint);
     const log = await executeProductProcess(run, command.executable, command.args, root);
     if (await isCollectionRunPaused(run.id)) return;
     await updateRun(run.id, { status: 'succeeded', exitCode: 0, logExcerpt: log, finished: true });
   } catch (error) {
     if (await isCollectionRunPaused(run.id)) return;
     const message = error instanceof Error ? error.message : String(error);
+    loginExpired = message.includes('Buyin login required');
     // Keep checkpoints and committed records; retry requires an administrator.
     await updateRun(run.id, { status: 'paused', errorMessage: message.slice(0, 4000), logExcerpt: message });
+  } finally {
+    login?.release();
+    if (loginExpired) await buyinBrowserLogins.invalidate(run.workspaceId, run.requestedBy);
   }
 }
 
@@ -366,7 +384,8 @@ export function executeBuyinCollectionRun(runId: string) {
 export async function pauseBuyinCollectionRun(workspaceId: string, runId: string) {
   const pausedRun = await withTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`buyin-collection:${workspaceId}`]);
-    const result = await client.query<RunDatabaseRow>(`SELECT id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource", status,
+    const result = await client.query<RunDatabaseRow>(`SELECT id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource",
+        source_mode AS "sourceMode", connection_id AS "connectionId", authorization_subject_id AS "authorizationSubjectId", status,
         config, output_directory AS "outputDirectory", exit_code AS "exitCode", import_summary AS "importSummary", error_message AS "errorMessage",
         log_excerpt AS "logExcerpt", started_at AS "startedAt", finished_at AS "finishedAt", created_at AS "createdAt", updated_at AS "updatedAt"
       FROM buyin_collection_runs WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, [workspaceId, runId]);
@@ -375,7 +394,8 @@ export async function pauseBuyinCollectionRun(workspaceId: string, runId: string
     if (current.status !== 'queued' && current.status !== 'running') throw new Error('BUYIN_COLLECTION_NOT_PAUSABLE');
     const updated = await client.query<RunDatabaseRow>(`UPDATE buyin_collection_runs
       SET status='paused',finished_at=NULL,updated_at=now() WHERE id=$1
-      RETURNING id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource", status,
+      RETURNING id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource",
+        source_mode AS "sourceMode", connection_id AS "connectionId", authorization_subject_id AS "authorizationSubjectId", status,
         config, output_directory AS "outputDirectory", exit_code AS "exitCode", import_summary AS "importSummary", error_message AS "errorMessage",
         log_excerpt AS "logExcerpt", started_at AS "startedAt", finished_at AS "finishedAt", created_at AS "createdAt", updated_at AS "updatedAt"`, [runId]);
     return runFromRow(updated.rows[0]);
@@ -387,10 +407,11 @@ export async function pauseBuyinCollectionRun(workspaceId: string, runId: string
   return (await getRun(runId)) ?? pausedRun;
 }
 
-export async function resumeBuyinCollectionRun(workspaceId: string, runId: string) {
+export async function resumeBuyinCollectionRun(workspaceId: string, runId: string, actorId?: string) {
   const resumedRun = await withTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`buyin-collection:${workspaceId}`]);
-    const result = await client.query<RunDatabaseRow>(`SELECT id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource", status,
+    const result = await client.query<RunDatabaseRow>(`SELECT id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource",
+        source_mode AS "sourceMode", connection_id AS "connectionId", authorization_subject_id AS "authorizationSubjectId", status,
         config, output_directory AS "outputDirectory", exit_code AS "exitCode", import_summary AS "importSummary", error_message AS "errorMessage",
         log_excerpt AS "logExcerpt", started_at AS "startedAt", finished_at AS "finishedAt", created_at AS "createdAt", updated_at AS "updatedAt"
       FROM buyin_collection_runs WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, [workspaceId, runId]);
@@ -399,11 +420,16 @@ export async function resumeBuyinCollectionRun(workspaceId: string, runId: strin
     if (current.status !== 'paused') throw new Error('BUYIN_COLLECTION_NOT_PAUSED');
     if (current.config.deliveryMode !== 'per-product-v1') throw new Error('BUYIN_LEGACY_RUN_REQUIRES_NEW_SELECTION');
     requireBuyinCategory(current.config);
+    if (process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN !== 'false') {
+      const login = buyinBrowserLogins.acquire(workspaceId, actorId ?? current.requestedBy);
+      login.release();
+    }
     const updated = await client.query<RunDatabaseRow>(`UPDATE buyin_collection_runs
-      SET status='queued',exit_code=NULL,error_message=NULL,finished_at=NULL,updated_at=now() WHERE id=$1
-      RETURNING id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource", status,
+      SET status='queued',requested_by=COALESCE($2,requested_by),exit_code=NULL,error_message=NULL,finished_at=NULL,updated_at=now() WHERE id=$1
+      RETURNING id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource",
+        source_mode AS "sourceMode", connection_id AS "connectionId", authorization_subject_id AS "authorizationSubjectId", status,
         config, output_directory AS "outputDirectory", exit_code AS "exitCode", import_summary AS "importSummary", error_message AS "errorMessage",
-        log_excerpt AS "logExcerpt", started_at AS "startedAt", finished_at AS "finishedAt", created_at AS "createdAt", updated_at AS "updatedAt"`, [runId]);
+        log_excerpt AS "logExcerpt", started_at AS "startedAt", finished_at AS "finishedAt", created_at AS "createdAt", updated_at AS "updatedAt"`, [runId, actorId ?? null]);
     return runFromRow(updated.rows[0]);
   });
 
@@ -417,6 +443,10 @@ export async function createBuyinCollectionRun(workspaceId: string, requestedBy:
   await assertCollectorAvailable();
   const config = normalizeBuyinCollectionConfig(configInput);
   requireBuyinCategory(config);
+  if (process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN !== 'false') {
+    const login = buyinBrowserLogins.acquire(workspaceId, requestedBy);
+    login.release();
+  }
   const run = await withTransaction(async (client) => {
     return queueBuyinCollectionRun(client, workspaceId, requestedBy, config, triggerSource);
   });
@@ -425,7 +455,8 @@ export async function createBuyinCollectionRun(workspaceId: string, requestedBy:
 }
 
 export async function listBuyinCollectionRuns(workspaceId: string, limit = 20) {
-  const result = await query<RunDatabaseRow>(`SELECT id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource", status,
+  const result = await query<RunDatabaseRow>(`SELECT id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource",
+      source_mode AS "sourceMode", connection_id AS "connectionId", authorization_subject_id AS "authorizationSubjectId", status,
       config, output_directory AS "outputDirectory", exit_code AS "exitCode", import_summary AS "importSummary", error_message AS "errorMessage",
       log_excerpt AS "logExcerpt", started_at AS "startedAt", finished_at AS "finishedAt", created_at AS "createdAt", updated_at AS "updatedAt"
     FROM buyin_collection_runs WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT $2`, [workspaceId, Math.max(1, Math.min(limit, 100))]);
@@ -483,7 +514,7 @@ export async function saveBuyinCollectionSchedule(workspaceId: string, updatedBy
 export async function dispatchDueBuyinCollectionSchedules() {
   if (!collectorEnabled()) return { queued: 0 };
   const runIds = await withTransaction(async (client) => {
-    const schedules = await client.query<ScheduleDatabaseRow>(`SELECT workspace_id AS "workspaceId", enabled, daily_hour AS "dailyHour", config, next_run_at AS "nextRunAt", updated_at AS "updatedAt"
+    const schedules = await client.query<ScheduleDatabaseRow & { requestedBy: string | null }>(`SELECT workspace_id AS "workspaceId", updated_by AS "requestedBy", enabled, daily_hour AS "dailyHour", config, next_run_at AS "nextRunAt", updated_at AS "updatedAt"
       FROM buyin_collection_schedules WHERE enabled AND next_run_at <= now() ORDER BY next_run_at FOR UPDATE SKIP LOCKED LIMIT 20`);
     const ids: string[] = [];
     for (const row of schedules.rows) {
@@ -496,7 +527,7 @@ export async function dispatchDueBuyinCollectionSchedules() {
       }
       await client.query('UPDATE buyin_collection_schedules SET next_run_at=$2,updated_at=now() WHERE workspace_id=$1', [schedule.workspaceId, nextShanghaiRun(schedule.dailyHour).toISOString()]);
       try {
-        ids.push((await queueBuyinCollectionRun(client, schedule.workspaceId, null, schedule.config, 'schedule')).id);
+        ids.push((await queueBuyinCollectionRun(client, schedule.workspaceId, row.requestedBy, schedule.config, 'schedule')).id);
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'BUYIN_COLLECTION_ALREADY_RUNNING') throw error;
       }

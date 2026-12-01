@@ -57,6 +57,7 @@ function collectionError(error: unknown): never {
   if (message === 'BUYIN_LEGACY_RUN_REQUIRES_NEW_SELECTION') throw new HttpError(409, message, '旧批量任务不能继续，请结束任务后重新选择二级类目。');
   if (message === 'BUYIN_COLLECTOR_DISABLED') throw new HttpError(503, message, 'The Buyin collector is disabled on this server.');
   if (message === 'BUYIN_COLLECTOR_ROOT_MISSING') throw new HttpError(503, message, 'The Buyin collector root has not been configured.');
+  if (message === 'BUYIN_BROWSER_LOGIN_REQUIRED') throw new HttpError(409, message, '请先点击“登录百应”，扫码成功后再开始或继续采集。');
   throw new HttpError(503, 'BUYIN_COLLECTOR_UNAVAILABLE', 'The Buyin collector is not available on this server.');
 }
 
@@ -71,12 +72,12 @@ export async function registerBuyinCollectionRoutes(app: FastifyInstance) {
     catch (error) { return collectionError(error); }
   });
   app.get('/api/v1/buyin-collections/status', async (request) => {
-    const user = await workspaceUser(request);
-    return ok(request, { ...await getBuyinCollectionStatus(user.workspaceId), canManage: user.role === 'platform_admin' });
+    const user = await workspaceUser(request, ['platform_admin']);
+    return ok(request, { ...await getBuyinCollectionStatus(user.workspaceId), canManage: true });
   });
 
   app.get<{ Querystring: { limit?: string } }>('/api/v1/buyin-collections/runs', async (request) => {
-    const user = await workspaceUser(request);
+    const user = await workspaceUser(request, ['platform_admin']);
     const limit = Number(request.query.limit ?? 20);
     return ok(request, { items: await listBuyinCollectionRuns(user.workspaceId, Number.isInteger(limit) ? limit : 20) });
   });
@@ -106,7 +107,7 @@ export async function registerBuyinCollectionRoutes(app: FastifyInstance) {
   app.post<{ Params: { runId: string } }>('/api/v1/buyin-collections/runs/:runId/resume', async (request, reply) => {
     const user = await workspaceUser(request, ['platform_admin']);
     try {
-      const run = await resumeBuyinCollectionRun(user.workspaceId, request.params.runId);
+      const run = await resumeBuyinCollectionRun(user.workspaceId, request.params.runId, user.id);
       reply.code(202);
       return ok(request, run);
     } catch (error) {

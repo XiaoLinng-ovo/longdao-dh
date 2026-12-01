@@ -11,6 +11,7 @@ import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { commitBuyinProduct } from '../apps/server/src/modules/buyin-product-delivery.ts';
 import { executeBuyinCollectionRun, recoverInterruptedBuyinCollectionRuns, resumeBuyinCollectionRun, cancelBuyinCollectionRun, dispatchDueBuyinCollectionSchedules } from '../apps/server/src/modules/buyin-collection.ts';
 import { registerBuyinCollectionRoutes } from '../apps/server/src/modules/buyin-collections.ts';
+import { registerBuyinBrowserLoginRoutes, buyinBrowserLogins } from '../apps/server/src/modules/buyin-browser-login.ts';
 import { config, bundle } from './buyin-product-delivery.test.mts';
 
 test('per-product delivery is atomic, idempotent, sequential and administrator-only', { skip: !process.env.DATABASE_URL, timeout: 90_000 }, async (t) => {
@@ -22,6 +23,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
   try {
     delete process.env.REDIS_URL;
     process.env.BUYIN_COLLECTOR_ENABLED = 'true';
+    process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN = 'false';
     process.env.BUYIN_COLLECTOR_ROOT = resolve('tests/fixtures/buyin');
     process.env.BUYIN_COLLECTOR_RUNS_DIR = directory;
     process.env.BUYIN_COLLECTOR_PYTHON = 'py';
@@ -91,6 +93,28 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       await assert.rejects(access(join(out, 'second-started')));
       await cancelBuyinCollectionRun(workspace, id);
     });
+    await t.test('collector uses the leased web-login browser instead of the server desktop profile', async () => {
+      const original = buyinBrowserLogins.acquire;
+      const id = await makeRun('queued');
+      let released = false;
+      process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN = 'true';
+      process.env.BUYIN_COLLECTOR_CDP_URL = 'http://127.0.0.1:1';
+      buyinBrowserLogins.acquire = (workspaceId, actorId) => {
+        assert.equal(workspaceId, workspace);
+        return { endpoint: 'http://127.0.0.1:45678', release: () => { released = true; } };
+      };
+      try {
+        await executeBuyinCollectionRun(id);
+        assert.equal((await readRun(id)).status, 'succeeded', JSON.stringify(await readRun(id)));
+        assert.equal(await readFile(join(directory, workspace, id, 'browser-endpoint.txt'), 'utf8'), 'http://127.0.0.1:45678');
+        assert.equal(released, true);
+        assert.equal(await receiptCount(id), 2);
+      } finally {
+        buyinBrowserLogins.acquire = original;
+        process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN = 'false';
+        delete process.env.BUYIN_COLLECTOR_CDP_URL;
+      }
+    });
     await t.test('a lost acknowledgement replays the exact pending bundle without double counting', async () => {
       const id = await makeRun();
       const first = bundle('1');
@@ -127,8 +151,9 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       assert.equal((await dispatchDueBuyinCollectionSchedules()).queued, 0);
       assert.equal((await query('SELECT enabled FROM buyin_collection_schedules WHERE workspace_id=$1', [workspace]))!.rows[0].enabled, false);
     });
-    await t.test('ordinary users cannot list collector categories or control runs', async () => {
+    await t.test('only platform administrators can read or control collector state', async () => {
       await registerBuyinCollectionRoutes(app);
+      await registerBuyinBrowserLoginRoutes(app);
       const userId = randomUUID();
       await withTransaction(async (db) => {
         await db.query('INSERT INTO users(id,email,display_name,password_hash) VALUES($1,$2,$3,$4)', [userId, userId + '@test.invalid', 'Tester', 'test']);
@@ -136,21 +161,45 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       });
       const session = await createSession(userId, workspace);
       const headers = { authorization: 'Bearer ' + session.token };
-      for (const [method, url, payload] of [
-        ['GET', '/api/v1/buyin-collections/categories', undefined],
-        ['POST', '/api/v1/buyin-collections/runs', { config }],
-        ['POST', '/api/v1/buyin-collections/runs/' + randomUUID() + '/pause', {}],
-        ['POST', '/api/v1/buyin-collections/runs/' + randomUUID() + '/resume', {}],
-        ['POST', '/api/v1/buyin-collections/runs/' + randomUUID() + '/cancel', {}],
-        ['PUT', '/api/v1/buyin-collections/schedule', { enabled: true, config }],
-      ] as const) {
-        const response = await app.inject({ method, url, headers, ...(payload ? { payload } : {}) });
-        assert.equal(response.statusCode, 403, response.body);
+      for (const role of ['brand_operator', 'agency_operator', 'tenant_admin'] as const) {
+        await query('UPDATE memberships SET role=$1 WHERE user_id=$2 AND workspace_id=$3', [role, userId, workspace]);
+        for (const [method, url, payload] of [
+          ['GET', '/api/v1/buyin-collections/categories', undefined],
+          ['GET', '/api/v1/buyin-browser-login', undefined],
+          ['POST', '/api/v1/buyin-browser-login', {}],
+          ['POST', '/api/v1/buyin-browser-login/command', { id: randomUUID(), type: 'refresh' }],
+          ['DELETE', '/api/v1/buyin-browser-login?id=' + randomUUID(), undefined],
+          ['GET', '/api/v1/buyin-collections/status', undefined],
+          ['GET', '/api/v1/buyin-collections/runs', undefined],
+          ['POST', '/api/v1/buyin-collections/runs', { config }],
+          ['POST', '/api/v1/buyin-collections/runs/' + randomUUID() + '/pause', {}],
+          ['POST', '/api/v1/buyin-collections/runs/' + randomUUID() + '/resume', {}],
+          ['POST', '/api/v1/buyin-collections/runs/' + randomUUID() + '/cancel', {}],
+          ['PUT', '/api/v1/buyin-collections/schedule', { enabled: true, config }],
+        ] as const) {
+          const response = await app.inject({ method, url, headers, ...(payload ? { payload } : {}) });
+          assert.equal(response.statusCode, 403, `${role} ${method} ${url}: ${response.body}`);
+        }
       }
+      await query('INSERT INTO platform_administrators(user_id) VALUES($1)', [userId]);
       await query("UPDATE memberships SET role='platform_admin' WHERE user_id=$1 AND workspace_id=$2", [userId, workspace]);
+      const status = await app.inject({ method: 'GET', url: '/api/v1/buyin-collections/status', headers });
+      assert.equal(status.statusCode, 200, status.body);
+      assert.equal(status.json().data.canManage, true);
+      const login = await app.inject({ method: 'GET', url: '/api/v1/buyin-browser-login', headers });
+      assert.equal(login.statusCode, 200, login.body);
+      assert.equal(login.json().data.status, 'disconnected');
+      assert.equal(login.headers['cache-control'], 'private, no-store');
+      const runs = await app.inject({ method: 'GET', url: '/api/v1/buyin-collections/runs', headers });
+      assert.equal(runs.statusCode, 200, runs.body);
       const categories = await app.inject({ method: 'GET', url: '/api/v1/buyin-collections/categories', headers });
       assert.equal(categories.statusCode, 200, categories.body);
       assert.ok(categories.json().data.items.length > 30);
+      process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN = 'true';
+      const needsLogin = await app.inject({ method: 'POST', url: '/api/v1/buyin-collections/runs', headers, payload: { config } });
+      assert.equal(needsLogin.statusCode, 409, needsLogin.body);
+      assert.equal(needsLogin.json().code ?? needsLogin.json().error?.code, 'BUYIN_BROWSER_LOGIN_REQUIRED');
+      process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN = 'false';
       for (const invalid of [
         {},
         { industries: 'all', subcategories: 'all' },

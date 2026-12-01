@@ -15,6 +15,7 @@ import { sweepOutboxEvents } from '../infrastructure/jobs/outbox.js';
 import { retryTimedOutGenerationTasks } from '../modules/generation-timeout.js';
 import { recoverInterruptedGenerations } from '../modules/generation-recovery.js';
 import { refreshExpiringPlatformCredentials } from '../modules/platform-credential-refresh.js';
+import { refreshExpiringBuyinAuthorizations } from '../modules/buyin-connection.js';
 import { cleanupExpiredAuditLogs } from '../modules/settings/security.js';
 import { isDatabaseConfigured, query } from '../infrastructure/postgres.js';
 import { dispatchFissionBatches } from '../modules/fission-batches.js';
@@ -83,9 +84,9 @@ function scheduleGenerationTimeoutSweep() {
 function scheduleCredentialRefresh() {
   if (!isDatabaseConfigured()) return;
   const sweep = () => {
-    trackScheduledWork(refreshExpiringPlatformCredentials().then((result) => {
-      if (result.scanned > 0) {
-        console.info(`[credential-refresh] scanned ${result.scanned}, refreshed ${result.refreshed}, failed ${result.failed}`);
+    trackScheduledWork(Promise.all([refreshExpiringPlatformCredentials(), refreshExpiringBuyinAuthorizations()]).then(([platform, buyin]) => {
+      if (platform.scanned > 0 || buyin.scanned > 0) {
+        console.info(`[credential-refresh] platform ${platform.scanned}/${platform.refreshed}/${platform.failed}; buyin ${buyin.scanned}/${buyin.refreshed}/${buyin.failed}`);
       }
     }).catch(error => logScheduledFailure('credential-refresh', error)));
   };

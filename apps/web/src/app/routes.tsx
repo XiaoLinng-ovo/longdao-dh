@@ -2,7 +2,7 @@ import { VideoDownloadPanel, useVideoDownloadFlow } from '../pages/video-materia
 import { downloadBatchState, sameDownloadSelection } from '../services/video-download-state';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { originalFissionApi } from '../services/fission-pipeline-api';
-import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { lazy, useEffect, useRef, useState } from 'react';
 const ContentFissionPage = lazy(() => import('../pages/content-fission/ContentFissionPage').then(module => ({ default: module.ContentFissionPage })));
 const FissionBatchWorkspace = lazy(() => import('../pages/content-fission/FissionBatchWorkspace').then(module => ({ default: module.FissionBatchWorkspace })));
@@ -229,8 +229,8 @@ function ScopedVideoRoute({ state, patch, notify, queueKey }: RouteContext & { q
   };
   const unfinished = downloadBatchState(downloads.batch) === 'active';
   return <>
-    {apiMode === 'server' && <VideoDownloadPanel flow={downloads} />}
     <VideoMaterialsPage key={location.key} searchKeyword={new URLSearchParams(location.search).get('q') ?? undefined} initialView={state.videoMaterials?.view ?? (location.state?.videoScope === 'selected' ? 'selected' : 'library')} selectedProductIds={state.selectedProductIds} selectedVideoIds={state.selectedVideoIds}
+      headerActions={apiMode === 'server' ? <VideoDownloadPanel flow={downloads} /> : undefined}
       confirmLabel={apiMode === 'server' ? (downloads.restoring ? '正在恢复素材任务…' : downloads.busy ? '正在处理…' : unfinished ? '查看素材准备进度' : '准备素材并进入裂变 ↗') : undefined}
       confirmDisabled={apiMode === 'server' && (downloads.busy || downloads.restoring)}
       readyConfirmLabel={apiMode === 'server' && !downloads.busy && !downloads.restoring ? '进入裂变 ↗' : undefined}
@@ -258,7 +258,14 @@ function ScopedVideoRoute({ state, patch, notify, queueKey }: RouteContext & { q
 export function FissionRoute({ state, patch, notify, startAction, finishAction }: RouteContext) {
   const {batchId}=useParams<{batchId:string}>();
   const location=useLocation();
-  if (apiMode === 'server' && !batchId && location.state?.newCreation !== true) return <Navigate to="/creation-history" replace />;
+  if (apiMode === 'server' && !batchId && location.state?.newCreation !== true) return <section className="state-page" aria-label="裂变短视频准备">
+    <h2>裂变短视频</h2>
+    <div className="inline-actions">
+      <Link className="btn primary" to="/product-selection">选择商品</Link>
+      <Link className="btn outline" to="/video-materials">选择视频素材</Link>
+      <Link className="btn outline" to="/creation-history">查看创作记录</Link>
+    </div>
+  </section>;
   return apiMode==='server'?<FissionBatchWorkspace key={batchId??location.key+':'+state.selectedVideoIds.join('|')} state={state} notify={notify} onChangeSource={batch=>{
     const videos=batch.items.map(item=>item.sourceVideoId);
     if(batch.recreationSessionId)patch({flowMode:'recreation',recreationSessionId:batch.recreationSessionId,recreationSelectedVideoIds:videos});

@@ -6,6 +6,8 @@ import { accountForWorkspace, requireActive, requirePlatformBillingOperator } fr
 export async function subscriptionAccessGuard(request:FastifyRequest) {
   const path=request.url.split('?')[0];
   if(!path.startsWith('/api/v1/') || request.method==='GET' || request.method==='HEAD' || request.method==='OPTIONS')return;
+  // Revocation must remain available even after the enterprise subscription expires.
+  if(path==='/api/v1/buyin-connection' && request.method==='DELETE')return;
   if(/^\/api\/v1\/(billing|platform-billing|platform|enterprise)(\/|$)/.test(path))return;
   if(/^\/api\/v1\/admin\/(users(?:\/|$)|ai-config$)/.test(path))return;
   if(/^\/api\/v1\/my\/(appeals|notifications)(\/|$)/.test(path))return;

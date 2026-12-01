@@ -29,11 +29,13 @@ beforeEach(()=>{
 describe('TaskDiagnostics',()=>{
   it('lists failed pending tasks and applies filters explicitly',async()=>{
     page();await screen.findByRole('table');
+    for(const label of ['任务类型','失败阶段','起始时间','结束时间'])expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
     expect(diagnosticsApi.list).toHaveBeenCalledWith(expect.objectContaining({status:'failed',handling:'pending',page:1}));
     fireEvent.change(screen.getByLabelText('错误码'),{target:{value:'VIDEO_SUBMISSION_UNCERTAIN'}});
     expect(diagnosticsApi.list).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button',{name:'查询'}));
     await waitFor(()=>expect(diagnosticsApi.list).toHaveBeenLastCalledWith(expect.objectContaining({errorCode:'VIDEO_SUBMISSION_UNCERTAIN',page:1})));
+    for(const [filters] of vi.mocked(diagnosticsApi.list).mock.calls)for(const key of ['type','stage','from','to'])expect(filters).not.toHaveProperty(key);
   });
   it('opens the exact task with safe evidence and the existing appeal link but no generation actions',async()=>{
     page('/platform-admin/tasks?taskId=task-1');

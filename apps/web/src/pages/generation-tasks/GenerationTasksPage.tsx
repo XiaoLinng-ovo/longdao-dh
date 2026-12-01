@@ -252,14 +252,6 @@ export function GenerationTasksPage() {
   return (
     <div className="page-card run-monitor generation-tasks-page">
       <OperationProgress active={cancelMutation.isPending || retryMutation.isPending || batchRetryMutation.isPending || batchRetryCommitMutation.isPending} title="正在更新生成任务" />
-      <div className="page-header">
-        <div>
-          <span className="eyebrow">生成任务</span>
-          <h2>追踪并恢复 AI 生成任务</h2>
-
-        </div>
-      </div>
-
       <div className="filter-card">
         <div className="filter-row generation-filter-row">
           <FilterCardGroup

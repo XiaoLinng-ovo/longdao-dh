@@ -44,6 +44,7 @@ describe('PromptManagementPage', () => {
   }
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     mocks.list.mockResolvedValue([promptTemplate]);
     mocks.get.mockImplementation(async (id: string) => ({ ...promptTemplate, id }));
     mocks.update.mockResolvedValue({ ...promptTemplate, status: 'archived' });
@@ -55,7 +56,7 @@ describe('PromptManagementPage', () => {
     render(<PromptManagementPage />);
     await waitFor(() => expect(screen.getAllByText('产品卖点口播').length).toBeGreaterThan(0));
     expect(screen.getAllByText('成品视频').length).toBeGreaterThan(0);
-    expect(await screen.findByText('你是口播写手。')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('你是口播写手。')).toBeInTheDocument();
   });
 
   it.each(['resolve', 'reject'] as const)('ignores stale list %s after a filter change', async (outcome) => {
@@ -108,6 +109,7 @@ describe('PromptManagementPage', () => {
     mocks.list.mockResolvedValueOnce([promptTemplate]).mockResolvedValueOnce([{ ...promptTemplate, id: 'p2', name: '新模板' }]);
     mocks.create.mockResolvedValue({ ...promptTemplate, id: 'p2', name: '新模板' });
     render(<PromptManagementPage />);
+    fireEvent.click(screen.getByRole('button', { name: '新建模板' }));
     fireEvent.change(screen.getByRole('textbox', { name: '模板名称' }), { target: { value: '新模板' } });
     fireEvent.click(screen.getByRole('button', { name: '创建模板' }));
     await waitFor(() => expect(mocks.create).toHaveBeenCalled());
@@ -124,9 +126,9 @@ describe('PromptManagementPage', () => {
   it('creates a new prompt version', async () => {
     render(<PromptManagementPage />);
     await waitFor(() => expect(screen.getAllByText('产品卖点口播').length).toBeGreaterThan(0));
-    fireEvent.change(screen.getAllByRole('textbox', { name: '用户提示词' })[0], { target: { value: '为 {{productName}} 写更强文案' } });
-    await screen.findByText('你是口播写手。');
-    fireEvent.click(screen.getByRole('button', { name: '创建新版本' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: '提示词内容' }), { target: { value: '为 {{productName}} 写更强文案' } });
+    await screen.findByDisplayValue('你是口播写手。');
+    fireEvent.click(screen.getByRole('button', { name: '保存新版本' }));
     await waitFor(() => expect(mocks.createVersion).toHaveBeenCalledWith('p1', expect.objectContaining({ userPrompt: '为 {{productName}} 写更强文案' })));
   });
 
@@ -145,26 +147,99 @@ describe('PromptManagementPage', () => {
       promptTemplate.latestVersion!,
     ] });
     render(<PromptManagementPage />);
-    expect(await screen.findByText('完整第二版')).toBeInTheDocument();
-    expect(screen.getByText('完整用户正文')).toBeInTheDocument();
-    expect(screen.getByText('audience')).toBeInTheDocument();
-    expect(screen.getByText('v2')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('完整第二版')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('完整用户正文')).toBeInTheDocument();
+    expect(screen.getByLabelText('变量定义')).toHaveValue(JSON.stringify(['audience'], null, 2));
+    expect(screen.getAllByText('v2')).toHaveLength(2);
   });
 
   it('refreshes detail after version creation', async () => {
     mocks.get.mockResolvedValueOnce(promptTemplate).mockResolvedValue({ ...promptTemplate, latestVersion: { ...promptTemplate.latestVersion!, version: 2, systemPrompt: '新版正文' } });
     render(<PromptManagementPage />);
-    await screen.findByText('你是口播写手。');
-    fireEvent.click(screen.getByRole('button', { name: '创建新版本' }));
-    expect(await screen.findByText('新版正文')).toBeInTheDocument();
+    await screen.findByDisplayValue('你是口播写手。');
+    fireEvent.click(screen.getByRole('button', { name: '保存新版本' }));
+    expect(await screen.findByDisplayValue('新版正文')).toBeInTheDocument();
   });
 
   it('shows a retryable detail error without presenting list summaries as content', async () => {
     mocks.get.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(promptTemplate);
     render(<PromptManagementPage />);
     expect(await screen.findByRole('alert')).toHaveTextContent('模板详情加载失败');
-    expect(screen.queryByText('你是口播写手。')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('你是口播写手。')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
-    expect(await screen.findByText('你是口播写手。')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('你是口播写手。')).toBeInTheDocument();
+  });
+  it('shows only one editor with collapsed advanced settings and no permanent create form', async () => {
+    render(<PromptManagementPage />);
+    await screen.findByDisplayValue('为 {{productName}} 写口播。');
+    expect(screen.getAllByRole('textbox', { name: '提示词内容' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: '创建模板' })).not.toBeInTheDocument();
+    expect(screen.getByText('高级设置').closest('details')).not.toHaveAttribute('open');
+    expect(screen.queryByLabelText('版本记录')).not.toBeInTheDocument();
+  });
+
+  it('preserves system prompt and structured variable definitions when saving only user content', async () => {
+    const variables = [{ name: 'productName', required: true, description: '商品名称' }, 'legacy'];
+    mocks.get.mockResolvedValue({ ...promptTemplate, latestVersion: { ...promptTemplate.latestVersion!, variables } });
+    render(<PromptManagementPage />);
+    const content = await screen.findByRole('textbox', { name: '提示词内容' });
+    await waitFor(() => expect(content).toHaveValue('为 {{productName}} 写口播。'));
+    fireEvent.change(content, { target: { value: '{{productName}} 面向 {{ audience }}' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存新版本' }));
+    await waitFor(() => expect(mocks.createVersion).toHaveBeenCalledWith('p1', {
+      systemPrompt: '你是口播写手。', userPrompt: '{{productName}} 面向 {{ audience }}', variables: [...variables, 'audience'], changelog: undefined,
+    }));
+  });
+
+  it('restores historical content to the editor without writing until save', async () => {
+    mocks.get.mockResolvedValue({ ...promptTemplate, latestVersion: { ...promptTemplate.latestVersion!, id: 'pv2', version: 2, userPrompt: '最新正文' }, versions: [promptTemplate.latestVersion!] });
+    render(<PromptManagementPage />);
+    await screen.findByDisplayValue('最新正文');
+    fireEvent.click(screen.getByRole('button', { name: '版本记录' }));
+    const rows = screen.getByLabelText('版本记录').querySelectorAll(':scope > details');
+    fireEvent.click(rows[1].querySelector('summary')!);
+    fireEvent.click(rows[1].querySelector('button')!);
+    expect(screen.getByRole('textbox', { name: '提示词内容' })).toHaveValue('为 {{productName}} 写口播。');
+    expect(mocks.createVersion).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '保存新版本' }));
+    await waitFor(() => expect(mocks.createVersion).toHaveBeenCalledWith('p1', expect.objectContaining({ changelog: '恢复自 v1' })));
+  });
+
+  it('retains failed edits and prevents invalid variable definitions from being saved', async () => {
+    mocks.createVersion.mockRejectedValueOnce(new Error('offline'));
+    render(<PromptManagementPage />);
+    await screen.findByDisplayValue('为 {{productName}} 写口播。');
+    fireEvent.change(screen.getByRole('textbox', { name: '提示词内容' }), { target: { value: '未保存草稿' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存新版本' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('保存提示词失败');
+    expect(screen.getByRole('textbox', { name: '提示词内容' })).toHaveValue('未保存草稿');
+    fireEvent.click(screen.getByText('高级设置'));
+    fireEvent.change(screen.getByLabelText('变量定义'), { target: { value: '{invalid' } });
+    expect(screen.getByRole('button', { name: '保存新版本' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('变量定义'), { target: { value: '[]' } });
+    expect(screen.getByRole('button', { name: '保存新版本' })).toBeEnabled();
+  });
+
+  it('protects dirty drafts when leaving the workflow', async () => {
+    const { prepareWorkflowLeave } = await import('../../services/workflow-leave-guard');
+    const view = render(<PromptManagementPage />);
+    await screen.findByDisplayValue('为 {{productName}} 写口播。');
+    fireEvent.change(screen.getByRole('textbox', { name: '提示词内容' }), { target: { value: '未保存草稿' } });
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    await expect(prepareWorkflowLeave()).rejects.toThrow('修改尚未保存');
+    expect(screen.getByRole('textbox', { name: '提示词内容' })).toHaveValue('未保存草稿');
+    view.unmount();
+    await expect(prepareWorkflowLeave()).resolves.toBeUndefined();
+  });
+
+  it('keeps dirty content when switching is cancelled and filters templates by name', async () => {
+    render(<PromptManagementPage />);
+    await screen.findByDisplayValue('为 {{productName}} 写口播。');
+    fireEvent.change(screen.getByRole('textbox', { name: '提示词内容' }), { target: { value: '保留草稿' } });
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: '新建模板' }));
+    expect(screen.getByRole('textbox', { name: '提示词内容' })).toHaveValue('保留草稿');
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索模板' }), { target: { value: '不存在的模板' } });
+    expect(screen.getByText('没有匹配的模板')).toBeInTheDocument();
   });
 });

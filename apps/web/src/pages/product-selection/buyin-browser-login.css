@@ -1,0 +1,17 @@
+.buyin-browser-login { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.buyin-browser-login .btn { display: inline-flex; align-items: center; gap: 6px; }
+.buyin-login-dialog { width: min(1480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 16px; border: 1px solid #d9dee5; border-radius: 8px; overflow: auto; color: #17212c; background: #fff; }
+.buyin-login-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.buyin-login-dialog header, .buyin-login-dialog footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.buyin-login-dialog h3 { font-size: 18px; margin: 0; }
+.buyin-login-screen { margin: 12px 0; width: 100%; aspect-ratio: 1440 / 900; display: grid; place-items: center; background: #f3f5f7; overflow: hidden; }
+.buyin-login-screen img { width: 100%; height: 100%; object-fit: contain; cursor: pointer; touch-action: none; }
+.buyin-login-screen p { padding: 16px; text-align: center; }
+.buyin-login-dialog footer form { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.buyin-login-dialog footer input { min-width: 0; width: 210px; max-width: 100%; padding: 8px; border: 1px solid #c7d0dc; border-radius: 4px; }
+.buyin-login-dialog .btn { display: inline-flex; gap: 6px; align-items: center; }
+@media (max-width: 600px) { .buyin-login-dialog { padding: 10px; } .buyin-login-dialog footer form { flex: 1 1 100%; } }
+@media (max-width: 600px) {
+  .buyin-login-screen { display: block; aspect-ratio: auto; max-height: 60dvh; overflow: auto; }
+  .buyin-login-screen img { width: 1000px; height: 625px; max-width: none; }
+}

@@ -61,6 +61,22 @@ export interface ProductSelectionPage {
 }
 
 export type BuyinCollectionStatus = 'queued' | 'running' | 'importing' | 'paused' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
+export type BuyinCollectionSourceMode = 'official_api' | 'browser_legacy';
+
+export type BuyinConnectionStatus = 'disconnected' | 'pending' | 'connected' | 'permission_missing' | 'expired' | 'refresh_failed';
+
+export interface BuyinConnection {
+  status: BuyinConnectionStatus;
+  displayName?: string | null;
+  subjectType?: string | null;
+  maskedSubjectId?: string | null;
+  capabilities?: { productSearch: boolean; productDetail: boolean; sku: boolean; popularVideos: false };
+  connectedAt?: string | null;
+  expiresAt?: string | null;
+  lastVerifiedAt?: string | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+}
 
 export interface BuyinCollectionCategory { id: string; name: string; industryId: string; industryName: string }
 
@@ -81,6 +97,9 @@ export interface BuyinCollectionRun {
   workspaceId: string;
   requestedBy: string | null;
   triggerSource: 'manual' | 'schedule';
+  sourceMode: BuyinCollectionSourceMode;
+  connectionId: string | null;
+  authorizationSubjectId: string | null;
   status: BuyinCollectionStatus;
   config: BuyinCollectionConfig;
   exitCode: number | null;
@@ -1330,3 +1349,16 @@ export interface BackendSettingsTestResult {
   ok: boolean;
   message: string;
 }
+
+export type BuyinBrowserLogin = {
+  id: string;
+  status: 'disconnected' | 'starting' | 'waiting' | 'ready' | 'failed';
+  busy: boolean;
+  expiresAt?: string;
+  image?: string;
+  width?: number;
+  height?: number;
+  error?: string;
+};
+
+export type BuyinBrowserLoginCommand = { type: 'refresh' } | { type: 'click'; x: number; y: number } | { type: 'drag'; x: number; y: number; endX: number; endY: number } | { type: 'text'; text: string };

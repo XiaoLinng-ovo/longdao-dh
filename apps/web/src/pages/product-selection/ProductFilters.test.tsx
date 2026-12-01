@@ -36,11 +36,18 @@ describe('ProductFilters', () => {
     render(<ProductFilters {...makeBaseProps()} />);
 
     expect(screen.getByRole('region', { name: '类目筛选' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '类目筛选' })).not.toBeInTheDocument();
     expect(screen.getByLabelText('行业')).toHaveValue('全部行业');
     expect(screen.getByLabelText('一级类目')).toHaveValue('全部一级类目');
     expect(screen.getByLabelText('二级类目')).toHaveValue('全部二级类目');
     expect(screen.getByLabelText('三级类目')).toHaveValue('全部三级类目');
     expect(screen.getByTestId('product.category.clear')).toBeDisabled();
+    expect(screen.getByLabelText('行业').closest('.category-cascade-grid')).toContainElement(screen.getByTestId('product.category.clear'));
+    const controls = screen.getByLabelText('行业').closest('.product-filter-controls');
+    expect(controls).toContainElement(screen.getByTestId('product.filter.period'));
+    expect(controls).toContainElement(screen.getByTestId('product.filter.leaderboard'));
+    expect(controls).toContainElement(screen.getByTestId('product.filter.price'));
+    expect(controls).toContainElement(screen.getByTestId('product.filter.search'));
   });
 
   it('scopes every level to its ancestors and forwards changes and clearing', () => {

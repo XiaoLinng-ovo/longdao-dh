@@ -55,6 +55,21 @@ async function adapterContextFor(workspaceId: string, platformCode: string): Pro
 }
 
 export async function registerPlatformConnectionRoutes(app: FastifyInstance) {
+  // Selected Alliance credentials are managed exclusively through workspace OAuth.
+  app.addHook('preHandler', async (request) => {
+    const route = request.routeOptions.url ?? '';
+    if (!route.startsWith('/api/v1/platform-connections')) return;
+    const body = request.body as { platformCode?: unknown } | undefined;
+    if (request.method === 'POST' && route === '/api/v1/platform-connections'
+      && typeof body?.platformCode === 'string' && body.platformCode.trim().toLowerCase() === 'buyin_selected_alliance') {
+      throw new HttpError(409, 'USE_BUYIN_CONNECTION_API');
+    }
+    const id = (request.params as { id?: string })?.id;
+    if (!id || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return;
+    const user = await workspaceUser(request);
+    const found = await query(`SELECT 1 FROM platform_connections WHERE id=$1 AND workspace_id=$2 AND platform_code='buyin_selected_alliance'`, [id, user.workspaceId]);
+    if (found?.rowCount) throw new HttpError(404, 'PLATFORM_CONNECTION_NOT_FOUND');
+  });
   app.get<{ Querystring: { page: number; pageSize: number; status?: string; platformCode?: string } }>('/api/v1/platform-connections', {
     schema: {
       querystring: {
@@ -71,7 +86,7 @@ export async function registerPlatformConnectionRoutes(app: FastifyInstance) {
     const user = await workspaceUser(request);
     const { page = 1, pageSize = 20, status, platformCode } = request.query;
     const values = [user.workspaceId, status ?? null, platformCode ?? null];
-    const where = `WHERE pc.workspace_id=$1 AND ($2::text IS NULL OR pc.status=$2) AND ($3::text IS NULL OR pc.platform_code=$3)`;
+    const where = `WHERE pc.workspace_id=$1 AND pc.platform_code<>'buyin_selected_alliance' AND ($2::text IS NULL OR pc.status=$2) AND ($3::text IS NULL OR pc.platform_code=$3)`;
     const result = await withTransaction(async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const count = await client.query(`SELECT count(*) ${from} ${where}`, values);

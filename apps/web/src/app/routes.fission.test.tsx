@@ -28,12 +28,16 @@ vi.mock('../pages/content-fission/FissionBatchWorkspace', () => ({ FissionBatchW
 const { FissionRoute, SingleFissionRoute } = await import('./routes');
 
 describe('素材确认到裂变分析', () => {
-  it('侧边栏返回时不根据残留选择新建创作，而是进入记录', async () => {
+  it.each([{ selectedVideoIds: [] }, { selectedVideoIds: ['old-source'] }])('侧边栏直接进入时保留裂变入口，不根据选择 $selectedVideoIds 自动新建或跳转记录', async ({ selectedVideoIds }) => {
     render(<MemoryRouter initialEntries={['/content-fission']}><Routes>
-      <Route path="/content-fission" element={<FissionRoute state={{...defaultPersistedWorkflow,selectedVideoIds:['old-source']}} patch={vi.fn()} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} />} />
+      <Route path="/content-fission" element={<FissionRoute state={{...defaultPersistedWorkflow,selectedVideoIds}} patch={vi.fn()} notify={vi.fn()} startAction={vi.fn()} finishAction={vi.fn()} />} />
       <Route path="/creation-history" element={<h2>继续已有创作</h2>} />
     </Routes></MemoryRouter>);
-    expect(await screen.findByRole('heading',{name:'继续已有创作'})).toBeInTheDocument();
+    expect(await screen.findByRole('heading',{name:'裂变短视频'})).toBeInTheDocument();
+    expect(screen.queryByRole('heading',{name:'继续已有创作'})).not.toBeInTheDocument();
+    expect(screen.getByRole('link',{name:'选择商品'})).toHaveAttribute('href','/product-selection');
+    expect(screen.getByRole('link',{name:'选择视频素材'})).toHaveAttribute('href','/video-materials');
+    expect(screen.getByRole('link',{name:'查看创作记录'})).toHaveAttribute('href','/creation-history');
     expect(screen.queryByRole('heading',{name:'批量裂变工作台'})).not.toBeInTheDocument();
   });
   it('历史深链接不依赖当前选品，直接打开原任务', async () => {

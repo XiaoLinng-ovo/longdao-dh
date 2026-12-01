@@ -9,6 +9,9 @@ it('pauses an active collection and resumes the same run', async () => {
     workspaceId: 'workspace-1',
     requestedBy: 'user-1',
     triggerSource: 'manual',
+    sourceMode: 'browser_legacy',
+    connectionId: null,
+    authorizationSubjectId: null,
     status: 'running',
     config: {
       deliveryMode: 'per-product-v1',

@@ -3,7 +3,8 @@
 .diagnostic-heading h1 { font-size:22px; margin:12px 0 20px; }
 .diagnostic-heading nav { display:flex; gap:20px; font-size:14px; }
 .diagnostic-heading [aria-current] { font-weight:600; border-bottom:2px solid #16766b; }
-.diagnostic-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)); gap:12px; padding:16px 0; border-block:1px solid #dce4e0; align-items:end; }
+.diagnostic-filters { display:grid; grid-template-columns:repeat(6,minmax(120px,1fr)) 76px; gap:10px; padding:16px 0; border-block:1px solid #dce4e0; align-items:end; max-width:100%; overflow-x:auto; }
+.diagnostic-filters > button { white-space:nowrap; }
 .diagnostic-filters label,.diagnostic-record-form label { display:flex; flex-direction:column; gap:6px; min-width:0; font-size:13px; }
 .diagnostic-filters input,.diagnostic-filters select,.diagnostic-record-form select,.diagnostic-record-form textarea { width:100%; min-width:0; padding:8px; border:1px solid #cbd8d2; border-radius:4px; background:#fff; color:inherit; box-sizing:border-box; font:inherit; }
 .diagnostic-layout { display:grid; grid-template-columns:minmax(0,1fr); gap:24px; margin-top:20px; align-items:start; }
@@ -31,4 +32,4 @@
 .diagnostic-task-id code { overflow-wrap:anywhere; min-width:0; }
 .diagnostic-record-form fieldset { border:0; padding:0; display:grid; gap:12px; min-width:0; }
 @media(max-width:1100px) { .diagnostic-layout.has-detail { grid-template-columns:minmax(0,1fr); }.diagnostic-detail { border-left:0; border-top:1px solid #dce4e0; padding:20px 0; } }
-@media(max-width:500px) { .task-diagnostics-page { padding:12px; }.diagnostic-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }.diagnostic-list table { min-width:740px; } }
+@media(max-width:500px) { .task-diagnostics-page { padding:12px; }.diagnostic-list table { min-width:740px; } }

@@ -10,7 +10,7 @@ import './task-diagnostics.css';
 
 const types:Record<string,string>={'frame-analysis':'视频分析',storyboard:'文案分镜','product-video':'视频生成','batch-fission':'批量生成'};
 const time=(value:string)=>new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'});
-const initialFilters={status:'failed',handling:'pending',workspaceId:'',userId:'',assigneeId:'',type:'',errorCode:'',stage:'',from:'',to:''};
+const initialFilters={status:'failed',handling:'pending',workspaceId:'',userId:'',assigneeId:'',errorCode:''};
 const attemptLabels:Record<string,string>={stage:'阶段',sourceRevision:'配置版本',httpStatus:'HTTP 状态',upstreamCode:'上游错误',upstreamRequestId:'上游请求号'};
 
 export function TaskDiagnostics() {
@@ -24,17 +24,13 @@ export function TaskDiagnostics() {
   const refresh=async()=>{await Promise.all([client.invalidateQueries({queryKey:['diagnostics']}),client.invalidateQueries({queryKey:['diagnostic']})]);};
   return <div className="task-diagnostics-page">
     <header className="diagnostic-heading"><div><nav aria-label="平台管理"><Link to="/platform-admin">用户与模型</Link><span aria-current="page">任务诊断</span></nav><h1>任务诊断</h1></div><button className="btn outline" aria-label="刷新任务诊断" title="刷新任务诊断" onClick={refresh}><RefreshCw size={16}/></button></header>
-    <form className="diagnostic-filters" onSubmit={event=>{event.preventDefault();setFilters({...draft,from:draft.from?new Date(draft.from).toISOString():'',to:draft.to?new Date(draft.to).toISOString():''});setPage(1);}}>
+    <form className="diagnostic-filters" onSubmit={event=>{event.preventDefault();setFilters({...draft});setPage(1);}}>
       <label>执行状态<select value={draft.status} onChange={e=>set('status',e.target.value)}>{Object.entries({failed:'失败',running:'生成中',queued:'排队中',succeeded:'已完成',cancelled:'已取消'}).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
       <label>处理状态<select value={draft.handling} onChange={e=>set('handling',e.target.value)}><option value="">全部处理状态</option>{Object.entries(diagnosticStatuses).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
       <label>工作区<select value={draft.workspaceId} onChange={e=>set('workspaceId',e.target.value)}><option value="">全部工作区</option>{options.data?.workspaces.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
       <label>创建者<select value={draft.userId} onChange={e=>set('userId',e.target.value)}><option value="">全部创建者</option>{options.data?.users.filter(o=>!draft.workspaceId||o.workspaceId===draft.workspaceId).map(o=><option key={o.id+o.workspaceId} value={o.id}>{o.name}</option>)}</select></label>
       <label>负责人<select value={draft.assigneeId} onChange={e=>set('assigneeId',e.target.value)}><option value="">全部负责人</option>{options.data?.admins.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
-      <label>任务类型<select value={draft.type} onChange={e=>set('type',e.target.value)}><option value="">全部类型</option>{Object.entries(types).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
-      <label>失败阶段<select value={draft.stage} onChange={e=>set('stage',e.target.value)}><option value="">全部阶段</option>{Object.entries({quote:'网关报价',submit:'提交生成',poll:'查询进度',download:'下载视频'}).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
       <label>错误码<input value={draft.errorCode} maxLength={100} onChange={e=>set('errorCode',e.target.value)}/></label>
-      <label>起始时间<input type="datetime-local" value={draft.from} onChange={e=>set('from',e.target.value)}/></label>
-      <label>结束时间<input type="datetime-local" min={draft.from||undefined} value={draft.to} onChange={e=>set('to',e.target.value)}/></label>
       <button className="btn primary" type="submit"><Search size={16}/>查询</button>
     </form>
     {options.isError&&<p role="alert">筛选选项加载失败：{options.error.message}<button className="btn ghost" onClick={()=>void options.refetch()}>重试</button></p>}

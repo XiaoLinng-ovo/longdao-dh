@@ -32,6 +32,11 @@ class Browser:
         self.chromium = self
         self.pages = [self]
     def launch_persistent_context(self, *args, **kwargs): return self
+    def connect_over_cdp(self, endpoint):
+        self.endpoint = endpoint
+        self.contexts = [self]
+        return self
+    def new_page(self): return self
     def goto(self, *args, **kwargs): pass
     def close(self): pass
 
@@ -46,6 +51,8 @@ def collect_products(page, industry, args, subcategory):
 
 def fetch_product(context, product, args):
     out = Path(args.out_dir).parent
+    if getattr(context, 'endpoint', None):
+        (out / 'browser-endpoint.txt').write_text(context.endpoint, encoding='utf8')
     if product["product_id"] == "2" and (out / "hold-second").exists():
         (out / "second-started").touch()
         limit = time.monotonic() + 10

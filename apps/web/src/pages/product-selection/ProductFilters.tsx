@@ -76,17 +76,14 @@ export function ProductFilters({
   const leafOptions = childOptions(categories?.leafCategories ?? [], subcategoryOptions, subcategory);
   const hasSelection = [industry, category, subcategory, leafCategory].some((value) => value && !value.startsWith('全部'));
 
-  return <section className="card filter-card"><div className="card-body">
+  return <section className="card filter-card"><div className="card-body product-filter-controls">
     <section className="category-cascade" aria-label="类目筛选" aria-busy={categoriesLoading}>
-      <div className="category-cascade-heading">
-        <h3>类目筛选</h3>
-        <button type="button" className="btn outline" title="清空类目" aria-label="清空类目" disabled={!hasSelection} onClick={onClearCategory} data-testid="product.category.clear"><RotateCcw size={14} />清空类目</button>
-      </div>
       <div className="category-cascade-grid">
         <SelectFilter label="行业" value={industry} options={categoryChoices(industries, '全部行业', industry)} onChange={onIndustryChange} testId="product.category.select.industry" disabled={categoriesLoading || !industries.length} />
         <SelectFilter label="一级类目" value={category} options={categoryChoices(categoryOptions, '全部一级类目', category)} onChange={onCategoryChange} testId="product.category.select.category" disabled={categoriesLoading || !categoryOptions.length} />
         <SelectFilter label="二级类目" value={subcategory} options={categoryChoices(subcategoryOptions, '全部二级类目', subcategory)} onChange={onSubcategoryChange} testId="product.category.select.subcategory" disabled={categoriesLoading || !subcategoryOptions.length} />
         <SelectFilter label="三级类目" value={leafCategory} options={categoryChoices(leafOptions, '全部三级类目', leafCategory)} onChange={onLeafCategoryChange} testId="product.category.select.leaf" disabled={categoriesLoading || !leafOptions.length} />
+        <button type="button" className="btn outline" title="清空类目" aria-label="清空类目" disabled={!hasSelection} onClick={onClearCategory} data-testid="product.category.clear"><RotateCcw size={14} />清空类目</button>
       </div>
       {categoriesLoading && <OperationProgress title="正在加载类目…" />}
       {categoriesError && <div className="inline-actions" role="alert"><span>{categoriesError}</span>{onRetryCategories && <button type="button" className="btn outline" onClick={onRetryCategories}>重试</button>}</div>}

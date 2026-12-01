@@ -4,7 +4,7 @@ import { CREATOR_LEVELS, VIDEO_DURATIONS, VIDEO_PERIODS, VIDEO_PLATFORMS, VIDEO_
 interface Props {
   platform: string; sort: VideoFiltersType['sort']; period: string; creatorLevel: string; duration: string; keyword: string; favoriteOnly: boolean; safeOnly: boolean; highScoreOnly: boolean;
   onPlatformChange(value: string): void; onSortChange(value: VideoFiltersType['sort']): void; onPeriodChange(value: string): void;
-  onCreatorLevelChange(value: string): void; onDurationChange(value: string): void; onKeywordChange(value: string): void; onFavoriteOnlyChange(value: boolean): void; onSafeOnlyChange(value: boolean): void; onHighScoreOnlyChange(value: boolean): void;
+  onCreatorLevelChange(value: string): void; onDurationChange(value: string): void; onFavoriteOnlyChange(value: boolean): void; onSafeOnlyChange(value: boolean): void; onHighScoreOnlyChange(value: boolean): void;
   onClear(): void;
 }
 
@@ -42,7 +42,7 @@ function FilterSelect({ label, values, value, testId, onChange, optionLabel = (i
 const SORT_VALUES = VIDEO_SORT_OPTIONS.map(([value]) => value) as readonly VideoFiltersType['sort'][];
 const SORT_LABELS = new Map(VIDEO_SORT_OPTIONS);
 
-export function VideoFilters({ platform, sort, period, creatorLevel, duration, keyword, favoriteOnly, safeOnly, highScoreOnly, onPlatformChange, onSortChange, onPeriodChange, onCreatorLevelChange, onDurationChange, onKeywordChange, onFavoriteOnlyChange, onSafeOnlyChange, onHighScoreOnlyChange, onClear }: Props) {
+export function VideoFilters({ platform, sort, period, creatorLevel, duration, keyword, favoriteOnly, safeOnly, highScoreOnly, onPlatformChange, onSortChange, onPeriodChange, onCreatorLevelChange, onDurationChange, onFavoriteOnlyChange, onSafeOnlyChange, onHighScoreOnlyChange, onClear }: Props) {
   const activeFilters = [
     platform !== '全部平台' && `平台：${platform}`,
     sort !== 'rank' && `排序：${SORT_LABELS.get(sort) ?? sort}`,
@@ -57,15 +57,7 @@ export function VideoFilters({ platform, sort, period, creatorLevel, duration, k
   return (
     <section className="card filter-card video-filter-card">
       <div className="card-body">
-        <div className="video-filter-module">
-          <div className="video-filter-module-heading">
-            <div>
-              <span className="eyebrow">素材筛选</span>
-              <h3>按条件查找合适的视频素材</h3>
-            </div>
-
-          </div>
-
+        <div className="video-filter-module video-filter-single-row">
           <div className="video-filter-selects" aria-label="视频素材筛选条件">
             <FilterSelect label="平台"  values={VIDEO_PLATFORMS} value={platform} testId="video.filter" onChange={onPlatformChange} />
             <FilterSelect label="排序"  values={SORT_VALUES} value={sort} testId="video.sort.select" onChange={(value) => onSortChange(value as VideoFiltersType['sort'])} optionLabel={(value) => SORT_LABELS.get(value as VideoFiltersType['sort']) ?? value} />
@@ -75,10 +67,6 @@ export function VideoFilters({ platform, sort, period, creatorLevel, duration, k
           </div>
 
           <div className="video-filter-tools">
-            <label className="search-field video-filter-search">
-              <span>搜索视频</span>
-              <input value={keyword} onChange={(event) => onKeywordChange(event.target.value)} placeholder="搜索标题或达人" />
-            </label>
             <div className="video-filter-quick-selects" aria-label="视频素材快捷筛选">
               <FilterSelect label="收藏状态"  values={['false', 'true']} value={favoriteOnly ? 'true' : 'false'} testId="video.favorite.select" onChange={(value) => onFavoriteOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看收藏' : '不筛选'} />
               <FilterSelect label="版权状态"  values={['false', 'true']} value={safeOnly ? 'true' : 'false'} testId="video.safe.select" onChange={(value) => onSafeOnlyChange(value === 'true')} optionLabel={(value) => value === 'true' ? '仅看安全素材' : '不筛选'} />

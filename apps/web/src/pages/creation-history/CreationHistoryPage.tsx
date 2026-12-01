@@ -58,16 +58,18 @@ export function CreationHistoryPage(){
   };
   if(apiMode!=='server')return <section className="state-page"><p>请连接服务端后查看已保存的创作。</p></section>;
   return <div className="page creation-history-page">
-    <header className="page-header history-toolbar"><div className="inline-actions"><button className="icon-btn" title="刷新记录" aria-label="刷新记录" disabled={!preparations&&records.isFetching} onClick={()=>{if(preparations)void client.invalidateQueries({queryKey:['creation-preparations']});else void records.refetch();}}><RefreshCw size={17}/></button><Link className="btn primary" to="/product-selection"><Plus size={16}/>新建创作</Link></div></header>
+    <div className="history-controls">
     <div className="history-tabs" role="tablist" aria-label="记录范围">{[false,true].map(value=><button key={String(value)} role="tab" aria-selected={!preparations&&archived===value} onClick={()=>{setPreparations(false);setArchived(value);setPage(1);}}>{value?<Archive size={16}/>:<History size={16}/>} {value?'已归档':'创作记录'}</button>)}<button role="tab" aria-selected={preparations} onClick={()=>setPreparations(true)}>复刻准备</button></div>
-    {preparations?<CreationPreparations/>:<>
-    <form className="history-filters" onSubmit={event=>{event.preventDefault();setSearch(q.trim());setPage(1);}}>
+    {!preparations&&<form className="history-filters" onSubmit={event=>{event.preventDefault();setSearch(q.trim());setPage(1);}}>
       <label className="history-search"><Search size={16}/><input aria-label="搜索创作" placeholder="创作名称、商品、完整任务 ID" maxLength={200} value={q} onChange={e=>setQ(e.target.value)}/><button type="submit" className="icon-btn" title="搜索" aria-label="搜索"><ArrowRight size={16}/></button></label>
       <label>类型<select value={kind} onChange={e=>{setKind(e.target.value);setPage(1);}}><option value="">全部类型</option><option value="product">商品裂变</option><option value="recreation">视频 / 图片复刻</option></select></label>
       <label>状态<select value={status} onChange={e=>{setStatus(e.target.value);setPage(1);}}><option value="">全部状态</option>{Object.entries(creationStatus).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
       <label>开始日期<input type="date" aria-label="开始日期" value={from} max={to||undefined} onChange={e=>{setFrom(e.target.value);setPage(1);}}/></label>
       <label>结束日期<input type="date" aria-label="结束日期" value={to} min={from||undefined} onChange={e=>{setTo(e.target.value);setPage(1);}}/></label>
-    </form>
+    </form>}
+    <div className="inline-actions history-toolbar-actions"><button className="icon-btn" title="刷新记录" aria-label="刷新记录" disabled={!preparations&&records.isFetching} onClick={()=>{if(preparations)void client.invalidateQueries({queryKey:['creation-preparations']});else void records.refetch();}}><RefreshCw size={17}/></button><Link className="btn primary" to="/product-selection"><Plus size={16}/>新建创作</Link></div>
+    </div>
+    {preparations?<CreationPreparations/>:<>
     {error&&<p className="form-error" role="alert">{error}</p>}
     {records.isError&&<div className="form-error" role="alert">记录读取失败：{records.error.message}<button className="btn outline small" onClick={()=>void records.refetch()}><RefreshCw size={14}/>重试</button></div>}
     {records.isPending?<OperationProgress title="正在读取创作记录"/>:!records.data?.items.length&&!records.isError?<section className="state-page"><History size={28}/><h3>{archived?'暂无归档记录':'暂无符合条件的创作记录'}</h3></section>:records.data&&<>

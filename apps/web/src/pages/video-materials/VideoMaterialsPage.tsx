@@ -1,7 +1,7 @@
 import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { advertisingEnabled } from '../../app/module-visibility';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import type { VideoFilters, VideoListOptions, VideoMaterial } from '../../features/workspace/types';
 import { apiClient } from '../../services/api-client';
@@ -30,6 +30,7 @@ function keepOriginalVideoMaterials(videos: VideoMaterial[]): VideoMaterial[] {
 }
 
 export interface VideoMaterialsPageProps {
+  headerActions?: ReactNode;
   searchKeyword?: string;
   selectedProductIds: string[];
   selectedVideoIds: string[];
@@ -51,6 +52,7 @@ export interface VideoMaterialsPageProps {
 }
 
 export function VideoMaterialsPage({
+  headerActions,
   searchKeyword,
   selectedProductIds,
   selectedVideoIds,
@@ -89,7 +91,6 @@ export function VideoMaterialsPage({
   }, [searchKeyword]);
   const setPlatform = (platform: string) => updateDraft({ platform });
   const setSort = (sort: VideoFilters['sort']) => updateDraft({ sort });
-  const setKeyword = (keyword: string) => updateDraft({ keyword });
   const setFavoriteOnly = (favoriteOnly: boolean) => updateDraft({ favoriteOnly });
   const setSafeOnly = (safeOnly: boolean) => updateDraft({ safeOnly });
   const setHighScoreOnly = (highScoreOnly: boolean) => updateDraft({ highScoreOnly });
@@ -229,18 +230,21 @@ export function VideoMaterialsPage({
   const toggleFavorite = (id: string) => { void favoriteState.toggle(id); };
 
   return <>
-    <div className="page-header">
-      <div><span className="eyebrow">短视频素材</span><h2>{recreationMode ? '选择参考短视频' : '匹配商品相关素材'}</h2></div>
-      <span className="status green" aria-live="polite">{loading ? (videos.length ? `已加载 ${videos.length} 条，继续加载中` : matchingSelection ? '正在核对商品关联' : '正在加载素材库') : error ? `加载未完成，已获取 ${videos.length} 条` : `已加载 ${videos.length} 条${matchingSelection ? '关联素材' : '素材'}`}</span>
-      {advertisingEnabled && approvedOnly && usableMaterials.length > 0 ? <button className="btn outline" onClick={() => onUseApprovedForAdflow?.(usableMaterials.map((item) => item.id))}>可用素材去投流 ↗</button> : null}
-    </div>
-    {!approvedOnly && !recreationMode && <div className="section-heading" aria-label="素材查看范围">
+    <div className="video-materials-toolbar">
+      {recreationMode && <div><h2>选择参考短视频</h2></div>}
+    {!approvedOnly && !recreationMode && <div className="section-heading__actions" aria-label="素材查看范围">
       <div className="section-heading__actions">
         <button type="button" className={`btn ${!matchingSelection ? 'primary' : 'outline'} small`} aria-pressed={!matchingSelection} data-testid="video.scope.library" onClick={() => changeView('library')}>全部素材库</button>
         <button type="button" className={`btn ${matchingSelection ? 'primary' : 'outline'} small`} aria-pressed={matchingSelection} disabled={!selectedProductIds.length} data-testid="video.scope.selected" onClick={() => changeView('selected')}>按已选商品匹配</button>
       </div>
     </div>}
-    <VideoFiltersPanel platform={platform} sort={sort} period={period} creatorLevel={creatorLevel} duration={duration} keyword={keyword} favoriteOnly={favoriteOnly} safeOnly={safeOnly} highScoreOnly={highScoreOnly} onPlatformChange={setPlatform} onSortChange={setSort} onPeriodChange={setPeriod} onCreatorLevelChange={setCreatorLevel} onDurationChange={setDuration} onKeywordChange={setKeyword} onFavoriteOnlyChange={setFavoriteOnly} onSafeOnlyChange={setSafeOnly} onHighScoreOnlyChange={setHighScoreOnly} onClear={() => updateDraft({ platform: '全部平台', sort: 'rank', keyword: '', favoriteOnly: false, safeOnly: false, highScoreOnly: false, period: view === 'selected' ? '全部周期' : '近30天', creatorLevel: '全部达人', duration: '全部时长' })} />
+      <span className="status green" aria-live="polite">{loading ? (videos.length ? `已加载 ${videos.length} 条，继续加载中` : matchingSelection ? '正在核对商品关联' : '正在加载素材库') : error ? `加载未完成，已获取 ${videos.length} 条` : `已加载 ${videos.length} 条${matchingSelection ? '关联素材' : '素材'}`}</span>
+      <div className="video-materials-toolbar-actions">
+      {advertisingEnabled && approvedOnly && usableMaterials.length > 0 ? <button className="btn outline" onClick={() => onUseApprovedForAdflow?.(usableMaterials.map((item) => item.id))}>可用素材去投流 ↗</button> : null}
+        {headerActions}
+      </div>
+    </div>
+    <VideoFiltersPanel platform={platform} sort={sort} period={period} creatorLevel={creatorLevel} duration={duration} keyword={keyword} favoriteOnly={favoriteOnly} safeOnly={safeOnly} highScoreOnly={highScoreOnly} onPlatformChange={setPlatform} onSortChange={setSort} onPeriodChange={setPeriod} onCreatorLevelChange={setCreatorLevel} onDurationChange={setDuration} onFavoriteOnlyChange={setFavoriteOnly} onSafeOnlyChange={setSafeOnly} onHighScoreOnlyChange={setHighScoreOnly} onClear={() => updateDraft({ platform: '全部平台', sort: 'rank', keyword: '', favoriteOnly: false, safeOnly: false, highScoreOnly: false, period: view === 'selected' ? '全部周期' : '近30天', creatorLevel: '全部达人', duration: '全部时长' })} />
     <div className="section-heading">
       <div><h3>{recreationMode ? '可用于复刻的参考视频' : `爆款带货短视频 TOP ${visibleVideos.length}`}</h3></div>
       <div className="section-heading__actions">{onBulkDownload && <button type="button" className="btn outline small" disabled={bulkDownloadDisabled || Boolean(bulkDownloadProgress?.done)} onClick={onBulkDownload} data-testid="video.bulk-download">{bulkActionLabel}</button>}<label className="library-toggle"><input type="checkbox" checked={showImportedLibrary} onChange={(event) => updateDraft({ showImportedLibrary: event.target.checked })} /> 显示百应采集素材</label><span className="status red">已选 {selectedVideoIds.length} / 50</span></div>

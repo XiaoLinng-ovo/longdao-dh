@@ -317,6 +317,24 @@
   border: 0;
   box-shadow: none;
 }
+.video-filter-card .video-filter-module.video-filter-single-row {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px;
+}
+.video-filter-card .video-filter-single-row > .video-filter-selects,
+.video-filter-card .video-filter-single-row > .video-filter-tools,
+.video-filter-card .video-filter-single-row .video-filter-quick-selects { display: contents; }
+.video-filter-single-row .video-filter-search { min-width: 0; }
+.video-filter-single-row > .active-filter-summary { grid-column: 1 / -1; }
+@media (max-width: 1100px) {
+  .video-filter-card .video-filter-module.video-filter-single-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .video-filter-card .video-filter-module.video-filter-single-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .video-filter-single-row .video-filter-search { grid-column: 1 / -1; }
+}
 .app .video-filter-select-group { min-width: 0; gap: 5px; }
 .app .video-filter-select-heading strong { color: #6B7280; font-size: 11px; font-weight: 600; }
 .app .video-filter-select { min-height: 36px; border-radius: 5px; box-shadow: none; }

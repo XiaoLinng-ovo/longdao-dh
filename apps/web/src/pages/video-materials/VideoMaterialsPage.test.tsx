@@ -8,6 +8,20 @@ import type { VideoFilters, VideoListOptions, VideoMaterial } from '../../featur
 describe('VideoMaterialsPage', () => {
   afterEach(() => vi.useRealTimers());
   const sample = (id: string): VideoMaterial => ({ id, productId: 'p1', assetId: 'asset-' + id, title: id, creatorName: 'test', platform: '抖音', views: 100, conversionRate: 1, durationSeconds: 15, sourceUrl: 'https://douyin.com/video/' + id });
+  it('omits the material page title copy while preserving status and scope controls', async () => {
+    render(<VideoMaterialsPage headerActions={<button>查看下载任务</button>} selectedProductIds={['p1']} selectedVideoIds={[]} listVideos={vi.fn().mockResolvedValue([sample('title-check')])} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+    await screen.findByTestId('video.card.title-check');
+    expect(screen.queryByText('短视频素材', { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '匹配商品相关素材' })).not.toBeInTheDocument();
+    expect(screen.queryByText('素材筛选', { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '按条件查找合适的视频素材' })).not.toBeInTheDocument();
+    expect(screen.getByText('已加载 1 条素材')).toBeInTheDocument();
+    expect(screen.getByTestId('video.scope.library')).toBeInTheDocument();
+    expect(screen.getByTestId('video.scope.selected')).toBeInTheDocument();
+    const toolbar = screen.getByTestId('video.scope.library').closest('.video-materials-toolbar');
+    expect(toolbar).toContainElement(screen.getByText('已加载 1 条素材'));
+    expect(toolbar).toContainElement(screen.getByRole('button', { name: '查看下载任务' }));
+  });
   it.each([false, true])('unlinked ready materials require recreation mode=%s', async (recreationMode) => {
     const reference = { ...sample('reference'), productId: '', ingestState: 'workspace_ready' as const };
     const confirm = vi.fn();
@@ -139,6 +153,12 @@ describe('VideoMaterialsPage', () => {
       platform: '小红书', sort: 'conversion', period: '近30天', creatorLevel: '头部达人', duration: '15-30秒',
     })));
     expect(screen.getAllByRole('combobox')).toHaveLength(8);
+    const filterRow = screen.getByTestId('video.filter').closest('.video-filter-single-row');
+    expect(screen.queryByRole('textbox', { name: '搜索视频' })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('搜索标题或达人')).not.toBeInTheDocument();
+    expect(filterRow).toContainElement(screen.getByTestId('video.favorite.select'));
+    expect(filterRow).toContainElement(screen.getByTestId('video.safe.select'));
+    expect(filterRow).toContainElement(screen.getByTestId('video.score.select'));
     expect(screen.getAllByRole('combobox').every((element) => !element.classList.contains('video-filter-compat'))).toBe(true);
     fireEvent.change(screen.getByTestId('video.favorite.select'), { target: { value: 'true' } });
     fireEvent.change(screen.getByTestId('video.safe.select'), { target: { value: 'true' } });

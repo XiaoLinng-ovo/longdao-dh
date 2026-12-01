@@ -22,7 +22,7 @@ vi.mock('../pages/product-selection/ProductSelectionPage',()=>({ProductSelection
  <button onClick={()=>props.onApplySnapshot?.([...props.selectedProductIds].reverse())}>相同快照</button>
  <button onClick={()=>props.onSelectedProductIdsChange([])}>清空选品</button>
 </>}));
-vi.mock('../pages/video-materials/VideoMaterialsPage',()=>({VideoMaterialsPage:(props:VideoMaterialsPageProps)=><><span data-testid="initial-scope">{props.initialView}</span><button
+vi.mock('../pages/video-materials/VideoMaterialsPage',()=>({VideoMaterialsPage:(props:VideoMaterialsPageProps)=><>{props.headerActions}<span data-testid="initial-scope">{props.initialView}</span><button
  data-testid="video.confirm" disabled={props.confirmDisabled||(!props.selectedVideoIds.length&&!props.confirmWithoutSelection)}
  onClick={()=>props.onConfirm(mocks.selectedVideos)}>{props.confirmLabel}</button>{props.onBulkDownload&&<button data-testid="video.bulk-download" disabled={props.bulkDownloadDisabled} onClick={props.onBulkDownload}>批量下载并上传全部未入库视频</button>}</>}));
 const {ProductRoute,VideoRoute}=await import('./routes');

@@ -58,7 +58,7 @@ it('does not expose collection controls or fetch collector categories for ordina
 });
 
 it('never resumes a paused legacy batch and offers explicit termination', async () => {
-  const run: BuyinCollectionRun = { id: 'legacy', workspaceId: 'w', requestedBy: 'u', triggerSource: 'manual', status: 'paused',
+  const run: BuyinCollectionRun = { id: 'legacy', workspaceId: 'w', requestedBy: 'u', triggerSource: 'manual', sourceMode: 'browser_legacy', connectionId: null, authorizationSubjectId: null, status: 'paused',
     config: { industries: '4,7,13', subcategories: 'all', productsPerTarget: 20, videosPerProduct: 20, creatorLevel: '3', timeRanges: ['3','4'], sort: '2', refreshList: true },
     exitCode: null, importSummary: null, errorMessage: null, startedAt: null, finishedAt: null, createdAt: '', updatedAt: '' };
   const resume = vi.fn();

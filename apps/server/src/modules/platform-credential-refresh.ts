@@ -91,6 +91,7 @@ export async function refreshExpiringPlatformCredentials(
       `SELECT id, platform_code AS "platformCode"
          FROM platform_connections
         WHERE status = 'active'
+          AND platform_code <> 'buyin_selected_alliance'
           AND auth_state = 'authorized'
           AND credential_expires_at IS NOT NULL
           AND credential_expires_at <= $1::timestamptz
