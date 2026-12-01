@@ -73,3 +73,59 @@ test('cancellation while Chrome is starting closes the late-created browser', as
     if (previous === undefined) delete process.env.BUYIN_COLLECTOR_ENABLED; else process.env.BUYIN_COLLECTOR_ENABLED = previous;
   }
 });
+
+test('expired and failed sessions cannot be leased or resurrected by late driver messages', async () => {
+  const previous = process.env.BUYIN_COLLECTOR_ENABLED;
+  process.env.BUYIN_COLLECTOR_ENABLED = ' true ';
+  let now = 1000;
+  let emit!: (message: any) => void;
+  let closed = 0;
+  const manager = new BuyinBrowserLogins(async onMessage => {
+    emit = onMessage;
+    return { send() {}, async close() { closed++; } };
+  }, () => now);
+  try {
+    await manager.start('workspace', 'admin');
+    emit({ type: 'endpoint', endpoint: 'https://public.invalid:9222' });
+    emit({ type: 'state', status: 'ready' });
+    assert.throws(() => manager.acquire('workspace', 'admin'), /LOGIN_REQUIRED/);
+    emit({ type: 'endpoint', endpoint: 'http://127.0.0.1:45678' });
+    emit({ type: 'state', status: 'ready' });
+    emit({ type: 'error' });
+    emit({ type: 'state', status: 'ready' });
+    assert.equal((await manager.get('workspace', 'admin')).status, 'failed');
+    assert.throws(() => manager.acquire('workspace', 'admin'), /LOGIN_REQUIRED/);
+    now += 6000;
+    await manager.start('workspace', 'admin');
+    emit({ type: 'state', status: 'waiting', image: 'aGVsbG8=' });
+    now += 11 * 60_000;
+    assert.equal((await manager.get('workspace', 'admin')).status, 'disconnected');
+    assert.equal(closed, 2);
+    await manager.start('workspace', 'admin');
+    emit({ type: 'endpoint', endpoint: 'http://127.0.0.1:45678' });
+    emit({ type: 'state', status: 'ready' });
+    now += 61 * 60_000;
+    assert.throws(() => manager.acquire('workspace', 'admin'), /LOGIN_REQUIRED/);
+    await manager.sweep();
+    assert.equal(closed, 3);
+  } finally {
+    await manager.close();
+    if (previous === undefined) delete process.env.BUYIN_COLLECTOR_ENABLED; else process.env.BUYIN_COLLECTOR_ENABLED = previous;
+  }
+});
+
+test('login capacity is bounded and released after cancellation', async () => {
+  const previous = process.env.BUYIN_COLLECTOR_ENABLED;
+  process.env.BUYIN_COLLECTOR_ENABLED = 'true';
+  const manager = new BuyinBrowserLogins(async () => ({ send() {}, async close() {} }));
+  try {
+    const sessions = [];
+    for (let n = 0; n < 5; n++) sessions.push(await manager.start('workspace', 'admin-' + n));
+    await assert.rejects(manager.start('workspace', 'admin-5'), /登录会话较多/);
+    await manager.cancel('workspace', 'admin-0', sessions[0].id);
+    assert.equal((await manager.start('workspace', 'admin-5')).status, 'starting');
+  } finally {
+    await manager.close();
+    if (previous === undefined) delete process.env.BUYIN_COLLECTOR_ENABLED; else process.env.BUYIN_COLLECTOR_ENABLED = previous;
+  }
+});

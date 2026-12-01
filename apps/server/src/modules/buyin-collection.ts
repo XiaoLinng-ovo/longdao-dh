@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, mkdir } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { projectPath } from '../infrastructure/project-root.js';
+import { buyinRuntimePath } from '../infrastructure/project-root.js';
 import { createInterface } from 'node:readline';
 import { requireBuyinCategory } from './buyin-categories.js';
 import { commitBuyinProduct } from './buyin-product-delivery.js';
@@ -149,7 +149,7 @@ function scheduleFromRow(row: ScheduleDatabaseRow): ScheduleRow {
 function collectorRoot() {
   const configured = process.env.BUYIN_COLLECTOR_ROOT?.trim();
   if (!configured) throw new Error('BUYIN_COLLECTOR_ROOT_MISSING');
-  return resolve(configured);
+  return resolve(buyinRuntimePath(), configured);
 }
 
 function collectorEnabled() {
@@ -188,10 +188,22 @@ function environmentPositiveInteger(value: string | undefined) {
 
 
 
-async function assertCollectorAvailable() {
+async function assertCollectorAvailable(outputDirectory = collectorRunsRoot()) {
   if (!collectorEnabled()) throw new Error('BUYIN_COLLECTOR_DISABLED');
   const root = collectorRoot();
-  await access(join(root, 'buyin_hot_video.py'), constants.R_OK);
+  const files = [join(root, 'buyin_hot_video.py'), buyinRuntimePath('scripts', 'buyin-single-product-collector.py')];
+  if (process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN !== 'false') files.push(buyinRuntimePath('scripts', 'buyin-browser-login.py'));
+  for (const file of files) {
+    try {
+      if (!(await stat(file)).isFile()) throw new Error();
+      await access(file, constants.R_OK);
+    } catch { throw new Error('BUYIN_COLLECTOR_FILES_UNAVAILABLE'); }
+  }
+  try {
+    await mkdir(outputDirectory, { recursive: true });
+    const probe = await mkdtemp(join(outputDirectory, '.write-check-'));
+    await rm(probe, { recursive: true });
+  } catch { throw new Error('BUYIN_COLLECTOR_OUTPUT_NOT_WRITABLE'); }
   return root;
 }
 
@@ -256,7 +268,7 @@ async function queueBuyinCollectionRun(client: PoolClient, workspaceId: string, 
 }
 
 function runCommand(root: string, config: BuyinCollectionConfig, destination: string, batchDate: string, loginEndpoint?: string) {
-  const moduleRoot = projectPath();
+  const moduleRoot = buyinRuntimePath();
   const args = [join(moduleRoot, 'scripts', 'buyin-single-product-collector.py'),
     '--collector-root', root, '--config', JSON.stringify(config), '--out-dir', destination, '--batch-date', batchDate];
   const cdpUrl = loginEndpoint || process.env.BUYIN_COLLECTOR_CDP_URL?.trim();
@@ -349,9 +361,8 @@ async function executeBuyinCollectionRunInternal(runId: string) {
   let loginExpired = false;
   try {
     requireBuyinCategory(run.config);
-    const root = await assertCollectorAvailable();
     const destination = run.outputDirectory ? resolve(run.outputDirectory) : join(collectorRunsRoot(), run.workspaceId, run.id);
-    await mkdir(destination, { recursive: true });
+    const root = await assertCollectorAvailable(destination);
     if (!await updateRun(run.id, { outputDirectory: destination })) return;
     if (process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN !== 'false') login = buyinBrowserLogins.acquire(run.workspaceId, run.requestedBy);
     const command = runCommand(root, run.config, destination, shanghaiDate(run.createdAt), login?.endpoint);
@@ -420,6 +431,7 @@ export async function resumeBuyinCollectionRun(workspaceId: string, runId: strin
     if (current.status !== 'paused') throw new Error('BUYIN_COLLECTION_NOT_PAUSED');
     if (current.config.deliveryMode !== 'per-product-v1') throw new Error('BUYIN_LEGACY_RUN_REQUIRES_NEW_SELECTION');
     requireBuyinCategory(current.config);
+    await assertCollectorAvailable(current.outputDirectory ? resolve(current.outputDirectory) : undefined);
     if (process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN !== 'false') {
       const login = buyinBrowserLogins.acquire(workspaceId, actorId ?? current.requestedBy);
       login.release();
@@ -521,6 +533,16 @@ export async function dispatchDueBuyinCollectionSchedules() {
       const schedule = scheduleFromRow(row);
       let valid = schedule.config.deliveryMode === 'per-product-v1';
       try { requireBuyinCategory(schedule.config); } catch { valid = false; }
+      if (valid) {
+        const actor = await client.query(`SELECT 1 FROM platform_administrators pa
+          JOIN users u ON u.id=pa.user_id AND u.lifecycle_status='active'
+          JOIN memberships m ON m.user_id=u.id AND m.workspace_id=$2 AND m.status='active' AND m.role='platform_admin'
+          JOIN workspaces w ON w.id=m.workspace_id
+          JOIN organizations o ON o.id=w.organization_id AND o.status='active'
+          LEFT JOIN user_access_policies p ON p.user_id=u.id
+          WHERE pa.user_id=$1 AND COALESCE(p.status,'active')='active' AND COALESCE(p.can_use_platform,true)`, [row.requestedBy, schedule.workspaceId]);
+        valid = Boolean(actor.rowCount);
+      }
       if (!valid) {
         await client.query('UPDATE buyin_collection_schedules SET enabled=false,next_run_at=NULL,updated_at=now() WHERE workspace_id=$1', [schedule.workspaceId]);
         continue;
@@ -539,7 +561,8 @@ export async function dispatchDueBuyinCollectionSchedules() {
 }
 
 export async function recoverInterruptedBuyinCollectionRuns() {
-  const result = await query(`UPDATE buyin_collection_runs SET status='paused',updated_at=now()
+  const result = await query(`UPDATE buyin_collection_runs SET status='paused',
+    error_message=COALESCE(error_message,'服务重启，采集任务已暂停。请确认百应登录后继续采集。'),updated_at=now()
     WHERE status = ANY($1::text[]) RETURNING id`, [INTERRUPTED_STATUSES]);
   return { recovered: result?.rowCount ?? 0 };
 }

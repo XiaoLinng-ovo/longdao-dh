@@ -4,7 +4,7 @@ import App from './App';
 describe('platform workflow', () => {
   it('submits scoped search and does not show an empty unread badge', async () => {
     render(<App />);
-    await screen.findByRole('heading', { name: '从高潜商品开始' }, { timeout: 5000 });
+    await screen.findByRole('group', { name: '选品模式' }, { timeout: 5000 });
     expect(screen.getByRole('button', { name: '通知' }).querySelector('i')).toBeNull();
     fireEvent.change(screen.getByRole('textbox', { name: '搜索' }), { target: { value: '测试 商品' } });
     fireEvent.click(screen.getByRole('button', { name: '提交搜索' }));
@@ -12,7 +12,7 @@ describe('platform workflow', () => {
     expect(window.location.pathname).toBe('/product-selection');
     fireEvent.change(screen.getByRole('combobox', { name: '搜索范围' }), { target: { value: 'videos' } });
     fireEvent.click(screen.getByRole('button', { name: '提交搜索' }));
-    await screen.findByRole('heading', { name: '匹配商品相关素材' });
+    await screen.findByRole('heading', { name: /爆款带货短视频 TOP/ });
     expect(window.location.pathname).toBe('/video-materials');
     expect(new URLSearchParams(window.location.search).get('q')).toBe('测试 商品');
   });
@@ -27,18 +27,18 @@ describe('platform workflow', () => {
   it.each(['/adflow', '/dashboard/legacy', '/analytics', '/settings/platforms'])('redirects hidden URL %s to product selection', async (path) => {
     window.history.replaceState(null, '', path);
     render(<App />);
-    expect(await screen.findByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument();
+    expect(await screen.findByRole('group', { name: '选品模式' })).toBeInTheDocument();
     expect(window.location.pathname).toBe('/product-selection');
   });
 
   it('selects a product, confirms, and enters video materials', async () => {
     render(<App />);
-    await screen.findByRole('heading', { name: '从高潜商品开始' });
+    await screen.findByRole('group', { name: '选品模式' });
     fireEvent.click(screen.getByRole('link', { name: /数据选品/ }));
     await screen.findByTestId('product.card.p1');
     fireEvent.click(screen.getByTestId('product.select.p1'));
     fireEvent.click(screen.getByTestId('product.confirm'));
-    await screen.findByRole('heading', { name: '匹配商品相关素材' }, { timeout: 5000 });
+    await screen.findByRole('heading', { name: /爆款带货短视频 TOP/ }, { timeout: 5000 });
     expect(window.localStorage.getItem('longdao.workflow.v1')).toContain('p1');
   });
 
@@ -148,7 +148,7 @@ describe('platform workflow', () => {
       filters: {},
     }));
     render(<App />);
-    await screen.findByRole('heading', { name: '从高潜商品开始' });
+    await screen.findByRole('group', { name: '选品模式' });
     fireEvent.click(screen.getByRole('link', { name: /数据选品/ }));
     await screen.findByTestId('product.card.p1');
     expect(screen.getByTestId('product.card.p1')).toHaveClass('checked');

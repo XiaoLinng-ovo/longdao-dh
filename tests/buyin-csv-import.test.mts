@@ -1,4 +1,4 @@
-import { after, test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -15,6 +15,10 @@ import { closeQueues } from '../apps/server/src/infrastructure/jobs/queues.ts';
 import { closeRedis } from '../apps/server/src/infrastructure/redis.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { getWorkspaceSettings, settingsSections } from '../apps/server/src/modules/settings/service.ts';
+import { billingTestDatabase } from './billing-test-database.mts';
+
+let disposeDatabase: (() => Promise<void>) | undefined;
+before(async () => { if (process.env.DATABASE_URL) disposeDatabase = await billingTestDatabase(); });
 
 const originalSharedWorkspaceId = process.env.PRODUCT_SELECTION_SHARED_WORKSPACE_ID;
 process.env.PRODUCT_SELECTION_SHARED_WORKSPACE_ID = '';
@@ -25,6 +29,7 @@ after(async () => {
   await closeQueues();
   await closeRedis();
   await closeDatabase();
+  await disposeDatabase?.();
 });
 const product = { 商品ID: '3843925423536865588', 商品标题: 'Product', 行业类目: '服装', 价格: '359', 销量: '9614', 总结算金额: '1468662.33', 近月结算金额: '1468662.33', 佣金率: '5%', 转化率: '2.5%~5%', 近周占比: '0.7489', 近周占比得分: '70.83', '千次播放结算金额（类目结算金额/总播放量）': '120', 千次播放结算排名: '128', 千次播放结算得分: '0.42', 加权综合得分: '35.62', 总播放量: '2500000', 类目结算金额: '10万-50万', 平台视频总数: '31' };
 const video = { 商品ID: product.商品ID, 商品标题: product.商品标题, 行业类目: product.行业类目, 视频ID: '7690847101840456063', 视频标题: 'Title, with "quotes"\nand newline', 视频链接: 'https://www.douyin.com/video/7690847101840456063', 发布时间: '2026-09-29 14:54:41', 播放量: '2750471', '视频时长(秒)': '33.03', 下单转化率: '2.5%~5%', 本品结算金额: '25万+', 带货达人: 'Creator', 达人粉丝数: '21878' };
@@ -135,6 +140,7 @@ test('database import is repeatable, workspace-scoped and prevents approving lin
       await client.query('INSERT INTO organizations(id,name) VALUES($1,$2)', [organizationId, 'CSV test']);
       await client.query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspaceId, organizationId, 'CSV test']);
       await client.query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [userId, userId + '@test.invalid', 'CSV verifier']);
+      await client.query('INSERT INTO platform_administrators(user_id) VALUES($1)', [userId]);
       await client.query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'platform_admin')", [userId, workspaceId]);
     });
     await importBuyinCsv({ ...options, dryRun: true });
@@ -307,6 +313,7 @@ test('database import is repeatable, workspace-scoped and prevents approving lin
       for (const table of ['outbox_events', 'video_materials', 'product_metrics', 'products', 'workspace_settings', 'sessions', 'memberships']) await client.query(`DELETE FROM ${table} WHERE workspace_id=$1`, [workspaceId]);
       await client.query('DELETE FROM workspaces WHERE id=$1', [workspaceId]);
       await client.query('DELETE FROM organizations WHERE id=$1', [organizationId]);
+      await client.query('DELETE FROM platform_administrators WHERE user_id=$1', [userId]);
       await client.query('DELETE FROM users WHERE id=$1', [userId]);
     });
     await rm(directory, { recursive: true, force: true });

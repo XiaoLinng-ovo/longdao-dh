@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { FastifyInstance } from 'fastify';
 import { HttpError, workspaceUser } from '../infrastructure/http.js';
-import { projectPath } from '../infrastructure/project-root.js';
+import { buyinRuntimePath } from '../infrastructure/project-root.js';
 import { ok } from '../types.js';
 
 type LoginState = 'starting' | 'waiting' | 'ready' | 'failed';
@@ -25,7 +25,7 @@ async function startDriver(onMessage: (message: Message) => void, onExit: () => 
   let child: ChildProcessWithoutNullStreams;
   try {
     child = spawn(process.env.BUYIN_COLLECTOR_PYTHON?.trim() || (process.platform === 'win32' ? 'py' : 'python3'),
-      [join(projectPath(), 'scripts', 'buyin-browser-login.py'), '--profile', profile],
+      [join(buyinRuntimePath(), 'scripts', 'buyin-browser-login.py'), '--profile', profile],
       { windowsHide: true, shell: false, detached: process.platform !== 'win32', env: { ...process.env, PYTHONUTF8: '1' } });
   } catch (error) {
     await rm(profile, { recursive: true, force: true });
@@ -111,11 +111,12 @@ export class BuyinBrowserLogins {
     if (current && this.now() - current.lastCommand < 5000) throw new HttpError(429, 'BUYIN_LOGIN_RETRY_LIMIT', '请稍等几秒后重试登录');
     if (current) { await this.remove(current); return this.start(workspaceId, actorId); }
     if (this.sessions.size >= 5) throw new HttpError(429, 'BUYIN_LOGIN_LIMIT', '登录会话较多，请稍后重试');
-    if (process.env.BUYIN_COLLECTOR_ENABLED?.toLowerCase() !== 'true') throw new HttpError(503, 'BUYIN_COLLECTOR_DISABLED', '服务器采集器尚未启用');
+    if (process.env.BUYIN_COLLECTOR_ENABLED?.trim().toLowerCase() !== 'true') throw new HttpError(503, 'BUYIN_COLLECTOR_DISABLED', '服务器采集器尚未启用');
     const session: Session = { id: randomUUID(), workspaceId, actorId, state: 'starting', busy: false, expires: this.now() + 10 * 60_000, lastCommand: this.now() - 250 };
     this.sessions.set(key, session);
     session.opening = this.driverFactory(message => {
       if (this.sessions.get(key) !== session) return;
+      if (session.state === 'failed') return;
       if (message.type === 'endpoint' && /^http:\/\/127\.0\.0\.1:\d+$/.test(message.endpoint ?? '')) session.endpoint = message.endpoint;
       if (message.type === 'state' && message.status === 'waiting' && session.state !== 'ready') {
         session.state = 'waiting';

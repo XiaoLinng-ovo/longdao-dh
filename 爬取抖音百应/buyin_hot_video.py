@@ -1307,7 +1307,6 @@ def collection_targets(args) -> List[tuple[int, Optional[int]]]:
 def main() -> int:
     args = parse_args()
     log(f"[批次] {args.batch_date}（缓存标识；页面返回数据按实际采集时间为准）")
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     out_dir = Path(args.out_dir)
     st = state_dir(out_dir)
 
@@ -1325,6 +1324,7 @@ def main() -> int:
             page = context.new_page()
             log("[浏览器] 复用已打开的 Chrome 登录态，新建采集标签页")
         else:
+            PROFILE_DIR.mkdir(parents=True, exist_ok=True)
             context = pw.chromium.launch_persistent_context(
                 str(PROFILE_DIR), channel="chrome", headless=args.headless,
                 viewport=None, slow_mo=60,

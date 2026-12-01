@@ -135,3 +135,19 @@ it('ignores an in-flight collector response after administrator demotion', async
   expect(screen.queryByText('正在采集商品与视频')).not.toBeInTheDocument();
   expect(screen.queryByTestId('buyin.collection.start')).not.toBeInTheDocument();
 });
+
+it('shows a paused task error directly and hides it after administrator demotion', async () => {
+  authState.role = 'platform_admin';
+  const errorMessage = 'BUYIN_COLLECTOR_OUTPUT_NOT_WRITABLE';
+  const paused = { ...overview, latestRun: { ...overview.latestRun!, status: 'paused' as const, errorMessage } };
+  const props = {
+    selectedProductIds: [], listProducts: vi.fn().mockResolvedValue([]),
+    buyinCollections: { status: vi.fn().mockResolvedValue(paused) },
+    onSelectedProductIdsChange: vi.fn(), onConfirm: vi.fn(),
+  };
+  const { rerender } = render(<ProductSelectionPage {...props} />);
+  expect(await screen.findByRole('alert')).toHaveTextContent(errorMessage);
+  authState.role = 'tenant_admin';
+  rerender(<ProductSelectionPage {...props} />);
+  expect(screen.queryByText(errorMessage)).not.toBeInTheDocument();
+});

@@ -5,6 +5,8 @@ import { resolve, join, relative, isAbsolute, basename, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
+export const BUYIN_RUNTIME_FILES = ['scripts/buyin-browser-login.py', 'scripts/buyin-single-product-collector.py',
+  'scripts/check-buyin-runtime.py', '爬取抖音百应/buyin_hot_video.py'];
 export async function hashFile(path) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path)) hash.update(chunk);
@@ -60,7 +62,7 @@ export async function createRelease({ sourceServerDir, sourceWebDir, destination
   await mkdir(target); // Exclusive release directory; never overwrite a previous release.
   await copyTree(server, join(target, 'server'), serverFiles);
   await copyTree(web, inside(target, webDist), webFiles);
-  const extras = ['package-lock.json', 'scripts/serve-public-web.mjs'];
+  const extras = ['package-lock.json', 'scripts/serve-public-web.mjs', ...BUYIN_RUNTIME_FILES];
   const migrationDir = join(projectRoot, 'apps/server/migrations/postgres');
   const migrations = await inventory(migrationDir);
   await copyTree(migrationDir, join(target, 'schema'), migrations);

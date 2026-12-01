@@ -84,16 +84,16 @@ describe('platform state finance exposure', () => {
 
   it('redirects the hidden finance route for brand operators', async () => {
     renderRouterAt('brand_operator', '/finance');
-    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('group', { name: '选品模式' })).toBeInTheDocument());
   });
 
   it('redirects the hidden finance route for agency operators', async () => {
     renderRouterAt('agency_operator', '/finance');
-    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('group', { name: '选品模式' })).toBeInTheDocument());
   });
 
   it('redirects the hidden finance route for platform admins', async () => {
     renderRouterAt('platform_admin', '/finance');
-    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('group', { name: '选品模式' })).toBeInTheDocument());
   });
 });

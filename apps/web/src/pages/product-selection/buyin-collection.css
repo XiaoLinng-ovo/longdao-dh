@@ -17,3 +17,4 @@
 .buyin-category-dialog footer { justify-content: flex-end; }
 .buyin-category-dialog .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .buyin-collection-progress { overflow-wrap: anywhere; }
+.buyin-collection-error { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 12px; max-height: 180px; overflow: auto; }

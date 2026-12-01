@@ -229,7 +229,7 @@ describe('server-mode auth UI switching', () => {
       initialEntries: ['/dashboard'],
     });
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('group', { name: '选品模式' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '打开用户信息' }));
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
 
@@ -284,7 +284,7 @@ describe('server-mode auth UI switching', () => {
 
     window.localStorage.setItem('longdao.workflow.v1', JSON.stringify({ selectedProductIds: ['account-a-product'], selectedVideoIds: ['account-a-video'] }));
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('group', { name: '选品模式' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '打开用户信息' }));
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
     await waitFor(() => expect(screen.getByRole('heading', { name: '欢迎回来' })).toBeInTheDocument());
@@ -296,7 +296,7 @@ describe('server-mode auth UI switching', () => {
     fireEvent.change(screen.getByTestId('login.password'), { target: { value: 'operator-password' } });
     fireEvent.click(screen.getByTestId('login.submit'));
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('group', { name: '选品模式' })).toBeInTheDocument());
     expect(screen.getByRole('button', { name: '打开用户信息' })).toHaveTextContent('Operator');
     expect(fetchMock).toHaveBeenCalledWith('https://api.longdao.test/api/auth/login', expect.objectContaining({
       method: 'POST',
@@ -312,7 +312,7 @@ describe('server-mode auth UI switching', () => {
       initialEntries: ['/dashboard'],
     });
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('group', { name: '选品模式' })).toBeInTheDocument());
     expect(screen.getByTestId('location')).toHaveTextContent('/product-selection');
   });
 
@@ -325,7 +325,7 @@ describe('server-mode auth UI switching', () => {
       initialEntries: ['/'],
     });
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('group', { name: '选品模式' })).toBeInTheDocument());
   });
 
   it('redirects the legacy dashboard to product selection in server mode', async () => {
@@ -334,7 +334,7 @@ describe('server-mode auth UI switching', () => {
 
     renderWithServerProviders(<PlatformRouter />, auth, { initialEntries: ['/dashboard/legacy'] });
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '从高潜商品开始' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('group', { name: '选品模式' })).toBeInTheDocument());
   });
 });
 

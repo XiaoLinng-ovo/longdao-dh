@@ -151,6 +151,7 @@ async function supervise() {
     if(!save())throw Error('INITIAL_STATE_WRITE_FAILED');
     api = launch('api', release.serverEntry, { HOST: '127.0.0.1', PORT: String(apiPort),
       APP_PROJECT_ROOT: root, PUBLIC_TEST_RELEASE: release.id, PUBLIC_WEB_ORIGIN_FILE: join(runtime, 'public-web-origin.json'),
+      BUYIN_RUNTIME_ROOT: release.files?.some(file => file.path === 'scripts/buyin-single-product-collector.py') ? release.directory : root,
       SPEECH_GATEWAY_REVISION:existsSync(join(root,'services/speech-gateway/gateway.py'))?createHash('sha256').update(readFileSync(join(root,'services/speech-gateway/gateway.py'))).digest('hex'):'',
       ENABLE_WORKERS: String(state.workers), ENABLE_VIDEO_DOWNLOADS: String(state.workers),
       TASK_FAILURE_LOG_DIR: join(root, 'logs/task-failures') });

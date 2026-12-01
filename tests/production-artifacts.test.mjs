@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm, readFile, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { createRelease, verifyRelease, planRollback } from '../scripts/production-artifacts.mjs';
+import { BUYIN_RUNTIME_FILES, createRelease, verifyRelease, planRollback } from '../scripts/production-artifacts.mjs';
 import { evaluateReleaseGate, requiredAcceptance, verifyReleaseAdmission } from '../scripts/production-release-gate.mjs';
 
 async function fixture(run) {
@@ -14,6 +14,10 @@ async function fixture(run) {
     for (const [path, value] of Object.entries({ 'server/index.js': 'export {};', 'server/helper.js': 'export const n=1;', 'build-qa/index.html': '<h1>QA</h1>',
       'build-qa/assets/app.js': 'console.log(1)', 'scripts/serve-public-web.mjs': 'export {};', 'package-lock.json': '{"lockfileVersion":3}',
       'apps/server/migrations/postgres/0001.sql': 'SELECT 1;' })) await writeFile(join(root, path), value);
+    for (const path of BUYIN_RUNTIME_FILES) {
+      await mkdir(join(root, path, '..'), { recursive: true });
+      await writeFile(join(root, path), '# fixture runtime');
+    }
     const create = id => createRelease({ sourceServerDir: join(root, 'server'), sourceWebDir: join(root, 'build-qa'), destination: join(root, id), id, projectRoot: root });
     await run({ root, create });
   } finally { await rm(root, { recursive: true }); }
@@ -22,9 +26,14 @@ test('release copies backend, frontend, runtime and schema; refuses overwrite an
   const release = await create('release-one');
   assert.equal(await readFile(release.serverEntry, 'utf8'), 'export {};');
   assert.equal(release.files.some(file => file.path === 'schema/0001.sql'), true);
+  for (const path of BUYIN_RUNTIME_FILES) assert.equal(release.files.some(file => file.path === path), true, path);
   await assert.rejects(create('release-one'), /EEXIST/);
   await writeFile(join(root, 'release-one/web/build-qa/assets/app.js'), 'changed');
   await assert.rejects(verifyRelease(release.manifestPath, { projectRoot: root }), /CHECKSUM/);
+}));
+test('release refuses to omit a required collector script', () => fixture(async ({ root, create }) => {
+  await rm(join(root, 'scripts/buyin-browser-login.py'));
+  await assert.rejects(create('release-missing-collector'), /ENOENT/);
 }));
 test('rejects extra files, secret files, path traversal and a changed environment lock', () => fixture(async ({ root, create }) => {
   const release = await create('release-two');

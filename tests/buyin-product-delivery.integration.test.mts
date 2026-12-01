@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, readFile, access, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, access, rm, copyFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
@@ -9,7 +9,7 @@ import { billingTestDatabase } from './billing-test-database.mts';
 import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { commitBuyinProduct } from '../apps/server/src/modules/buyin-product-delivery.ts';
-import { executeBuyinCollectionRun, recoverInterruptedBuyinCollectionRuns, resumeBuyinCollectionRun, cancelBuyinCollectionRun, dispatchDueBuyinCollectionSchedules } from '../apps/server/src/modules/buyin-collection.ts';
+import { createBuyinCollectionRun, executeBuyinCollectionRun, pauseBuyinCollectionRun, recoverInterruptedBuyinCollectionRuns, resumeBuyinCollectionRun, cancelBuyinCollectionRun, dispatchDueBuyinCollectionSchedules } from '../apps/server/src/modules/buyin-collection.ts';
 import { registerBuyinCollectionRoutes } from '../apps/server/src/modules/buyin-collections.ts';
 import { registerBuyinBrowserLoginRoutes, buyinBrowserLogins } from '../apps/server/src/modules/buyin-browser-login.ts';
 import { config, bundle } from './buyin-product-delivery.test.mts';
@@ -22,6 +22,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
   const app = Fastify();
   try {
     delete process.env.REDIS_URL;
+    delete process.env.BUYIN_RUNTIME_ROOT;
     process.env.BUYIN_COLLECTOR_ENABLED = 'true';
     process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN = 'false';
     process.env.BUYIN_COLLECTOR_ROOT = resolve('tests/fixtures/buyin');
@@ -129,6 +130,92 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       assert.equal(await receiptCount(id), 2);
       assert.equal((await readRun(id)).import_summary.committedProducts, 2);
     });
+    await t.test('pause terminates collection and resume retains committed products without duplicates', async () => {
+      const id = await makeRun('queued');
+      const out = join(directory, workspace, id);
+      await mkdir(out, { recursive: true });
+      await writeFile(join(out, 'hold-second'), '');
+      activeExecution = executeBuyinCollectionRun(id);
+      let reachedSecond = false;
+      for (let n = 0; n < 100; n++) {
+        try { await access(join(out, 'second-started')); reachedSecond = true; break; } catch {}
+        await new Promise(done => setTimeout(done, 50));
+      }
+      assert.equal(reachedSecond, true);
+      assert.equal((await pauseBuyinCollectionRun(workspace, id))?.status, 'paused');
+      assert.equal(await receiptCount(id), 1);
+      await writeFile(join(out, 'allow-second'), '');
+      await resumeBuyinCollectionRun(workspace, id);
+      activeExecution = executeBuyinCollectionRun(id);
+      await activeExecution;
+      assert.equal((await readRun(id)).status, 'succeeded');
+      assert.equal(await receiptCount(id), 2);
+      assert.deepEqual(JSON.parse(await readFile(join(out, 'committed.json'), 'utf8')), ['1', '2']);
+    });
+    await t.test('missing deployment files and unwritable output fail before queueing or resuming', async () => {
+      const previousRoot = process.env.BUYIN_COLLECTOR_ROOT;
+      const previousProject = process.env.APP_PROJECT_ROOT;
+      const previousRuns = process.env.BUYIN_COLLECTOR_RUNS_DIR;
+      const id = await makeRun('paused');
+      try {
+        process.env.BUYIN_COLLECTOR_ROOT = join(directory, 'missing-source');
+        await assert.rejects(createBuyinCollectionRun(workspace, null, config), /FILES_UNAVAILABLE/);
+        await assert.rejects(resumeBuyinCollectionRun(workspace, id), /FILES_UNAVAILABLE/);
+        assert.equal((await readRun(id)).status, 'paused');
+        process.env.BUYIN_COLLECTOR_ROOT = previousRoot;
+        process.env.APP_PROJECT_ROOT = join(directory, 'missing-runtime-scripts');
+        await assert.rejects(createBuyinCollectionRun(workspace, null, config), /FILES_UNAVAILABLE/);
+        if (previousProject === undefined) delete process.env.APP_PROJECT_ROOT; else process.env.APP_PROJECT_ROOT = previousProject;
+        const blocked = join(directory, 'not-a-directory');
+        await writeFile(blocked, 'blocked');
+        process.env.BUYIN_COLLECTOR_RUNS_DIR = blocked;
+        await assert.rejects(createBuyinCollectionRun(workspace, null, config), /OUTPUT_NOT_WRITABLE/);
+        await assert.rejects(resumeBuyinCollectionRun(workspace, id), /OUTPUT_NOT_WRITABLE/);
+        assert.equal((await readRun(id)).status, 'paused');
+      } finally {
+        process.env.BUYIN_COLLECTOR_ROOT = previousRoot;
+        process.env.BUYIN_COLLECTOR_RUNS_DIR = previousRuns;
+        if (previousProject === undefined) delete process.env.APP_PROJECT_ROOT; else process.env.APP_PROJECT_ROOT = previousProject;
+        await cancelBuyinCollectionRun(workspace, id);
+      }
+    });
+    await t.test('a missing Python executable pauses with diagnostic instead of hanging', async () => {
+      const previousPython = process.env.BUYIN_COLLECTOR_PYTHON;
+      const id = await makeRun('queued');
+      try {
+        process.env.BUYIN_COLLECTOR_PYTHON = join(directory, 'missing-python');
+        await executeBuyinCollectionRun(id);
+        const run = await readRun(id);
+        assert.equal(run.status, 'paused');
+        assert.match(run.error_message, /ENOENT/);
+        assert.equal(await receiptCount(id), 0);
+      } finally {
+        process.env.BUYIN_COLLECTOR_PYTHON = previousPython;
+        await cancelBuyinCollectionRun(workspace, id);
+      }
+    });
+    await t.test('an isolated release supplies its own bridge and relative collector source', async () => {
+      const previousSource = process.env.BUYIN_COLLECTOR_ROOT;
+      const previousProject = process.env.APP_PROJECT_ROOT;
+      const runtime = join(directory, 'release');
+      await mkdir(join(runtime, 'scripts'), { recursive: true });
+      await mkdir(join(runtime, 'source'), { recursive: true });
+      await copyFile(resolve('scripts/buyin-single-product-collector.py'), join(runtime, 'scripts/buyin-single-product-collector.py'));
+      await copyFile(resolve('tests/fixtures/buyin/buyin_hot_video.py'), join(runtime, 'source/buyin_hot_video.py'));
+      const id = await makeRun('queued');
+      try {
+        process.env.APP_PROJECT_ROOT = join(directory, 'absent-original-checkout');
+        process.env.BUYIN_RUNTIME_ROOT = runtime;
+        process.env.BUYIN_COLLECTOR_ROOT = './source';
+        await executeBuyinCollectionRun(id);
+        assert.equal((await readRun(id)).status, 'succeeded', JSON.stringify(await readRun(id)));
+        assert.equal(await receiptCount(id), 2);
+      } finally {
+        delete process.env.BUYIN_RUNTIME_ROOT;
+        process.env.BUYIN_COLLECTOR_ROOT = previousSource;
+        if (previousProject === undefined) delete process.env.APP_PROJECT_ROOT; else process.env.APP_PROJECT_ROOT = previousProject;
+      }
+    });
     await t.test('confirmed zero-video metadata can be committed without inventing video rows', async () => {
       const id = await makeRun();
       const empty = bundle('3');
@@ -143,6 +230,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       const id = await makeRun('running', legacy);
       await recoverInterruptedBuyinCollectionRuns();
       assert.equal((await readRun(id)).status, 'paused');
+      assert.match((await readRun(id)).error_message, /服务重启/);
       await assert.rejects(resumeBuyinCollectionRun(workspace, id), /LEGACY_RUN/);
       assert.equal(await receiptCount(id), 0);
       await cancelBuyinCollectionRun(workspace, id);
@@ -195,6 +283,13 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       const categories = await app.inject({ method: 'GET', url: '/api/v1/buyin-collections/categories', headers });
       assert.equal(categories.statusCode, 200, categories.body);
       assert.ok(categories.json().data.items.length > 30);
+      const previousSource = process.env.BUYIN_COLLECTOR_ROOT;
+      try {
+        process.env.BUYIN_COLLECTOR_ROOT = join(directory, 'missing-source');
+        const missingScripts = await app.inject({ method: 'POST', url: '/api/v1/buyin-collections/runs', headers, payload: { config } });
+        assert.equal(missingScripts.statusCode, 503, missingScripts.body);
+        assert.equal(missingScripts.json().code ?? missingScripts.json().error?.code, 'BUYIN_COLLECTOR_FILES_UNAVAILABLE');
+      } finally { process.env.BUYIN_COLLECTOR_ROOT = previousSource; }
       process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN = 'true';
       const needsLogin = await app.inject({ method: 'POST', url: '/api/v1/buyin-collections/runs', headers, payload: { config } });
       assert.equal(needsLogin.statusCode, 409, needsLogin.body);
@@ -209,6 +304,15 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         const response = await app.inject({ method: 'POST', url: '/api/v1/buyin-collections/runs', headers, payload: { config: invalid } });
         assert.equal(response.statusCode, 400, response.body);
       }
+      await query("UPDATE buyin_collection_schedules SET enabled=true,config=$2::jsonb,updated_by=$3,next_run_at=now()-interval '1 hour' WHERE workspace_id=$1", [workspace, JSON.stringify(config), userId]);
+      await query("UPDATE memberships SET role='tenant_admin' WHERE user_id=$1 AND workspace_id=$2", [userId, workspace]);
+      assert.equal((await dispatchDueBuyinCollectionSchedules()).queued, 0, 'workspace role changes must also revoke scheduled collection access');
+      assert.equal((await query('SELECT enabled FROM buyin_collection_schedules WHERE workspace_id=$1', [workspace]))!.rows[0].enabled, false);
+      await query("UPDATE memberships SET role='platform_admin' WHERE user_id=$1 AND workspace_id=$2", [userId, workspace]);
+      await query("UPDATE buyin_collection_schedules SET enabled=true,next_run_at=now()-interval '1 hour' WHERE workspace_id=$1", [workspace]);
+      await query('DELETE FROM platform_administrators WHERE user_id=$1', [userId]);
+      assert.equal((await dispatchDueBuyinCollectionSchedules()).queued, 0, 'demoted administrators must not retain scheduled collection access');
+      assert.equal((await query('SELECT enabled FROM buyin_collection_schedules WHERE workspace_id=$1', [workspace]))!.rows[0].enabled, false);
     });
   } finally {
     await activeExecution;

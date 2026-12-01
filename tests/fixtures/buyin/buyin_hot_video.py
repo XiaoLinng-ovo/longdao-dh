@@ -1,6 +1,7 @@
 """Offline source fixture for the real per-product adapter/protocol."""
 import argparse
 import json
+import os
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -33,6 +34,8 @@ class Browser:
         self.pages = [self]
     def launch_persistent_context(self, *args, **kwargs): return self
     def connect_over_cdp(self, endpoint):
+        if os.environ.get('BUYIN_FIXTURE_CDP_FAILURE') == '1':
+            raise RuntimeError('fixture browser disconnected')
         self.endpoint = endpoint
         self.contexts = [self]
         return self
@@ -42,7 +45,7 @@ class Browser:
 
 def sync_playwright(): return nullcontext(Browser())
 def existing_chrome_endpoint(): return None
-def wait_for_login(*args, **kwargs): return True
+def wait_for_login(*args, **kwargs): return os.environ.get('BUYIN_FIXTURE_LOGIN_EXPIRED') != '1'
 def load_category_catalog(*args): pass
 def collection_targets(args): return [(int(args.industries), int(args.subcategories))]
 

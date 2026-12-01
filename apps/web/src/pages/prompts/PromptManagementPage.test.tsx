@@ -149,7 +149,7 @@ describe('PromptManagementPage', () => {
     render(<PromptManagementPage />);
     expect(await screen.findByDisplayValue('完整第二版')).toBeInTheDocument();
     expect(screen.getByDisplayValue('完整用户正文')).toBeInTheDocument();
-    expect(screen.getByLabelText('变量定义')).toHaveValue(JSON.stringify(['audience'], null, 2));
+    await waitFor(() => expect(screen.getByLabelText('变量定义')).toHaveValue(JSON.stringify(['audience'], null, 2)));
     expect(screen.getAllByText('v2')).toHaveLength(2);
   });
 

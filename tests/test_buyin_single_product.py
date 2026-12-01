@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import os
 import queue
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ spec.loader.exec_module(collector)
 
 
 class CollectorProtocolTests(unittest.TestCase):
-    def run_fixture(self, root, out, endpoint=None):
+    def run_fixture(self, root, out, endpoint=None, env=None, reply='{"type":"ack","productId":"1"}\n', read_only=False):
         config = {"industries": "4", "subcategories": "1000003282", "productsPerTarget": 1,
                   "videosPerProduct": 1, "creatorLevel": "3", "sort": "2", "timeRanges": ["3"]}
         command = [sys.executable, "-X", "utf8", str(Path(collector.__file__)),
@@ -24,8 +25,74 @@ class CollectorProtocolTests(unittest.TestCase):
                    "--out-dir", str(out), "--batch-date", "2026-12-01"]
         if endpoint:
             command += ["--cdp-url", endpoint]
-        return subprocess.run(command, input='{"type":"ack","productId":"1"}\n',
+        if read_only:
+            guard = """
+import os, runpy, sys
+root = os.path.normcase(os.path.abspath(sys.argv.pop(1)))
+def audit(event, args):
+    if event not in ('open', 'os.mkdir', 'os.remove', 'os.rmdir', 'os.rename'):
+        return
+    if event == 'open' and not (args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC)):
+        return
+    for path in (args[:2] if event == 'os.rename' else args[:1]):
+        if isinstance(path, (str, bytes)):
+            path = os.path.normcase(os.path.abspath(os.fsdecode(path)))
+            if path == root or path.startswith(root + os.sep):
+                raise PermissionError('source tree is read-only')
+sys.addaudithook(audit)
+script = sys.argv.pop(1)
+sys.argv[0] = script
+runpy.run_path(script, run_name='__main__')
+"""
+            command = command[:3] + ["-c", guard, str(root)] + command[3:]
+        return subprocess.run(command, input=reply, env={**os.environ, **(env or {})},
                               capture_output=True, encoding="utf8", timeout=20)
+
+    def fixture_paths(self, directory):
+        root = Path(directory) / "source"
+        root.mkdir()
+        fixture = Path(__file__).parent / "fixtures" / "buyin" / "buyin_hot_video.py"
+        shutil.copyfile(fixture, root / "buyin_hot_video.py")
+        return root, Path(directory) / "output"
+
+    def test_web_login_runs_with_all_source_writes_denied(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, out = self.fixture_paths(directory)
+            result = self.run_fixture(root, out, "http://127.0.0.1:9876", read_only=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((root / ".chrome-profile").exists())
+            self.assertEqual(json.loads((out / "committed.json").read_text(encoding="utf8")), ["1"])
+
+    def test_expired_login_and_disconnected_browser_never_commit(self):
+        for flag, reason in [("BUYIN_FIXTURE_LOGIN_EXPIRED", "Buyin login required"),
+                             ("BUYIN_FIXTURE_CDP_FAILURE", "fixture browser disconnected")]:
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as directory:
+                root, out = self.fixture_paths(directory)
+                result = self.run_fixture(root, out, "http://127.0.0.1:9876", env={flag: "1"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertFalse((out / "committed.json").exists())
+                self.assertFalse((root / ".chrome-profile").exists())
+
+    def test_lost_ack_keeps_pending_then_successful_retry_finishes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, out = self.fixture_paths(directory)
+            failed = self.run_fixture(root, out, "http://127.0.0.1:9876", reply="")
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertTrue((out / "pending.json").is_file())
+            self.assertFalse((out / "committed.json").exists())
+            resumed = self.run_fixture(root, out, "http://127.0.0.1:9876")
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertFalse((out / "pending.json").exists())
+            self.assertEqual(json.loads((out / "committed.json").read_text(encoding="utf8")), ["1"])
+
+    def test_unwritable_output_fails_before_collection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, out = self.fixture_paths(directory)
+            out.write_text("not a directory", encoding="utf8")
+            result = self.run_fixture(root, out, "http://127.0.0.1:9876")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('"type": "product"', result.stdout)
 
     def test_web_login_does_not_write_legacy_profile(self):
         with tempfile.TemporaryDirectory() as directory:

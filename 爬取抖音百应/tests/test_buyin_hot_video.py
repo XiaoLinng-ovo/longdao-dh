@@ -101,6 +101,39 @@ class ChromeEndpointTests(unittest.TestCase):
              patch.object(app.json, "load", return_value={"Browser": "Chrome"}):
             self.assertIsNone(app.chrome_debugging_endpoint(9222))
 
+    def test_main_only_creates_profile_when_owning_the_browser(self):
+        for attached in (True, False):
+            with self.subTest(attached=attached):
+                profile = MagicMock()
+                if attached:
+                    profile.mkdir.side_effect = PermissionError("read-only source")
+                pw = MagicMock()
+                page = MagicMock()
+                context = MagicMock()
+                context.new_page.return_value = page
+                context.pages = [page]
+                pw.chromium.connect_over_cdp.return_value.contexts = [context]
+                pw.chromium.launch_persistent_context.return_value = context
+                args = SimpleNamespace(batch_date="2026-12-01", out_dir=str(Path(self.tmp.name) / "output"),
+                                       restart=False, cdp_url="http://127.0.0.1:9222" if attached else None,
+                                       headless=True, login=True)
+                with patch.object(app, "PROFILE_DIR", profile), \
+                     patch.object(app, "parse_args", return_value=args), \
+                     patch.object(app, "existing_chrome_endpoint", return_value=None), \
+                     patch.object(app, "sync_playwright") as playwright, \
+                     patch.object(app, "wait_for_login", return_value=True), \
+                     patch.object(app, "log"):
+                    playwright.return_value.__enter__.return_value = pw
+                    self.assertEqual(app.main(), 0)
+                if attached:
+                    profile.mkdir.assert_not_called()
+                    pw.chromium.launch_persistent_context.assert_not_called()
+                    page.close.assert_called_once()
+                    context.close.assert_not_called()
+                else:
+                    profile.mkdir.assert_called_once_with(parents=True, exist_ok=True)
+                    context.close.assert_called_once()
+
 
 class NumberTests(unittest.TestCase):
     def test_units_and_ranges(self):
