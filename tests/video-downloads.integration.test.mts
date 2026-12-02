@@ -3,15 +3,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { buildApp } from '../apps/server/src/app.ts';
-import { getPool, closeDatabase, withTransaction, query } from '../apps/server/src/infrastructure/postgres.ts';
+import { withTransaction, query } from '../apps/server/src/infrastructure/postgres.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { renderProductVideo } from '../apps/server/src/infrastructure/media-renderer.ts';
 import { claimDownloadJob, failDownloadJob, ingestDownloadBuffer } from '../apps/server/src/modules/video-download-service.ts';
 import { processNextDirectDownload } from '../apps/server/src/workers/video-downloads.ts';
+import { billingTestDatabase } from './billing-test-database.mts';
 
 test('isolated persistent download → real storage → verified material: retry, fencing, scope, idempotency and restore', {timeout:120000}, async t=>{
- const pool=getPool(),storage=getObjectStorage();if(!pool||!storage.isConfigured())return t.skip('Database/storage required');
+ const storage=getObjectStorage();if(!process.env.DATABASE_URL||!storage.isConfigured())return t.skip('Database/storage required');
+ const dispose=await billingTestDatabase();
  const workspaceId=randomUUID(),otherWorkspaceId=randomUUID(),organizationId=randomUUID(),userId=randomUUID(),otherUserId=randomUUID(),productId=randomUUID();
  const app=buildApp();const keys=new Set<string>();
  try{
@@ -21,6 +23,7 @@ test('isolated persistent download → real storage → verified material: retry
    await c.query('INSERT INTO organizations(id,name) VALUES($1,$2)',[organizationId,'Download isolated verification']);
    await c.query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3),($4,$2,$3)',[workspaceId,organizationId,'Download verification',otherWorkspaceId]);
    await c.query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3),($4,$5,$3)',[userId,userId+'@verification.invalid','Download verifier',otherUserId,otherUserId+'@verification.invalid']);
+   await c.query('INSERT INTO platform_administrators(user_id) VALUES($1),($2)',[userId,otherUserId]);
    await c.query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'platform_admin'),($3,$2,'platform_admin'),($3,$4,'platform_admin')",[userId,workspaceId,otherUserId,otherWorkspaceId]);
    await c.query("INSERT INTO products(id,workspace_id,title,external_platform,external_id,metadata) VALUES($1,$2,$3,'douyin',$4,$5::jsonb)",[productId,workspaceId,imported.productName,externalId,JSON.stringify({rawCollection:{productId:externalId}})]);
   });
@@ -181,9 +184,6 @@ test('isolated persistent download → real storage → verified material: retry
   const objects=await query<{object_key:string}>('SELECT object_key FROM assets WHERE workspace_id=$1',[workspaceId]);for(const row of objects?.rows??[])keys.add(row.object_key);
   for(const key of keys)await storage.deleteObject(storage.defaultBucket,key);
   await app.close();
-  await withTransaction(async c=>{
-   for(const table of ['video_download_agents','video_download_jobs','video_download_batches','audit_logs','video_materials','assets','products','sessions','memberships'])await c.query('DELETE FROM '+table+' WHERE workspace_id=ANY($1::uuid[])',[[workspaceId,otherWorkspaceId]]);
-   await c.query('DELETE FROM workspaces WHERE id=ANY($1::uuid[])',[[workspaceId,otherWorkspaceId]]);await c.query('DELETE FROM organizations WHERE id=$1',[organizationId]);await c.query('DELETE FROM users WHERE id=ANY($1::uuid[])',[[userId,otherUserId]]);
-  });await closeDatabase();
+  await dispose();
  }
 });

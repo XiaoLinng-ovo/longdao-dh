@@ -40,10 +40,18 @@ export async function validatePublicVideoUrl(value: string) {
 export async function downloadPublicVideo(value: string, redirects = 0): Promise<Buffer> {
  return downloadPublicMedia(value, redirects, MAX_VIDEO_BYTES);
 }
+export async function downloadPlayerVideo(value: string, referer: string, userAgent: string): Promise<Buffer> {
+ const origin = new URL(referer);
+ if(origin.protocol!=='https:' || origin.hostname!=='www.douyin.com')throw new Error('播放器来源不受支持');
+ // No cookies/authorization leave the browser. Signed media URLs still undergo
+ // DNS pinning, redirect validation, bounded streaming and completeness checks.
+ return downloadPublicMedia(value,0,MAX_VIDEO_BYTES,AbortSignal.timeout(120000),undefined,
+  {Referer:origin.href,'User-Agent':userAgent});
+}
 export async function downloadPublicImage(value: string, allowUrl?: (url: URL) => boolean): Promise<Buffer> {
  return downloadPublicMedia(value, 0, MAX_POSTER_BYTES, AbortSignal.timeout(10000), allowUrl);
 }
-async function downloadPublicMedia(value: string, redirects: number, maxBytes: number, signal?: AbortSignal, allowUrl?: (url: URL) => boolean): Promise<Buffer> {
+async function downloadPublicMedia(value: string, redirects: number, maxBytes: number, signal?: AbortSignal, allowUrl?: (url: URL) => boolean, headers?: Record<string,string>): Promise<Buffer> {
  if (redirects > 5) throw new Error('视频下载重定向次数过多');
  signal?.throwIfAborted();
  if (allowUrl && !allowUrl(new URL(value))) throw new Error('图片来源域名不在允许范围内');
@@ -51,22 +59,29 @@ async function downloadPublicMedia(value: string, redirects: number, maxBytes: n
  return new Promise<Buffer>((resolve,reject) => {
   const req = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
    signal,
-   headers: {'User-Agent':'Longdao-Material-Downloader/1.0','Accept':'video/*,image/*,application/octet-stream'},
+   headers: {'User-Agent':'Longdao-Material-Downloader/1.0','Accept':'video/*,image/*,application/octet-stream',...headers},
    lookup: (_host, options, cb) => { if (options.all) cb(null,[{address:pinned.address,family:pinned.family}]); else cb(null,pinned.address,pinned.family); },
   }, res => {
    const status = res.statusCode ?? 0;
    const location = res.headers.location;
    if ([301,302,303,307,308].includes(status) && location) {
     res.resume();
-    Promise.resolve().then(() => downloadPublicMedia(new URL(location,url).href,redirects+1,maxBytes,signal,allowUrl)).then(resolve,reject);
+    Promise.resolve().then(() => downloadPublicMedia(new URL(location,url).href,redirects+1,maxBytes,signal,allowUrl,headers)).then(resolve,reject);
     return;
    }
    if (status < 200 || status >= 300) { res.resume(); reject(new Error('视频下载失败，HTTP '+status)); return; }
+   let rangeSize:number|undefined;
+   if(status===206) {
+    const range=/^bytes 0-(\d+)\/(\d+)$/.exec(String(res.headers['content-range']??''));
+    if(!range || Number(range[1])+1!==Number(range[2])) {res.destroy();reject(new Error('拒绝不完整的分段视频'));return;}
+    rangeSize=Number(range[2]);
+    if(rangeSize>maxBytes){res.destroy();reject(new Error('媒体文件超过大小限制'));return;}
+   }
    if (Number(res.headers['content-length'] ?? 0) > maxBytes || /text\/|application\/(json|x-mpegurl|vnd.apple.mpegurl)/i.test(res.headers['content-type'] ?? '')) { res.destroy(); reject(new Error('返回的不是视频文件或文件超过 250MB')); return; }
    const chunks: Buffer[]=[]; let size=0;
    res.on('data',(chunk:Buffer)=>{ size+=chunk.length; if(size>maxBytes) res.destroy(new Error('媒体文件超过大小限制')); else chunks.push(chunk); });
    res.on('error',reject);
-   res.on('end',()=>{ const expected=Number(res.headers['content-length'] ?? size); if (!size || size!==expected) reject(new Error('下载文件为空或未下载完整')); else resolve(Buffer.concat(chunks)); });
+   res.on('end',()=>{ const expected=Number(res.headers['content-length'] ?? rangeSize ?? size); if (!size || size!==expected || (rangeSize!==undefined&&size!==rangeSize)) reject(new Error('下载文件为空或未下载完整')); else resolve(Buffer.concat(chunks)); });
   });
   const timer=setTimeout(()=>req.destroy(new Error('视频下载超时')),120000);
   req.on('close',()=>clearTimeout(timer)); req.on('error',reject); req.end();

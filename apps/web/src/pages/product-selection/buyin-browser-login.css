@@ -1,5 +1,9 @@
 .buyin-browser-login { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .buyin-browser-login .btn { display: inline-flex; align-items: center; gap: 6px; }
+.buyin-video-archive { padding: 12px 0; border-bottom: 1px solid #ddd; min-width: 0; }
+.buyin-video-archive .inline-actions { flex-wrap: wrap; gap: 8px; }
+.buyin-video-archive p { margin: 8px 0 0; font-size: 13px; }
+.buyin-video-archive li { overflow-wrap: anywhere; }
 .buyin-login-dialog { width: min(1480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 16px; border: 1px solid #d9dee5; border-radius: 8px; overflow: auto; color: #17212c; background: #fff; }
 .buyin-login-dialog::backdrop { background: rgb(0 0 0 / 45%); }
 .buyin-login-dialog header, .buyin-login-dialog footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }

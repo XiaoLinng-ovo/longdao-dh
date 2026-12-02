@@ -3,6 +3,7 @@ import { withTransaction } from '../infrastructure/postgres.js';
 import { importBuyinCsv } from './product-selection/csv-importer.js';
 import { requireBuyinCategory } from './buyin-categories.js';
 import type { BuyinCollectionConfig } from './buyin-collection.js';
+import { enqueueBuyinVideoArchive } from './buyin-video-archive.js';
 
 type Row = Record<string, string>;
 export type SkippedProduct = { type: 'skipped'; productId: string; attempts: 3; timeRange: '3' | '4'; reason: string };
@@ -70,6 +71,7 @@ export async function commitBuyinProduct(runId: string, workspaceId: string, con
     }
     const count = await client.query<{ count: number }>('SELECT count(*)::int AS count FROM buyin_collection_receipts WHERE run_id=$1', [runId]);
     if (count.rows[0].count + skipped.length >= config.productsPerTarget) throw new Error('BUYIN_PRODUCT_LIMIT_EXCEEDED');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`buyin-video-archive:${workspaceId}`]);
     const videoIds = new Set<string>();
     for (const period of bundle.periods) {
       await importBuyinCsv({ client, workspaceId, collectionRunId: runId, replace: false,
@@ -77,6 +79,8 @@ export async function commitBuyinProduct(runId: string, workspaceId: string, con
         rows: { products: [period.product], videos: period.videos, confirmedEmpty: period.sourceExhausted && period.totalVideos === 0 } });
       for (const video of period.videos) videoIds.add(video['视频ID']);
     }
+    const actor = await client.query<{id: string}>(`SELECT requested_by AS id FROM buyin_collection_runs WHERE id=$1`, [runId]);
+    if (actor.rows[0]?.id) await enqueueBuyinVideoArchive(client, workspaceId, actor.rows[0].id, bundle.productId);
     await client.query('INSERT INTO buyin_collection_receipts(run_id,product_source_id,payload_hash,video_count) VALUES($1,$2,$3,$4)', [runId, bundle.productId, hash, videoIds.size]);
     await client.query(`UPDATE buyin_collection_runs SET import_summary=COALESCE(import_summary,'{}'::jsonb) ||
       jsonb_build_object('committedProducts',(SELECT count(*) FROM buyin_collection_receipts WHERE run_id=$1),

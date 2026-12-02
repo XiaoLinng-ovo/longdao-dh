@@ -142,6 +142,12 @@ type ServerApi = Omit<MockApi, 'productSelection'> & {
     command(id: string, command: BuyinBrowserLoginCommand): Promise<{ accepted: boolean }>;
     cancel(id: string): Promise<BuyinBrowserLogin>;
   };
+  videoBrowserLogin: ServerApi['buyinBrowserLogin'];
+  buyinVideoArchive: {
+    get(): Promise<{enabled: boolean; worker: {online: boolean; state: string; detail: string}; counts: Record<string, number>; failed: Array<{sourceId: string; title: string; attempts: number; error: string}>}>;
+    backfill(): Promise<{queued: number}>;
+    retry(): Promise<{queued: number}>;
+  };
 };
 
 type ApiEnvelope<T> = { data: T; error: null | { code?: string; message?: string; details?: unknown }; requestId?: string };
@@ -1331,6 +1337,17 @@ export function createServerApi({ baseUrl, fetchImpl = fetch, getWorkspaceId }: 
       start: () => post<BuyinBrowserLogin>('/api/v1/buyin-browser-login', {}),
       command: (id, command) => post<{ accepted: boolean }>('/api/v1/buyin-browser-login/command', { id, ...command }),
       cancel: id => del<BuyinBrowserLogin>(`/api/v1/buyin-browser-login?id=${encodeURIComponent(id)}`),
+    },
+    videoBrowserLogin: {
+      get: () => request<BuyinBrowserLogin>('/api/v1/video-browser-login'),
+      start: () => post<BuyinBrowserLogin>('/api/v1/video-browser-login', {}),
+      command: (id, command) => post<{ accepted: boolean }>('/api/v1/video-browser-login/command', { id, ...command }),
+      cancel: id => del<BuyinBrowserLogin>(`/api/v1/video-browser-login?id=${encodeURIComponent(id)}`),
+    },
+    buyinVideoArchive: {
+      get: () => request('/api/v1/buyin-video-archive'),
+      backfill: () => post('/api/v1/buyin-video-archive/backfill', {}),
+      retry: () => post('/api/v1/buyin-video-archive/retry', {}),
     },
     buyinCollections: {
       categories: async () => (await request<{ items: Array<{ id: string; name: string; industryId: string; industryName: string }> }>('/api/v1/buyin-collections/categories')).items,

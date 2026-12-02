@@ -32,6 +32,20 @@ export async function inspectApplicationReadiness(){
       const {getRegisteredWorkers}=await import('../workers/register.js');
       return getRegisteredWorkers().some(worker=>worker.name==='generation'&&worker.isRunning())?[]:['GENERATION_WORKER_NOT_RUNNING'];
     },
+    videoArchive:async()=>{
+      if(process.env.BUYIN_COLLECTOR_ENABLED?.trim().toLowerCase()!=='true')return [];
+      if(process.env.ENABLE_VIDEO_DOWNLOADS==='false')return ['BUYIN_VIDEO_ARCHIVE_DISABLED'];
+      const schema=await query(`SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='commerce.video_materials'::regclass
+        AND conname='video_material_asset_or_source_link' AND position('queued' in pg_get_constraintdef(oid))>0) AS ready`);
+      if(!schema?.rows[0]?.ready)return ['BUYIN_VIDEO_ARCHIVE_SCHEMA_MISSING'];
+      const {archiveWorkerState}=await import('../modules/buyin-video-archive.js');
+      if(!archiveWorkerState.online)return ['BUYIN_VIDEO_ARCHIVE_WORKER_OFFLINE'];
+      const {getObjectStorage}=await import('./storage.js');
+      if(!getObjectStorage().isConfigured())return ['BUYIN_VIDEO_STORAGE_NOT_CONFIGURED'];
+      const {verifyIngestEnvironment}=await import('./video-ingest.js');
+      await verifyIngestEnvironment();
+      return archiveWorkerState.state==='environment_error'?['BUYIN_VIDEO_ARCHIVE_ENVIRONMENT_ERROR']:[];
+    },
     speech:async()=>{
       const config=await getPlatformCapabilityConfig('transcription');
       if(!config)return ['TRANSCRIPTION_NOT_CONFIGURED'];

@@ -39,9 +39,10 @@ if (process.env.ENABLE_WORKERS === 'true') {
 }
 
 let stopVideoDownloads: (() => void | Promise<void>) | undefined;
+let stopBuyinArchive: (() => Promise<void>) | undefined;
 let workerDrain: Promise<unknown> | undefined;
 function drainWorkers() {
-  return workerDrain ??= Promise.all([stopVideoDownloads?.(), closeWorkers?.()]);
+  return workerDrain ??= Promise.all([stopVideoDownloads?.(), stopBuyinArchive?.(), closeWorkers?.()]);
 }
 app.addHook('onClose', async () => {
   if(lifecycleTimer)clearInterval(lifecycleTimer);
@@ -75,6 +76,8 @@ try {
     const { startVideoDownloadWorker } = await import('./workers/video-downloads.js');
     app.log.info('Starting video download worker');
     stopVideoDownloads = startVideoDownloadWorker(error => app.log.error(error, 'Video download worker failed'));
+    const { startBuyinArchiveWorker } = await import('./workers/buyin-video-archive.js');
+    stopBuyinArchive = startBuyinArchiveWorker(error => app.log.error(error, 'Buyin video archive worker failed'));
     app.log.info('Video download worker started');
   } else {
     app.log.warn('Video download worker disabled: DATABASE_URL is missing or ENABLE_VIDEO_DOWNLOADS=false');

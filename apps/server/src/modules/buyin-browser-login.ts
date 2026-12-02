@@ -10,7 +10,7 @@ import { buyinRuntimePath } from '../infrastructure/project-root.js';
 import { ok } from '../types.js';
 
 type LoginState = 'starting' | 'waiting' | 'ready' | 'failed';
-type Command = { type: 'refresh' } | { type: 'click'; x: number; y: number } | { type: 'drag'; x: number; y: number; endX: number; endY: number } | { type: 'text'; text: string };
+type Command = { type: 'refresh' } | { type: 'challenge'; videoId: string } | { type: 'click'; x: number; y: number } | { type: 'drag'; x: number; y: number; endX: number; endY: number } | { type: 'text'; text: string };
 type Message = { type: string; endpoint?: string; status?: string; image?: string; width?: number; height?: number };
 type Driver = { send(command: Command | { type: 'close' }): void; close(): Promise<void> };
 export type BrowserLoginView = { id: string; status: LoginState | 'disconnected'; busy: boolean; expiresAt?: string; image?: string; width?: number; height?: number; error?: string };
@@ -20,12 +20,12 @@ type Session = {
   driver?: Driver; opening?: Promise<void>; error?: string; lastCommand: number;
 };
 
-async function startDriver(onMessage: (message: Message) => void, onExit: () => void): Promise<Driver> {
+async function startDriver(onMessage: (message: Message) => void, onExit: () => void, site: 'buyin' | 'douyin' = 'buyin'): Promise<Driver> {
   const profile = await mkdtemp(join(tmpdir(), 'longdao-buyin-login-'));
   let child: ChildProcessWithoutNullStreams;
   try {
     child = spawn(process.env.BUYIN_COLLECTOR_PYTHON?.trim() || (process.platform === 'win32' ? 'py' : 'python3'),
-      [join(buyinRuntimePath(), 'scripts', 'buyin-browser-login.py'), '--profile', profile],
+      [join(buyinRuntimePath(), 'scripts', 'buyin-browser-login.py'), '--profile', profile, '--site', site],
       { windowsHide: true, shell: false, detached: process.platform !== 'win32', env: { ...process.env, PYTHONUTF8: '1' } });
   } catch (error) {
     await rm(profile, { recursive: true, force: true });
@@ -77,7 +77,7 @@ async function startDriver(onMessage: (message: Message) => void, onExit: () => 
 export class BuyinBrowserLogins {
   private sessions = new Map<string, Session>();
   private timer: ReturnType<typeof setInterval>;
-  constructor(private driverFactory = startDriver, private now = Date.now) {
+  constructor(private driverFactory = startDriver, private now = Date.now, private site: 'buyin' | 'douyin' = 'buyin') {
     this.timer = setInterval(() => { void this.sweep().catch(() => undefined); }, 15_000);
     this.timer.unref();
   }
@@ -111,7 +111,8 @@ export class BuyinBrowserLogins {
     if (current && this.now() - current.lastCommand < 5000) throw new HttpError(429, 'BUYIN_LOGIN_RETRY_LIMIT', '请稍等几秒后重试登录');
     if (current) { await this.remove(current); return this.start(workspaceId, actorId); }
     if (this.sessions.size >= 5) throw new HttpError(429, 'BUYIN_LOGIN_LIMIT', '登录会话较多，请稍后重试');
-    if (process.env.BUYIN_COLLECTOR_ENABLED?.trim().toLowerCase() !== 'true') throw new HttpError(503, 'BUYIN_COLLECTOR_DISABLED', '服务器采集器尚未启用');
+    if (this.site === 'buyin' && process.env.BUYIN_COLLECTOR_ENABLED?.trim().toLowerCase() !== 'true') throw new HttpError(503, 'BUYIN_COLLECTOR_DISABLED', '服务器采集器尚未启用');
+    if (this.site === 'douyin' && process.env.ENABLE_VIDEO_DOWNLOADS === 'false') throw new HttpError(503, 'VIDEO_DOWNLOAD_DISABLED', '原视频下载服务尚未启用');
     const session: Session = { id: randomUUID(), workspaceId, actorId, state: 'starting', busy: false, expires: this.now() + 10 * 60_000, lastCommand: this.now() - 250 };
     this.sessions.set(key, session);
     session.opening = this.driverFactory(message => {
@@ -127,11 +128,11 @@ export class BuyinBrowserLogins {
       if (message.type === 'state' && message.status === 'ready' && session.endpoint) {
         session.state = 'ready'; session.image = undefined; session.expires = this.now() + 60 * 60_000;
       }
-      if (message.type === 'error') { session.state = 'failed'; session.image = undefined; session.error = '百应登录浏览器不可用，请重试；若持续失败，请联系运维检查 Chrome 和采集环境'; }
+      if (message.type === 'error') { session.state = 'failed'; session.image = undefined; session.error = '登录浏览器不可用，请重试；若持续失败，请联系运维检查 Chrome 和采集环境'; }
     }, () => {
-      if (this.sessions.get(key) === session) { session.state = 'failed'; session.image = undefined; session.error = '百应登录会话已关闭，请重新扫码'; }
+      if (this.sessions.get(key) === session) { session.state = 'failed'; session.image = undefined; session.error = '登录会话已关闭，请重新扫码'; }
     }).then(driver => { session.driver = driver; }).catch(() => {
-      session.state = 'failed'; session.error = '无法启动百应登录浏览器，请检查服务器采集环境';
+      session.state = 'failed'; session.error = '无法启动登录浏览器，请检查服务器浏览器环境';
     });
     return this.view(session);
   }
@@ -167,6 +168,16 @@ export class BuyinBrowserLogins {
     session.busy = true;
     return { endpoint: session.endpoint, release: () => { session.busy = false; session.expires = this.now() + 60 * 60_000; } };
   }
+  available() {
+    return [...this.sessions.values()].filter(s => s.state === 'ready' && !s.busy && s.expires > this.now())
+      .map(s => ({workspaceId: s.workspaceId, actorId: s.actorId}));
+  }
+  requireInteraction(workspaceId: string, actorId: string, videoId: string) {
+    const session = this.sessions.get(this.key(workspaceId, actorId));
+    if (!session || !/^\d+$/.test(videoId)) return;
+    session.state = 'waiting'; session.image = undefined; session.expires = this.now() + 10 * 60_000;
+    session.driver?.send({type: 'challenge', videoId});
+  }
   async close() {
     clearInterval(this.timer);
     await Promise.all([...this.sessions.values()].map(s => this.remove(s)));
@@ -174,20 +185,21 @@ export class BuyinBrowserLogins {
 }
 
 export const buyinBrowserLogins = new BuyinBrowserLogins();
+export const videoBrowserLogins = new BuyinBrowserLogins((message, exit) => startDriver(message, exit, 'douyin'), Date.now, 'douyin');
 
-export async function registerBuyinBrowserLoginRoutes(app: FastifyInstance, manager = buyinBrowserLogins) {
+export async function registerBuyinBrowserLoginRoutes(app: FastifyInstance, manager = buyinBrowserLogins, prefix = '/api/v1/buyin-browser-login') {
   app.addHook('onClose', async () => { await manager.close(); });
-  app.get('/api/v1/buyin-browser-login', async (request, reply) => {
+  app.get(prefix, async (request, reply) => {
     const user = await workspaceUser(request, ['platform_admin']);
     reply.header('Cache-Control', 'private, no-store').header('Referrer-Policy', 'no-referrer');
     return ok(request, await manager.get(user.workspaceId, user.id));
   });
-  app.post('/api/v1/buyin-browser-login', async (request, reply) => {
+  app.post(prefix, async (request, reply) => {
     const user = await workspaceUser(request, ['platform_admin']);
     reply.header('Cache-Control', 'private, no-store');
     return ok(request, await manager.start(user.workspaceId, user.id));
   });
-  app.post<{ Body: Command & { id: string } }>('/api/v1/buyin-browser-login/command', {
+  app.post<{ Body: Command & { id: string } }>(`${prefix}/command`, {
     schema: { body: { oneOf: [
       { type: 'object', additionalProperties: false, required: ['id', 'type'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'refresh' } } },
       { type: 'object', additionalProperties: false, required: ['id', 'type', 'x', 'y'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'click' }, x: { type: 'number', minimum: 0, exclusiveMaximum: 1440 }, y: { type: 'number', minimum: 0, exclusiveMaximum: 900 } } },
@@ -199,7 +211,7 @@ export async function registerBuyinBrowserLoginRoutes(app: FastifyInstance, mana
     reply.header('Cache-Control', 'private, no-store');
     return ok(request, await manager.command(user.workspaceId, user.id, request.body.id, request.body));
   });
-  app.delete<{ Querystring: { id: string } }>('/api/v1/buyin-browser-login', {
+  app.delete<{ Querystring: { id: string } }>(prefix, {
     schema: { querystring: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } } },
   }, async (request, reply) => {
     const user = await workspaceUser(request, ['platform_admin']);

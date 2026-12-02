@@ -17,7 +17,7 @@ import { storageOperationError } from '../infrastructure/storage-errors.js';
 import { pauseStalledDownloads, refreshDownloadLifecycle } from './video-download-lifecycle.js';
 import { resolveResourceAsset } from './resource-reuse.js';
 
-type Source = { id:string; productId:string; sourceUrl:string; title:string; creatorName?:string; platform?:string; views?:number; conversionRate?:number; productName?:string; categoryPath?:string; productUrl?:string; assetId?:string; sharedWorkspaceId?:string; sharedMaterialId?:string; attachToSource?:boolean; storageReuse?:'shared_reference'|'workspace_existing' };
+type Source = { id:string; productId:string; sourceUrl:string; title:string; creatorName?:string; platform?:string; views?:number; conversionRate?:number; productName?:string; categoryPath?:string; productUrl?:string; assetId?:string; sharedWorkspaceId?:string; sharedMaterialId?:string; attachToSource?:boolean; autoArchive?:boolean; storageReuse?:'shared_reference'|'workspace_existing' };
 export type DownloadJob = {id:string;batchId:string;workspaceId:string;sourceId:string;sourceUrl:string;downloadUrl:string|null;productId:string;title:string;mode:'direct'|'browser'|'resolve';status:string;attempts:number;error:string|null;materialId:string|null;leaseToken:string|null;sourceMetadata:Source;objectKey:string|null;bucket:string|null};
 const fields = `id,batch_id AS "batchId",workspace_id AS "workspaceId",source_id AS "sourceId",source_url AS "sourceUrl",download_url AS "downloadUrl",product_id AS "productId",source_metadata->>'title' AS title,mode,status,attempts,error_message AS error,result_material_id AS "materialId",lease_token AS "leaseToken",source_metadata AS "sourceMetadata",object_key AS "objectKey",bucket`;
 const storage=getObjectStorage();
@@ -170,6 +170,11 @@ export async function getDownloadBatch(workspaceId:string,userId:string,batchId:
  await refreshDownloadLifecycle(workspaceId,userId);
  const batch=await query<{id:string;selection:{sourceIds:string[];productIds:string[];pausedAt?:string};createdAt:string}>(`SELECT id,selection,created_at AS "createdAt" FROM video_download_batches WHERE workspace_id=$1 AND created_by=$2 AND id=$3`,[workspaceId,userId,batchId]);
  if(!batch?.rowCount)throw new HttpError(404,'DOWNLOAD_BATCH_NOT_FOUND');
+ if((batch.rows[0].selection as {purpose?:string}).purpose==='buyin-auto-archive'){
+  const admin=await query(`SELECT 1 FROM platform_administrators pa JOIN memberships m ON m.user_id=pa.user_id
+   WHERE pa.user_id=$1 AND m.workspace_id=$2 AND m.role='platform_admin' AND m.status='active'`,[userId,workspaceId]);
+  if(!admin?.rowCount)throw new HttpError(403,'FORBIDDEN');
+ }
  // A crashed worker must not leave the UI believing a lease is still active.
  await query("UPDATE video_download_jobs SET status='failed',error_message='\u4e0b\u8f7d\u6267\u884c\u4e2d\u65ad\u6216\u8d85\u65f6\uff0c\u8bf7\u91cd\u8bd5',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE workspace_id=$1 AND batch_id=$2 AND status IN ('downloading','uploading','verifying') AND lease_until<now()",[workspaceId,batchId]);
  const jobs=(await query<DownloadJob>(`SELECT ${fields} FROM video_download_jobs WHERE workspace_id=$1 AND batch_id=$2 ORDER BY ordinal`,[workspaceId,batchId]))?.rows??[];
@@ -260,11 +265,12 @@ export async function claimDownloadJob(mode:'direct'|'browser'|'resolve',workspa
  return withTransaction(async client=>{
   await pauseStalledDownloads(client,workspaceId);
   // Expired workers never retain ownership. Their old callbacks are rejected by lease token.
-  await client.query("UPDATE video_download_jobs SET status='failed',error_message='下载执行中断或超时，请重试',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE status IN ('downloading','uploading','verifying') AND lease_until<now() AND ($1::uuid IS NULL OR workspace_id=$1)",[workspaceId??null]);
+  await client.query("UPDATE video_download_jobs SET status='failed',error_message='下载执行中断或超时，请重试',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE status IN ('downloading','uploading','verifying') AND lease_until<now() AND ($1::uuid IS NULL OR workspace_id=$1) AND NOT EXISTS (SELECT 1 FROM video_download_batches b WHERE b.id=video_download_jobs.batch_id AND b.selection->>'purpose'='buyin-auto-archive')",[workspaceId??null]);
   // Manual preview uploads must not race the background downloader for the same job.
   const batch=await client.query<{id:string}>(`SELECT b.id FROM video_download_batches b WHERE
    ($3::uuid IS NULL OR b.workspace_id=$3) AND b.selection->>'pausedAt' IS NULL
    AND COALESCE(b.selection->>'purpose','selection')<>'preview-upload'
+   AND COALESCE(b.selection->>'purpose','selection')<>'buyin-auto-archive'
    AND EXISTS (SELECT 1 FROM video_download_jobs j WHERE j.batch_id=b.id AND j.mode=$1 AND j.status=$2)
    ORDER BY b.created_at,b.id FOR UPDATE OF b SKIP LOCKED LIMIT 1`,[mode,mode==='browser'?'awaiting_rpa':'queued',workspaceId??null]);
   if(!batch.rows[0])return;
@@ -275,8 +281,8 @@ export async function claimDownloadJob(mode:'direct'|'browser'|'resolve',workspa
   return {...job,leaseToken:token,status:'downloading',attempts:job.attempts+1};
  });
 }
-export async function failDownloadJob(jobId:string,token:string,message:string){
- await query("UPDATE video_download_jobs SET status='failed',error_message=$3,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1 AND lease_token=$2 AND status IN ('downloading','uploading','verifying')",[jobId,token,message.slice(0,1000)]);
+export async function failDownloadJob(jobId:string,token:string,message:string,retainLease=false){
+ await query("UPDATE video_download_jobs SET status='failed',error_message=$3,lease_token=CASE WHEN $4 THEN lease_token ELSE NULL END,lease_until=CASE WHEN $4 THEN lease_until ELSE NULL END,updated_at=now() WHERE id=$1 AND lease_token=$2 AND status IN ('downloading','uploading','verifying')",[jobId,token,message.slice(0,1000),retainLease]);
 }
 
 /** All download methods and manual uploads share the same ingestion boundary. */
@@ -333,7 +339,7 @@ export async function ingestDownloadBuffer(job:DownloadJob,buffer:Buffer,attachT
  }catch(error){
   if(published)await storage.deleteObject(published.bucket,published.objectKey);
    if(publishedPoster)await storage.deleteObject(publishedPoster.bucket,publishedPoster.objectKey);
-  await failDownloadJob(job.id,token,error instanceof Error?error.message:'下载文件校验失败');throw error;
+  await failDownloadJob(job.id,token,error instanceof Error?error.message:'下载文件校验失败',job.sourceMetadata.autoArchive===true);throw error;
  }
 }
 

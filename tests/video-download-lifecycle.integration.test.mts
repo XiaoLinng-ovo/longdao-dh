@@ -23,6 +23,7 @@ test('download lifecycle uses isolated fixtures without storage writes or worker
     for (const id of [workspaceId,otherWorkspace]) await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [id,organizationId,'Isolated fixture']);
     for (const id of [userId,otherUser]) {
       await query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [id,id+'@test.invalid','Lifecycle fixture']);
+      await query('INSERT INTO platform_administrators(user_id) VALUES($1)', [id]);
       for (const space of [workspaceId,otherWorkspace]) await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'platform_admin')", [id,space]);
     }
     await query('INSERT INTO products(id,workspace_id,title) VALUES($1,$2,$3)', [productId,workspaceId,'Lifecycle product']);

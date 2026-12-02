@@ -12,11 +12,13 @@ export type BrowserLoginApi = {
   cancel(id: string): Promise<BuyinBrowserLogin>;
 };
 
-function LoginDialog({ login, busy, error, onClose, command }: {
+function LoginDialog({ login, busy, error, onClose, command, kind = 'buyin' }: {
   login?: BuyinBrowserLogin; busy: boolean; error: string; onClose(): void;
+  kind?: 'buyin' | 'video';
   command(value: BuyinBrowserLoginCommand): Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const label = kind === 'video' ? '原视频' : '百应';
   const screen = useRef<HTMLDivElement>(null);
   const [text, setText] = useState('');
   const pointer = useRef<{ x: number; y: number } | undefined>(undefined);
@@ -36,12 +38,12 @@ function LoginDialog({ login, busy, error, onClose, command }: {
     window.addEventListener('resize', align);
     return () => { observer?.disconnect(); window.removeEventListener('resize', align); };
   }, [hasImage]);
-  return createPortal(<dialog className="buyin-login-dialog" ref={dialog} aria-labelledby="buyin-login-title"
+  return createPortal(<dialog className="buyin-login-dialog" ref={dialog} aria-labelledby={`${kind}-login-title`}
     onCancel={event => { event.preventDefault(); onClose(); }}>
-    <header><h3 id="buyin-login-title">百应扫码登录</h3><button className="icon-btn" type="button" title="关闭" aria-label="关闭百应登录" onClick={onClose}><X size={18} /></button></header>
+    <header><h3 id={`${kind}-login-title`}>{label}扫码登录</h3><button className="icon-btn" type="button" title="关闭" aria-label={`关闭${label}登录`} onClick={onClose}><X size={18} /></button></header>
     <div ref={screen} className="buyin-login-screen" aria-busy={busy || login?.status === 'starting'}>
-      {login?.status === 'ready' ? <p role="status">百应已登录，可关闭此窗口并开始采集</p>
-        : login?.image ? <img src={login.image} alt="百应登录页面" draggable={false} onLoad={event => {
+      {login?.status === 'ready' ? <p role="status">{kind === 'video' ? '原视频账号已连接，后台将继续入库' : '百应已登录，可关闭此窗口并开始采集'}</p>
+        : login?.image ? <img src={login.image} alt={`${label}登录页面`} draggable={false} onLoad={event => {
           const parent = event.currentTarget.parentElement;
           if (parent) parent.scrollLeft = parent.scrollWidth - parent.clientWidth;
         }} onPointerDown={event => {
@@ -59,7 +61,7 @@ function LoginDialog({ login, busy, error, onClose, command }: {
           void command(start && Math.hypot(x - start.x, y - start.y) > 5
             ? { type: 'drag', x: start.x, y: start.y, endX: x, endY: y }
             : { type: 'click', x, y });
-        }} /> : <p role="status">{login?.status === 'failed' ? '登录会话不可用' : '正在打开百应登录页…'}</p>}
+        }} /> : <p role="status">{login?.status === 'failed' ? '登录会话不可用' : `正在打开${label}登录页…`}</p>}
     </div>
     {(error || login?.error) && <p className="error" role="alert">{error || login?.error}</p>}
     <footer>
@@ -73,9 +75,11 @@ function LoginDialog({ login, busy, error, onClose, command }: {
   </dialog>, document.body);
 }
 
-export function BuyinBrowserLoginPanel({ role, api: injectedApi }: { role?: string | null; api?: BrowserLoginApi }) {
+export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' }: { role?: string | null; api?: BrowserLoginApi; kind?: 'buyin' | 'video' }) {
   const allowed = role === 'platform_admin';
-  const api = injectedApi ?? (apiClient as typeof apiClient & { buyinBrowserLogin?: BrowserLoginApi }).buyinBrowserLogin;
+  const label = kind === 'video' ? '原视频' : '百应';
+  const clients = apiClient as typeof apiClient & { buyinBrowserLogin?: BrowserLoginApi; videoBrowserLogin?: BrowserLoginApi };
+  const api = injectedApi ?? (kind === 'video' ? clients.videoBrowserLogin : clients.buyinBrowserLogin);
   const [login, setLogin] = useState<BuyinBrowserLogin>();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -92,13 +96,13 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi }: { role?: stri
       pending = true;
       const attempt = sequence.current;
       try { const value = await api.get(); if (alive.current && attempt === sequence.current) { setLogin(value); setError(''); } }
-      catch { if (alive.current && attempt === sequence.current) setError('百应登录状态读取失败，请重试'); }
+      catch { if (alive.current && attempt === sequence.current) setError(`${label}登录状态读取失败，请重试`); }
       finally { pending = false; }
     };
     void load();
     const timer = setInterval(() => void load(), open ? 2000 : 15000);
     return () => { alive.current = false; sequence.current++; clearInterval(timer); };
-  }, [allowed, api, open]);
+  }, [allowed, api, open, label]);
   if (!allowed || !api) return null;
   const perform = async (action: () => Promise<BuyinBrowserLogin | void>) => {
     sequence.current++; actionPending.current = true; setBusy(true); setError('');
@@ -111,14 +115,14 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi }: { role?: stri
     await perform(async () => { await api.command(login.id, value); });
   };
   const ready = login?.status === 'ready';
-  return <section className="buyin-browser-login" aria-label="采集器百应登录">
-    <span className={`status ${ready ? 'green' : ''}`}>{ready ? '采集账号已登录' : login?.status === 'waiting' ? '等待百应扫码' : '采集账号未登录'}</span>
+  return <section className="buyin-browser-login" aria-label={kind === 'video' ? '原视频登录' : '采集器百应登录'}>
+    <span className={`status ${ready ? 'green' : ''}`}>{kind === 'video' ? ready ? '原视频已连接' : login?.status === 'waiting' ? '原视频待登录或验证' : '原视频未连接' : ready ? '采集账号已登录' : login?.status === 'waiting' ? '等待百应扫码' : '采集账号未登录'}</span>
     <button className="btn outline" type="button" disabled={busy || login?.busy} onClick={() => {
       setOpen(true);
       if (!login || ['disconnected', 'failed'].includes(login.status)) void perform(() => api.start());
-    }}><LogIn size={16} />{ready ? '查看登录' : '登录百应'}</button>
-    {login?.id && <button className="icon-btn" type="button" title="退出百应登录" aria-label="退出百应登录" disabled={busy || login.busy} onClick={() => void perform(() => api.cancel(login.id))}><LogOut size={16} /></button>}
+    }}><LogIn size={16} />{ready ? `查看${kind === 'video' ? '原视频' : ''}登录` : `登录${label}`}</button>
+    {login?.id && <button className="icon-btn" type="button" title={`退出${label}登录`} aria-label={`退出${label}登录`} disabled={busy || login.busy} onClick={() => void perform(() => api.cancel(login.id))}><LogOut size={16} /></button>}
     {error && !open && <span className="error" role="alert">{error}</span>}
-    {open && <LoginDialog login={login} busy={busy} error={error} command={command} onClose={() => setOpen(false)} />}
+    {open && <LoginDialog kind={kind} login={login} busy={busy} error={error} command={command} onClose={() => setOpen(false)} />}
   </section>;
 }

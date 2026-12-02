@@ -12,7 +12,7 @@ from playwright.async_api import async_playwright
 LOGIN_URL = "https://buyin.jinritemai.com/mpa/account/login?type=24"
 VERIFY_URL = "https://buyin.jinritemai.com/dashboard/inspiration-center/hot-video?category_id=4&level=3&time_range_id=3&sort_options=2"
 WIDTH, HEIGHT = 1440, 900
-LOGIN_HOSTS = {"buyin.jinritemai.com", "sso.douyin.com", "sso.jinritemai.com", "www.douyin.com", "open.douyin.com", "verify.snssdk.com"}
+LOGIN_HOSTS = {"buyin.jinritemai.com", "sso.douyin.com", "passport.douyin.com", "sso.jinritemai.com", "www.douyin.com", "open.douyin.com", "verify.snssdk.com"}
 
 
 def emit(value):
@@ -29,7 +29,9 @@ def authenticated_url(url):
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", required=True)
+    parser.add_argument("--site", choices=("buyin", "douyin"), default="buyin")
     args = parser.parse_args()
+    login_url = LOGIN_URL if args.site == "buyin" else "https://www.douyin.com/"
     queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
 
@@ -57,12 +59,13 @@ async def main():
             page = context.pages[0] if context.pages else await context.new_page()
             page.on("dialog", lambda dialog: dialog.dismiss())
             try:
-                await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
+                await page.goto(login_url, wait_until="domcontentloaded", timeout=60000)
             except Exception:
                 emit({"type": "error", "code": "BUYIN_LOGIN_PAGE_UNAVAILABLE"})
                 return
             authenticated = False
             verifying = False
+            challenge = False
             while True:
                 if page.is_closed():
                     emit({"type": "error", "code": "BUYIN_LOGIN_BROWSER_CLOSED"})
@@ -70,7 +73,16 @@ async def main():
                 if not authenticated:
                     # Do not infer login from a dashboard-shaped URL alone: require
                     # the protected page to survive navigation and render content.
-                    if authenticated_url(page.url):
+                    if args.site == "douyin":
+                        body = await page.locator("body").inner_text(timeout=3000)
+                        # Cookies stay in the private browser. Their presence alone
+                        # does not attest media access; the downloader validates it.
+                        cookies = await context.cookies("https://www.douyin.com/")
+                        logged_in = any(c["name"] in ("sessionid", "sessionid_ss") and c["value"] for c in cookies)
+                        blocked = any(text in body for text in ("请完成验证", "拖动滑块", "验证后继续访问", "访问过于频繁", "安全验证"))
+                        playable = await page.locator("video").evaluate_all("videos => videos.some(v => v.readyState > 0 && v.currentSrc)")
+                        authenticated = urlparse(page.url).hostname == "www.douyin.com" and logged_in and not blocked and (not challenge or playable)
+                    elif authenticated_url(page.url):
                         try:
                             if not verifying:
                                 await page.goto(VERIFY_URL, wait_until="domcontentloaded", timeout=20000)
@@ -100,13 +112,21 @@ async def main():
                     continue
                 if command.get("type") == "close":
                     return
+                if command.get("type") == "challenge" and args.site == "douyin":
+                    video_id = command.get("videoId", "")
+                    if isinstance(video_id, str) and video_id.isdigit() and len(video_id) <= 25:
+                        authenticated = False
+                        challenge = True
+                        login_url = "https://www.douyin.com/video/" + video_id
+                        await page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
+                    continue
                 if authenticated:
                     continue
                 if urlparse(page.url).hostname not in LOGIN_HOSTS:
                     continue
                 try:
                     if command.get("type") == "refresh":
-                        await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
+                        await page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
                     elif command.get("type") == "click":
                         x, y = command.get("x"), command.get("y")
                         if isinstance(x, (int, float)) and isinstance(y, (int, float)) and 0 <= x < WIDTH and 0 <= y < HEIGHT:

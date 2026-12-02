@@ -37,7 +37,7 @@ function normalizePath(url: string) {
 
 export async function idempotencyPreHandler(request: FastifyRequest, reply: FastifyReply) {
   // Interactive login sessions must reauthenticate and must never persist screenshots.
-  if (request.url.split('?')[0].match(/^\/api\/v1\/buyin-browser-login(?:\/|$)/)) return;
+  if (request.url.split('?')[0].match(/^\/api\/v1\/(?:buyin|video)-browser-login(?:\/|$)/)) return;
   if (/^\/api\/v1\/buyin-collections(?:\/|$)/.test(request.url.split('?')[0])) await workspaceUser(request, ['platform_admin']);
   // Private binary reads must authenticate afresh, never replay a stored JSON response after revocation.
   if (request.method==='POST' && request.routeOptions.url==='/api/v1/fission-pipeline/output-candidates/:id/preview') return;
