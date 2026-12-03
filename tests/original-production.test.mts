@@ -208,5 +208,3 @@ test('real HTTP video request forwards the prefix, layout, current actions and s
     assert.ok(sent.every(prompt => prompt.startsWith('[全局视觉锚点] ') && prompt.includes('[环境布局] ') && prompt.endsWith(productionVideoSuffix)));
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
-
-

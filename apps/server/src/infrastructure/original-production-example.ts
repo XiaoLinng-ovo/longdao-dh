@@ -26,4 +26,3 @@ export function originalProductionExample(shots: OriginalShot[], brief: ProductB
     continuityContracts: shots.slice(1).map(() => ({})),
   };
 }
-

@@ -28,4 +28,3 @@ Product fact references, timeline gaps/overlaps, missing core environment layout
 ## Verification
 
 Regression tests cover generation schema and retry feedback, save/parse round trips, native/silent prompt prefixes and suffixes, local HTTP adapter forwarding, nested continuity omissions, scene/person changes and retained core validation. No paid model calls or production task reruns are part of this change.
-

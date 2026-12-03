@@ -189,4 +189,3 @@ export function sanitizeContinuityContracts(value: unknown, bible: CreativeBible
   }
   return contracts;
 }
-
