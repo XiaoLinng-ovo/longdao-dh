@@ -35,3 +35,23 @@ export function validateScriptGuidance(value: Record<string, unknown>): ScriptGu
   }
   return result;
 }
+
+/** Advisory text cannot invalidate an otherwise executable original-video plan. */
+export function sanitizeShotGuidance(value: Record<string, unknown>): ShotGuidance {
+  return Object.fromEntries(['logicStage', 'analysis', 'subtitle', 'camera', 'transition', 'soundEffect', 'action', 'performance', 'delivery', 'music']
+    .filter(key => typeof value[key] === 'string').map(key => [key, (value[key] as string).trim()]));
+}
+
+export function sanitizeScriptGuidance(value: Record<string, unknown>): ScriptGuidance {
+  const result: ScriptGuidance = {};
+  for (const key of ['musicSuggestion', 'performanceDirection'] as const)
+    if (typeof value[key] === 'string') result[key] = value[key].trim();
+  for (const key of ['logicSteps', 'productionTips'] as const) {
+    const items = Array.isArray(value[key]) ? value[key] : [];
+    const valid = items.flatMap<LogicStep | ProductionTip>(item => {
+      try { return validateScriptGuidance({ [key]: [item] })[key] ?? []; } catch { return []; }
+    });
+    if (valid.length) Object.assign(result, { [key]: valid });
+  }
+  return result;
+}

@@ -4,7 +4,7 @@ import { recreationOptions, recreationOptionsKey, recreationOutputSize, recreati
 import { recreationSnapshot, assertRecreationSnapshot } from '../apps/server/src/infrastructure/recreation-policy.ts';
 import { remixSubtitles } from '../apps/server/src/infrastructure/source-remix.ts';
 import { generateOriginalPlans } from '../apps/server/src/workers/original-plans.ts';
-import { validateOriginalPlan } from '../apps/server/src/infrastructure/original-plan.ts';
+import { originalPrompt, validateOriginalPlan } from '../apps/server/src/infrastructure/original-plan.ts';
 const options=defaultRecreationOptions({durationSeconds:5,size:'720x1280'});
 test('English script budgets use words while legacy Chinese budgets stay unchanged',()=>{
   const brief={name:'Cup',facts:['500ml'],appearance:'White cup',prohibitedClaims:'',imageAssetIds:[]};
@@ -65,7 +65,7 @@ test('subtitles preserve legacy style, cover all CJK chunks and adapt platform s
 test('actual script provider receives selected platform, ratio, language and muted constraints',async()=>{
   let calls=0;
   const selected={...options,aspectRatio:'1:1',language:'en-US',voiceover:false,targetPlatform:'tiktok'};
-  const provider={generate:async(input:any)=>{calls++;const data=JSON.parse(input.parameters.userPrompt);assert.deepEqual(data.deliverySettings,{durationSeconds:5,aspectRatio:'1:1',targetPlatform:'tiktok',language:'en-US',voiceover:false});assert.match(data.deliveryInstruction,/关闭配音/);assert.match(data.deliveryInstruction,/不得绘制或猜测商标/);return {status:'succeeded' as const,outputReferences:{structured:{title:'Cup',shots:[]}}};}};
+  const provider={generate:async(input:any)=>{calls++;const data=JSON.parse(input.parameters.userPrompt);assert.deepEqual(data.deliverySettings,{durationSeconds:5,aspectRatio:'1:1',targetPlatform:'tiktok',language:'en-US',voiceover:false});assert.match(data.deliveryInstruction,/关闭配音/);assert.match(data.deliveryInstruction,/不得绘制或猜测商标/);const example=JSON.parse(originalPrompt('storyboard',input.parameters).userPrompt).requiredOutput;delete example.adaptation;example.shots.forEach((shot:any)=>{shot.voiceover='';});return {status:'succeeded' as const,outputReferences:{structured:example}};}};
   await generateOriginalPlans(provider as any,{taskType:'storyboard',parameters:{recreationOptions:selected,durationSeconds:5,creativeMethod:{hookPattern:'Question',pacing:'Fast',demonstration:'Details',conversion:'Specifications',reusableTechniques:['Close ups'],avoidCopying:['Original creator']},productBrief:{name:'Cup',facts:['500ml'],appearance:'White cup',prohibitedClaims:'',imageAssetIds:[]}}} as any,1);
   assert.equal(calls,1);
 });

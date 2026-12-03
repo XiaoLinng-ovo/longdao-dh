@@ -55,6 +55,10 @@ const units = [
   'tests/fission-adaptation-summary.test.mts', 'tests/fission-reference.test.mts',
   'tests/fission-facts.test.mts', 'tests/fission-product-reference.test.mts', 'tests/billing.test.mts',
   'tests/original-storage-preflight.test.mts',
+  'tests/seedance-official-policy.test.mts', 'tests/video-duration-policy.test.mts',
+  'tests/original-production.test.mts', 'tests/original-production-draft.test.mts',
+  'tests/storyboard-edit-sync.test.mts',
+  'tests/original-generation-clips.test.mts', 'tests/original-media-timing-policy.test.mts',
   'tests/original-native-timing.test.mts', 'tests/original-native-audio.test.mts', 'tests/original-timing.test.mts',
   'tests/original-audio-integrity.test.mts', 'tests/original-assembly-integrity.test.mts',
   'tests/original-boundary-frames.test.mts', 'tests/original-media-cancellation.test.mts', 'tests/task-failure-logs.test.mts',
@@ -67,6 +71,7 @@ const integrations = [
   'tests/fission-batches-render.integration.test.mts', 'tests/billing.integration.test.mts',
   'tests/original-shot-recovery.integration.test.mts', 'tests/original-native-storyboard.integration.test.mts',
   'tests/original-shot-duration.integration.test.mts', 'tests/original-boundary-checkpoint.integration.test.mts',
+  'tests/original-generation-clips.integration.test.mts', 'tests/original-fast-cut.integration.test.mts',
 ];
 
 export async function verify() {

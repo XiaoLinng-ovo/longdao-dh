@@ -59,10 +59,10 @@ test('rejects invalid timing inputs and overflow including fractional frame roun
   for (const startFrame of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(() => planOriginalTiming({ ...valid, startFrame }));
   }
-  for (const requestedDurationSeconds of [0, 0.49, 24.01, NaN, Infinity]) {
+  for (const requestedDurationSeconds of [0, 0.49, 30.01, NaN, Infinity]) {
     assert.throws(() => planOriginalTiming({ ...valid, requestedDurationSeconds }));
   }
-  for (const speechDurationSeconds of [0, 0.29, 24.01, NaN, Infinity]) {
+  for (const speechDurationSeconds of [0, 0.29, 31.01, NaN, Infinity]) {
     assert.throws(() => planOriginalTiming({ ...valid, speechDurationSeconds }));
   }
   assert.equal(planOriginalTiming({ ...valid, startFrame: 176 * 24 }).outputEndSeconds, 180);

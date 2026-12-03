@@ -67,7 +67,7 @@ test('a single decoded frame has the same first and last endpoint', { timeout: 3
 
 test('invalid, remote-playlist and wrong-duration inputs never produce boundary manifests', { timeout: 30000 }, async () => {
   await assert.rejects(() => extractOriginalBoundaryFrames(Buffer.alloc(0), 4), /为空/);
-  await assert.rejects(() => extractOriginalBoundaryFrames(Buffer.from('bad'), 13), /1 至 12/);
+  await assert.rejects(() => extractOriginalBoundaryFrames(Buffer.from('bad'), 31), /模型范围/);
   await assert.rejects(() => extractOriginalBoundaryFrames(Buffer.from('not-video'), 4), /处理失败/);
   await assert.rejects(() => extractOriginalBoundaryFrames(Buffer.from('#EXTM3U\nhttps://example.invalid/private'), 4), /处理失败/);
   await assert.rejects(() => extractOriginalBoundaryFrames(boundaryFixture(), 5), /请求 5 秒，实际 4 秒/);

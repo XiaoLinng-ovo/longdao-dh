@@ -46,7 +46,7 @@ test('all variants are preflighted before any paid shots start', () => {
   assert.throws(() => assertVideoPlanDurations([{ shots: [{ durationSeconds: 3 }, { durationSeconds: 2 }] }], 'seedance-2.0-mini', new Set(['1:1'])), /第 1 版第 2 个镜头/);
 });
 
-test('Seedance validates exact gateway limits while storyboard shots retain their 12-second cap', () => {
+test('Seedance storyboard durations use the full official model range', () => {
   for (const model of ['seedance-2.0', 'seedance-2.0-mini']) {
     assert.deepEqual(videoClipDurations(model), Array.from({ length: 12 }, (_, i) => i + 4));
     assert.equal(exactVideoClipSeconds(15, model), 15);
@@ -62,7 +62,7 @@ test('Seedance validates exact gateway limits while storyboard shots retain thei
     creativeMethod: { hookPattern: 'Question', pacing: 'Quick', demonstration: 'Close-up', conversion: 'Details', reusableTechniques: ['Question'], avoidCopying: ['New scene'] },
     durationSeconds: 15, videoGenerationModel: 'seedance-2.0-mini',
   }).userPrompt);
-  assert.deepEqual(prompt.videoGeneration.allowedShotDurations, [4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(prompt.videoGeneration.allowedShotDurations, Array.from({ length: 12 }, (_, i) => i + 4));
   assert.ok(prompt.videoGeneration.allowedShotDurations.includes(prompt.requiredOutput.shots[0].durationSeconds));
 });
 

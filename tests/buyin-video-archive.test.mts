@@ -5,6 +5,7 @@ import { processNextBuyinArchive, startBuyinArchiveWorker } from '../apps/server
 import { VideoBrowserInteractionRequired } from '../apps/server/src/modules/buyin-video-downloader.js';
 import type { DownloadJob } from '../apps/server/src/modules/video-download-service.js';
 import { StorageOperationError } from '../apps/server/src/infrastructure/storage-errors.js';
+import { BuyinMediaEnvironmentError } from '../apps/server/src/infrastructure/buyin-python-media.js';
 
 const job = {id: 'job', workspaceId: 'workspace', sourceUrl: 'https://www.douyin.com/video/123456', leaseToken: 'token', attempts: 1} as DownloadJob;
 async function fixture() {
@@ -90,6 +91,17 @@ test('a storage outage during ingestion preserves the video retry budget', async
     f.deps.ingest = async () => {throw new StorageOperationError('STORAGE_UNAVAILABLE', 'storage unavailable', undefined);};
     await processNextBuyinArchive(f.deps);
     assert.equal((f.released[0] as unknown[])[3], true);
+    assert.equal(f.logins.available().length, 1);
+  } finally {await f.logins.close();}
+});
+
+test('missing Python download dependencies preserve the retry budget', async () => {
+  const f = await fixture();
+  try {
+    f.deps.download = async () => {throw new BuyinMediaEnvironmentError('httpx missing');};
+    await processNextBuyinArchive(f.deps);
+    assert.equal((f.released[0] as unknown[])[3], true);
+    assert.equal(f.ingested.length, 0);
     assert.equal(f.logins.available().length, 1);
   } finally {await f.logins.close();}
 });

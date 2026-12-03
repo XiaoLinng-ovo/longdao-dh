@@ -1,7 +1,9 @@
+import { mediaTimingPolicyVersion, reportedMediaSeconds, MEDIA_SHOT_TOLERANCE_SECONDS, type MediaTimingPolicyVersion } from '../original-media-timing-policy.js';
 import { randomUUID } from 'node:crypto';
 import { assertFissionVideoRequest } from '../../modules/fission-video-spend-dispatch.js';
 import type { VideoSettings } from '../../modules/fission-original.js';
 import { exactVideoClipSeconds } from './video-duration.js';
+import { MAX_DECODED_VIDEO_CLIP_SECONDS } from './seedance-capabilities.js';
 import { assertVideoFrameConstraints, type VideoFrameConstraints } from './video-capabilities.js';
 import { isRejectedVideoSubmission } from './video-submission.js';
 import { validateSeedanceReference, videoRequestSpec } from './video-request.js';
@@ -11,6 +13,8 @@ import { videoQuoteEvidence, type VideoQuoteEvidence } from './video-quote-evide
 export type VideoConfig = VideoSettings & { baseUrl: string; apiKey: string; identity?: AiSourceIdentity; beforeRequest?: (stage?: Stage) => Promise<void> };
 export type VideoJob = { id: string; status: string; progress?: number; seconds?: string | number;
   error?: { code?: string; message: string; upstreamRequestId?: string } };
+export type VideoDurationEvidence = { version: 2; requestedSeconds: number; reportedMinSeconds: number | null;
+  reportedMaxSeconds: number | null; metadataMissing: boolean; metadataInvalid: boolean };
 type Stage = 'quote' | 'submit' | 'poll' | 'download';
 const stageNames: Record<Stage, string> = { quote: '获取视频网关报价', submit: '提交视频镜头', poll: '查询视频生成进度', download: '下载已生成视频' };
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -200,7 +204,9 @@ async function readQuote(response: Response, parameters: QuoteParameters) {
 /** Resume saved jobs and download authenticated content; never follow provider-supplied URLs. */
 export async function generateOriginalClip(input: {
   config: VideoConfig; prompt: string; reference: Buffer; seconds: number; existingJobId?: string;
-  frameConstraints?: VideoFrameConstraints;
+  frameConstraints?: VideoFrameConstraints; mediaTimingPolicyVersion?: MediaTimingPolicyVersion;
+  onDurationEvidence?: (evidence: VideoDurationEvidence) => Promise<void>;
+  previousDurationEvidence?: VideoDurationEvidence;
   onSubmitted: (id: string) => Promise<void>; onProgress?: () => Promise<void>;
   onSubmitting?: () => void | Promise<void>; idempotencyKey?: string;
   onQuoteEvidence?: (evidence: VideoQuoteEvidence) => Promise<void>;
@@ -209,6 +215,19 @@ export async function generateOriginalClip(input: {
   onStage?: (stage: string) => Promise<void>;
   pollIntervalMs?: number; timeoutMs?: number; retryDelayMs?: number; requestTimeoutMs?: number;
 }) {
+  const timingVersion = mediaTimingPolicyVersion(input.mediaTimingPolicyVersion);
+  const durationEvidence: VideoDurationEvidence = { version: 2, requestedSeconds: input.seconds,
+    reportedMinSeconds: null, reportedMaxSeconds: null, metadataMissing: false, metadataInvalid: false };
+  const previous = input.previousDurationEvidence;
+  if (timingVersion >= 2 && previous) {
+    if (previous.version !== 2 || previous.requestedSeconds !== input.seconds ||
+      typeof previous.metadataMissing !== 'boolean' || typeof previous.metadataInvalid !== 'boolean' ||
+      (previous.reportedMinSeconds === null) !== (previous.reportedMaxSeconds === null) ||
+      previous.reportedMinSeconds !== null && previous.reportedMaxSeconds !== null && previous.reportedMinSeconds > previous.reportedMaxSeconds ||
+      [previous.reportedMinSeconds, previous.reportedMaxSeconds].some(value => value !== null && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > MAX_DECODED_VIDEO_CLIP_SECONDS)))
+      throw new VideoProviderError('VIDEO_PROVIDER_DURATION_MISMATCH', '已保存的上游时长信息无效，请核对原任务', 'poll');
+    Object.assign(durationEvidence, previous);
+  }
   assertVideoFrameConstraints(input.frameConstraints);
   const options = {
     deadline: Date.now() + (input.timeoutMs ?? 12 * 60_000),
@@ -227,16 +246,32 @@ export async function generateOriginalClip(input: {
     else if (status === 'failed') await reportStage('上游视频生成失败');
     else if (status === 'cancelled') await reportStage('上游任务已取消');
   };
-  const checkDuration = (value: VideoJob) => {
-    if (value.seconds !== undefined && Number(value.seconds) !== input.seconds) throw new VideoProviderError('VIDEO_PROVIDER_DURATION_MISMATCH',
-      '视频请求为 ' + input.seconds + ' 秒，上游任务返回 ' + value.seconds + ' 秒。已保留任务号，不会重新提交或压缩掩盖差异，请核对中转模型时长映射', 'poll');
+  const checkDuration = async (value: VideoJob) => {
+    const seconds = reportedMediaSeconds(value.seconds);
+    if (timingVersion >= 2) {
+      const before = JSON.stringify(durationEvidence);
+      if (seconds === undefined) durationEvidence.metadataMissing = true;
+      else if (!Number.isFinite(seconds)) durationEvidence.metadataInvalid = true;
+      else {
+        durationEvidence.reportedMinSeconds = Math.min(durationEvidence.reportedMinSeconds ?? seconds, seconds);
+        durationEvidence.reportedMaxSeconds = Math.max(durationEvidence.reportedMaxSeconds ?? seconds, seconds);
+      }
+      if (before !== JSON.stringify(durationEvidence)) await input.onDurationEvidence?.({ ...durationEvidence });
+    }
+    const mismatches = (value: number) => timingVersion === 3
+      ? value < input.seconds || value >= input.seconds + 1
+      : Math.abs(value - input.seconds) > (timingVersion === 2 ? MEDIA_SHOT_TOLERANCE_SECONDS : 0) + 1e-9;
+    if (timingVersion >= 2 && (durationEvidence.metadataInvalid || [durationEvidence.reportedMinSeconds, durationEvidence.reportedMaxSeconds].some(value => value !== null && mismatches(value))) ||
+      seconds !== undefined && (!Number.isFinite(seconds) || mismatches(seconds)))
+      throw new VideoProviderError('VIDEO_PROVIDER_DURATION_MISMATCH',
+        '视频请求为 ' + input.seconds + ' 秒，上游时长信息无效或超出核对范围。已保留任务号，不会重新提交；请核对服务商时长映射', 'poll');
   };
   if (input.existingJobId) {
     await reportStage('恢复上游视频任务');
     current = await request(input.config, '/' + encodeURIComponent(input.existingJobId), { ...options, stage: 'poll' }, response => job(response, input.config.apiKey));
   } else {
     exactVideoClipSeconds(input.seconds, input.config.model);
-    if (!input.prompt.trim() || input.prompt.length > 12000 || !input.reference.length) throw new Error('视频生成镜头参数无效');
+    if (!input.prompt.trim() || !input.reference.length) throw new Error('视频生成镜头参数无效');
     const spec = videoRequestSpec(input.config);
     if (spec) await validateSeedanceReference(input.reference);
     const form = new FormData();
@@ -266,7 +301,7 @@ export async function generateOriginalClip(input: {
     const progress = typeof value.progress === 'number' && Number.isFinite(value.progress) && value.progress >= 0 && value.progress <= 100 ? value.progress : null;
     await input.onProviderProgress?.(progress);
   };
-  checkDuration(current);
+  await checkDuration(current);
   await input.onJobStatus?.(current);
   await reportProviderStatus(current.status);
   await reportProgress(current);
@@ -274,7 +309,7 @@ export async function generateOriginalClip(input: {
     if (Date.now() >= options.deadline) throw timeoutError('poll');
     await sleep(Math.min(input.pollIntervalMs ?? 4000, options.deadline - Date.now()));
     current = await request(input.config, '/' + encodeURIComponent(current.id), { ...options, stage: 'poll' }, response => job(response, input.config.apiKey));
-    checkDuration(current);
+    await checkDuration(current);
     await input.onJobStatus?.(current);
     await reportProviderStatus(current.status);
     await reportProgress(current);
@@ -290,5 +325,5 @@ export async function generateOriginalClip(input: {
   const bytes = await request(input.config, '/' + encodeURIComponent(current.id) + '/content',
     { ...options, stage: 'download' }, response => boundedBody(response, 100 * 1024 * 1024));
   if (bytes.length < 100 || bytes.toString('ascii', 4, 8) !== 'ftyp') throw new Error('视频服务未返回有效MP4，不能作为新镜头');
-  return { bytes, providerJobId: current.id };
+  return { bytes, providerJobId: current.id, ...(timingVersion >= 2 ? { durationEvidence } : {}) };
 }

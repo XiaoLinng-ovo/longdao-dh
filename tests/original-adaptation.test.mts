@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {contentBudget,requireContentAdaptation,trustedReferenceDuration,validateContentAdaptation} from '../apps/server/src/infrastructure/original-adaptation.ts';
+import {contentBudget,requireContentAdaptation,sanitizeAdaptationData,trustedReferenceDuration,validateContentAdaptation} from '../apps/server/src/infrastructure/original-adaptation.ts';
 import {originalPrompt,validateOriginalPlan} from '../apps/server/src/infrastructure/original-plan.ts';
 import {auditFissionFacts,fissionImageEvidence} from '../apps/server/src/infrastructure/fission-facts.ts';
 import {presentAdaptationSummary} from '../apps/server/src/modules/fission-adaptation-summary.ts';
@@ -14,7 +14,7 @@ const raw={title:'桌面白杯',creativeConcept:'直接展示容量',adaptationN
 const method={hookPattern:'问题开头',pacing:'快速',demonstration:'特写',conversion:'查看详情',reusableTechniques:['展示'],avoidCopying:['身份']};
 test('38s to 5s carries explicit budget and trusted duration, without forcing a long-form structure',()=>{
   const prompt=JSON.parse(originalPrompt('storyboard',{productBrief:brief,creativeMethod:method,durationSeconds:5,sourceDurationSeconds:38}).userPrompt);
-  assert.equal(prompt.sourceDurationSeconds,38);assert.equal(prompt.contentBudget.maxShots,1);assert.equal(prompt.contentBudget.maxCoreObjectives,1);
+  assert.equal(prompt.sourceDurationSeconds,38);assert.equal(prompt.contentBudget.maxShots,45);assert.equal(prompt.contentBudget.maxCoreObjectives,1);
   assert.equal(prompt.contentBudget.speechSoftLimit,20);assert.match(prompt.adaptationInstruction,/一个核心表达/);
   const plan=validateOriginalPlan(raw,brief,'',[],5);requireContentAdaptation(plan,1,38);
   assert.deepEqual(plan.adaptation?.selectedFactIds,[1]);
@@ -29,20 +29,68 @@ test('8s and unknown sources obey the same target budget and never fabricate dur
   const prompt=JSON.parse(originalPrompt('storyboard',{productBrief:brief,creativeMethod:method,durationSeconds:5,sourceEvidence:{durationSeconds:38}}).userPrompt);
   assert.equal(prompt.sourceDurationSeconds,null);
 });
-test('five-second split shots are rejected for both generated and manually edited plans',()=>{
-  assert.throws(()=>validateOriginalPlan({...raw,shots:[{...shot,durationSeconds:2},{...shot,durationSeconds:3}]},brief,'',[],5),/5 秒成片/);
+test('five-second adapted scripts accept two- and three-second fast-cut shots',()=>{
+  const shots=[{...shot,durationSeconds:2,voiceover:'展示白杯'},{...shot,durationSeconds:3,voiceover:'容量五百毫升'}];
+  assert.equal(validateOriginalPlan({...raw,shots},brief,'',[],5).shots.length,2);
   const {adaptation:_,...legacy}=raw;
-  assert.doesNotThrow(()=>validateOriginalPlan({...legacy,shots:[{...shot,durationSeconds:2},{...shot,durationSeconds:3}]},brief,'',[],5));
+  assert.doesNotThrow(()=>validateOriginalPlan({...legacy,shots},brief,'',[],5));
 });
-test('malformed decisions, drifted facts, actions and policy are blocked before confirmation',()=>{
+test('malformed adaptation metadata falls back to the validated storyboard',()=>{
   for(const patch of [{selectedFactIds:[1,2]},{selectedFactIds:[2]},{retainedMethods:['hookPattern']},{omittedMethods:[]},
     {actionOutline:[]},{actionOutline:[{shotIndex:2,action:'转动'}]},{strategyVersion:2},{targetDurationSeconds:10},{sourceDurationSeconds:'38'}]){
-    assert.throws(()=>validateContentAdaptation({...adaptation,...patch},[shot],2),{code:'ORIGINAL_ADAPTATION_INVALID'});
+    const clean=validateContentAdaptation({...adaptation,...patch},[shot],2);
+    assert.deepEqual(clean.selectedFactIds,[1]);assert.equal(clean.targetDurationSeconds,5);assert.equal(clean.strategyVersion,1);
+    assert.equal(clean.sourceDurationSeconds,38);assert.equal(clean.actionOutline.length,1);
+    assert.equal(new Set([...clean.retainedMethods,...clean.omittedMethods.map(item=>item.method)]).size,4);
   }
   assert.throws(()=>requireContentAdaptation({},1),/计划缺失/);
   const plan=validateOriginalPlan(raw,brief);
   assert.throws(()=>requireContentAdaptation(plan,1,39),/参考时长/);
+  assert.throws(()=>requireContentAdaptation(plan,2,38),/规则已变化/);
   assert.doesNotThrow(()=>requireContentAdaptation({},undefined));
+});
+test('method aliases and near-matching reasons normalize without changing valid plans',()=>{
+  assert.deepEqual(sanitizeAdaptationData(adaptation,[shot]),adaptation);
+  for(const reason of ['insufficient evidence','INSUFFICIENT_EVIDENCE','lack of evidence','证据不足']){
+    const clean=validateOriginalPlan({...raw,adaptation:{...adaptation,retainedMethods:'Demo',omittedMethods:[
+      {method:'hook pattern',reason:'time limit'},{method:'rhythm',reason:'non essential'},{method:'CTA',reason},
+    ]}},brief).adaptation!;
+    assert.deepEqual(clean,adaptation);
+  }
+});
+test('unknown, duplicate, missing and malformed method decisions are completed deterministically',()=>{
+  for(const value of [null,undefined,[],42,'invalid',{},
+    {retainedMethods:['demo','demonstration','unknown',null],omittedMethods:[null,{},'unknown',{method:'demo',reason:'unknown'}]},
+    {retainedMethods:{method:'showcase'},omittedMethods:{method:'hook',reason:{}}},
+    {retainedMethods:['constructor','__proto__'],omittedMethods:[{method:'toString',reason:'constructor'}]},
+    {omittedMethods:['hook','pace','demo','cta']}]){
+    const clean=sanitizeAdaptationData(value,[shot]);
+    assert.ok(clean.retainedMethods.length>0);
+    assert.equal(clean.retainedMethods.length+clean.omittedMethods.length,4);
+    assert.equal(new Set([...clean.retainedMethods,...clean.omittedMethods.map(item=>item.method)]).size,4);
+    assert.ok(clean.omittedMethods.every(item=>item.reason==='optional-expression'));
+    assert.deepEqual(sanitizeAdaptationData(clean,[shot]),clean);
+  }
+});
+test('missing summaries and actions derive from shots without mutating input or fabricating facts',()=>{
+  const source={...adaptation,coreObjective:' ',selectedFactIds:[99],actionOutline:[],sourceDurationSeconds:'unknown'};
+  const before=structuredClone(source),originalShot=structuredClone(shot);
+  const clean=validateContentAdaptation(source,[shot],2);
+  assert.equal(clean.coreObjective,shot.visual);assert.equal(clean.actionOutline[0].action,shot.visual);
+  assert.deepEqual(clean.selectedFactIds,[1]);assert.equal(clean.sourceDurationSeconds,null);
+  assert.deepEqual(source,before);assert.deepEqual(shot,originalShot);
+  assert.deepEqual(validateContentAdaptation(null,[{...shot,factIds:[]}],2).selectedFactIds,[]);
+  assert.throws(()=>validateContentAdaptation({},[{...shot,factIds:[99]}],2),/无效的商品事实/);
+  assert.throws(()=>sanitizeAdaptationData({},[]),/核心分镜为空/);
+  const cleanText=sanitizeAdaptationData({coreObjective:'x'.repeat(301),actionOutline:[{action:'y'.repeat(401)}]},[shot]);
+  assert.equal(cleanText.coreObjective.length,300);assert.equal(cleanText.actionOutline[0].action.length,400);
+});
+test('action indices are normalized and reordered without assigning another shot action',()=>{
+  const shots=[shot,{...shot,visual:'第二个镜头'}];
+  const clean=sanitizeAdaptationData({actionOutline:[{shotIndex:'2',action:'第二个动作'},{shotIndex:'1',action:'第一个动作'}]},shots);
+  assert.deepEqual(clean.actionOutline,[{shotIndex:1,action:'第一个动作'},{shotIndex:2,action:'第二个动作'}]);
+  assert.deepEqual(sanitizeAdaptationData({actionOutline:[{shotIndex:2,action:'第二个动作'}]},shots).actionOutline,
+    [{shotIndex:1,action:shot.visual},{shotIndex:2,action:'第二个动作'}]);
 });
 test('voice and subtitle have independent hard budgets, including muted output and language-specific units',()=>{
   for(const field of ['voiceover','subtitle'])assert.throws(()=>validateOriginalPlan({...raw,shots:[{...shot,[field]:'字'.repeat(26)}]},brief,'',[],5),/阅读预算/);

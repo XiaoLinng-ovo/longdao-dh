@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 export const BUYIN_RUNTIME_FILES = ['scripts/buyin-browser-login.py', 'scripts/buyin-single-product-collector.py',
-  'scripts/check-buyin-runtime.py', '爬取抖音百应/buyin_hot_video.py'];
+  'scripts/check-buyin-runtime.py', 'scripts/buyin-video-download.py', 'scripts/buyin-video-requirements.txt', '爬取抖音百应/buyin_hot_video.py'];
 export async function hashFile(path) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path)) hash.update(chunk);

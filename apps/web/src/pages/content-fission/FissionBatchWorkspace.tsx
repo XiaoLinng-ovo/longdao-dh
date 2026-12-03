@@ -1,4 +1,3 @@
-import { ShotRetrySummary } from '../../components/ShotRetrySummary';
 import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -329,7 +328,15 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
     {(view==='all'?batch.items:item?[item]:[]).map(entry=><FissionPartialClips key={entry.id} item={entry} scope={archiveScope} disabled={busy||batch.paused} onRetry={()=>prepare('retry',[entry.id])}/>)}
     <CreationAttemptHistory key={batch.id} batchId={batch.id}/>
     {plan&&<div className="batch-modal-backdrop"><section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="batch-plan-title" className="batch-plan-dialog"><h3 id="batch-plan-title">{plan.stage==='create'?'确认仿写脚本创作':plan.stage==='retry'?'确认恢复失败任务':plan.stage==='generate'?'确认批量视频生成':plan.stage==='storyboard'?'确认分镜生成':'确认素材分析'}</h3>
-      {plan.stage==='retry'&&<ShotRetrySummary plans={plan.specs.flatMap(s=>s.shotRetry?[s.shotRetry]:[])}/>}
+      {plan.stage==='retry'?<p>是否继续恢复失败任务？</p>:<>
+      {plan.specs.some(s=>s.body?.parameters?.mediaTimingPolicyVersion===2)&&<p>媒体时长策略 v2：保留完整音画，小幅偏差自动适配；超出范围保留片段待核对。请求秒数与报价不变。</p>}
+      {plan.specs.some(s=>s.body?.parameters?.storyboardRepairSource)&&<p role="note">本次重新规划不兼容的生成片段，保留原口播、字幕、卖点与全片视觉设定。原稿保留，新稿需重新确认。</p>}
+      {plan.specs.some(s=>s.body?.parameters?.videoGenerationPlan)&&<ul aria-label="实际视频生成请求">{plan.specs.flatMap((spec,specIndex)=>{
+        const execution=spec.body?.parameters?.videoGenerationPlan;
+        if(!execution)return [];
+        const position=(batch.items.find(i=>i.id===spec.itemId)?.position??0)+1;
+        return [<GenerationRequestSummary key={specIndex} position={position} variant={spec.variant} execution={execution}/>];
+      })}</ul>}
       {plan.costBreakdown?.outputReview&&<p role="note">成片内容复核最多 {plan.costBreakdown.outputReview.maxCalls} 次模型调用，由企业 API Key 结算，金额以服务商账单为准。未通过的候选不交付，不自动付费重生成视频。</p>}
       <ul>{[...new Set(plan.specs.map(s=>s.itemId))].map(id=><li key={id}>素材 {(batch.items.find(i=>i.id===id)?.position??0)+1}：{plan.stage==='generate'?plan.specs.filter(s=>s.itemId===id).length+' 版':batch.items.find(i=>i.id===id)?.source?.title}</li>)}</ul>
       {plan.specs.some(s=>s.body?.parameters?.recreationOptions)&&<ul aria-label="本次计划的生成设置">{[...new Set(plan.specs.map(s=>s.itemId))].map(id=>{
@@ -345,6 +352,7 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
           [<li key={s.itemId+'-'+s.stage+'-'+index}>素材 {position} · 第 {index+1} 版：{recreationStrategyLabels[strategy]}</li>]);
       })}</ul>}
       {plan.skipped.length>0&&<div className="batch-plan-skipped"><strong>未纳入本次</strong>{plan.skipped.map(s=><p key={s.itemId}>素材 {(batch.items.find(i=>i.id===s.itemId)?.position??0)+1}：{s.reason}</p>)}</div>}
+      </>}
       {error&&<p className="form-error" role="alert">{error}</p>}
       <OperationProgress active={busy} title="正在提交并启动批次任务" />
       <footer><button ref={cancelRef} className="btn outline" disabled={busy} onClick={()=>setPlan(null)}>取消</button><button className="btn primary" disabled={busy||!plan.specs.length} onClick={()=>void perform(async()=>{update(await fissionBatchApi.commit(batch.id,plan.operationId));setPlan(null);notify('已确认并加入批次队列');})}><Check size={16}/>{busy?'提交中…':'确认并开始'}</button></footer>
@@ -352,3 +360,4 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
   </div>;
 }
 import { recreationOptionsSummary } from './recreation-options';
+import { GenerationRequestSummary } from './GenerationRequestSummary';

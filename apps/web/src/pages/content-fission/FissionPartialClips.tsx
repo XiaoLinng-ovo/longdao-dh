@@ -44,12 +44,14 @@ export function FissionPartialClips({item,scope,disabled,onRetry}:{item:FissionB
   // Retries can point to the same paid asset through different task IDs.
   const clips=[...new Map((query.data?.results??[]).flatMap(result=>result.clips).map(clip=>[clip.assetId,clip])).values()];
   const failed=tasks.some(task=>task.status==='failed');
+  const durationReview=tasks.some(task=>task.status==='failed'&&task.errorCode==='ORIGINAL_NATIVE_DURATION_REVIEW_REQUIRED');
   const processingFailure=tasks.some(task=>task.status==='failed'&&task.errorCode?.startsWith('ORIGINAL_NATIVE_'));
   if(!taskIds.length)return null;
   return <section className="batch-partial-clips" aria-label="已生成片段">
     <header><h3>素材 {item.position+1} · 已生成片段（未合成）{clips.length?' · '+clips.length:''}</h3>
-      {failed&&<button type="button" className="btn outline small" disabled={disabled||active} onClick={onRetry}><RotateCcw size={16}/>{processingFailure?'查看继续处理方案':'重试失败部分'}</button>}
+      {failed&&!durationReview&&<button type="button" className="btn outline small" disabled={disabled||active} onClick={onRetry}><RotateCcw size={16}/>{processingFailure?'查看继续处理方案':'重试失败部分'}</button>}
     </header>
+    {durationReview&&<p role="status">时长待核对，已保留生成片段。请先预览或下载核对，未自动重新生成或裁剪。</p>}
     {tasks.filter(task=>task.status==='failed').map(task=><AppealEntry key={task.id} taskId={task.id}/>)}
     {query.isPending&&<p role="status">正在读取已生成片段…</p>}
     {downloadError&&<p role="alert">{downloadError}</p>}

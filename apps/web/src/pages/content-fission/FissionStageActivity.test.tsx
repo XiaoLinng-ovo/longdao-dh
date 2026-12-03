@@ -3,6 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { FissionStageActivity, type FissionStage } from './FissionStageActivity';
 
 describe('模块内任务进度', () => {
+  it('shows duration review distinctly without a spinner or success label',()=>{
+    render(<FissionStageActivity stage="generate" state={{tasks:[{id:'review',status:'failed',progress:40,errorCode:'ORIGINAL_NATIVE_DURATION_REVIEW_REQUIRED',error:'原镜头已保留，时长超出自动适配范围'}]}}/>);
+    expect(screen.getByRole('status')).toHaveTextContent('时长待核对，已有生成记录已保留');
+    expect(screen.getByRole('alert')).toHaveTextContent('原镜头已保留');
+    expect(document.querySelector('.stage-spinner')).toBeNull();
+    expect(screen.queryByText('100%')).not.toBeInTheDocument();
+  });
   it.each<FissionStage>(['analysis', 'transcript', 'storyboard', 'generate'])('%s 显示真实执行进度并实时更新', stage => {
     const view = render(<FissionStageActivity stage={stage} state={{tasks:[{id:'task',status:'running',progress:30,progressInfo:{kind:'units',stage:'镜头',completed:3,total:10}}]}} />);
     const activity = screen.getByTestId('content.stage.'+stage);
@@ -105,6 +112,7 @@ describe('模块内任务进度', () => {
     expect(screen.getByRole('status')).toHaveTextContent('镜头已生成，后期处理待完成');
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow','20');
     expect(screen.getByRole('alert')).toHaveTextContent('严格定长与完整原声冲突');
+    expect(screen.queryByText('处理中')).not.toBeInTheDocument();
   });
 
   it('依赖失败导致取消也立即显示原因，不伪装为排队', () => {

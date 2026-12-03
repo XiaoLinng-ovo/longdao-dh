@@ -1,3 +1,5 @@
+import { mediaTimingPolicyVersion, mediaDurationReceipt, type MediaDurationReceipt, type MediaTimingPolicyVersion } from './original-media-timing-policy.js';
+import { MAX_DECODED_VIDEO_CLIP_SECONDS } from './ai-providers/seedance-capabilities.js';
 import { mkdtemp,readFile,writeFile,rm } from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
@@ -23,7 +25,7 @@ import type {OriginalContinuationBinding} from './original-continuation.js';
 import {recreationOptions,recreationOutputSize,type RecreationOptions} from './recreation-options.js';
 import {ORIGINAL_NATURAL_SPEECH_TEMPO,type PreparedOriginalSpeech} from './original-speech.js';
 export type OriginalTimeline=OriginalShot&OriginalSegmentTiming&{providerJobId:string;generatedAssetId:string;providerDurationSeconds:number;nativeTiming?:NativeTimingReport;nativeTextInspection?:NativeTextReport;nativeTranscript?:VerifiedNativeTranscript;nativeWarnings?:NativeCheckWarning[];savedCaptions?:SavedNativeCaption[];boundaryFrames?:OriginalBoundaryManifest;continuation?:OriginalContinuationBinding};
-export type OriginalRendered=RenderedMedia&{timeline:OriginalTimeline[];subtitleTiming:'sentence-estimated'|'asr-segment-aligned'|'saved-text'|'not-applicable';voice:string;speechModel:string;audioSource?:'model-native';nativeScriptValidation?:'passed'|'human-approved'|'not-requested'|'warning';assemblyIntegrity:OriginalAssemblyIntegrity&{sourceSha256:string};audioIntegrity:OriginalAudioIntegrity;localAudioRepair?:import('./output-audio-repair.js').LocalAudioRepairReceipt};
+export type OriginalRendered=RenderedMedia&{mediaDuration?:MediaDurationReceipt;timeline:OriginalTimeline[];subtitleTiming:'sentence-estimated'|'asr-segment-aligned'|'saved-text'|'not-applicable';voice:string;speechModel:string;audioSource?:'model-native';nativeScriptValidation?:'passed'|'human-approved'|'not-requested'|'warning';assemblyIntegrity:OriginalAssemblyIntegrity&{sourceSha256:string};audioIntegrity:OriginalAudioIntegrity;localAudioRepair?:import('./output-audio-repair.js').LocalAudioRepairReceipt};
 export async function prepareProductReference(bytes:Buffer,size:string):Promise<Buffer>{
   const dir=await mkdtemp(join(tmpdir(),'longdao-product-'));try{
     await writeFile(join(dir,'input'),bytes);
@@ -32,18 +34,21 @@ export async function prepareProductReference(bytes:Buffer,size:string):Promise<
     return await readFile(join(dir,'product.png'));
   }finally{await rm(dir,{recursive:true,force:true});}
 }
-export async function verifyOriginalScene(path: string, expectedSeconds: number, signal?: AbortSignal) {
+export async function verifyOriginalScene(path: string, expectedSeconds: number, signal?: AbortSignal, timingVersion?: MediaTimingPolicyVersion) {
+  const version = mediaTimingPolicyVersion(timingVersion);
   const media = await inspectMedia(path, true, signal);
   const track = media.streams.find(stream => stream.codec_type === 'video');
-  if (!track?.width || !track.height || track.width > 4096 || track.height > 4096 || Math.abs(media.duration - expectedSeconds) > 0.5) {
+  if (!track?.width || !track.height || track.width > 4096 || track.height > 4096 || !Number.isFinite(media.duration) || media.duration <= 0 || media.duration > MAX_DECODED_VIDEO_CLIP_SECONDS || (version === 1 && Math.abs(media.duration - expectedSeconds) > 0.5)) {
     throw new Error('AI镜头尺寸或时长不符合分镜：请求 ' + expectedSeconds + ' 秒，实际 ' + media.duration + ' 秒；不会压缩更长视频掩盖时长差异，请检查视频接口');
   }
   return media;
 }
 /** Only accepts independently generated scene bytes. Reference footage is never an input. */
-export async function renderOriginalScenes(input:{shots:OriginalShot[];nativeAudio?:{model:string;executionPolicy?:string;exactDuration?:boolean;inspectText?:(video:Buffer,duration:number)=>Promise<NativeTextInspection>;transcribe?:(audio:Buffer,duration:number,context?:{assetId:string;expected:string})=>Promise<VerifiedNativeTranscript>};speech?:SpeechConfig;strictSpeech?:boolean;preparedSpeech?:(shot:OriginalShot,index:number)=>Promise<PreparedOriginalSpeech>;options?:RecreationOptions;brand?:Buffer;size:string;durationSeconds?:number;generate:(shot:OriginalShot,index:number)=>Promise<{bytes:Buffer;providerJobId:string;generatedAssetId:string;generatedSeconds?:number;boundaryFrames?:OriginalBoundaryManifest;continuation?:OriginalContinuationBinding}>;onProgress?:()=>Promise<void>;onStage?:(stage:string)=>Promise<void>;onStepCompleted?:(step:'speech'|'segment')=>Promise<void>}):Promise<OriginalRendered>{
+export async function renderOriginalScenes(input:{shots:OriginalShot[];mediaTimingPolicyVersion?:MediaTimingPolicyVersion;nativeAudio?:{model:string;executionPolicy?:string;exactDuration?:boolean;inspectText?:(video:Buffer,duration:number)=>Promise<NativeTextInspection>;transcribe?:(audio:Buffer,duration:number,context?:{assetId:string;expected:string})=>Promise<VerifiedNativeTranscript>};speech?:SpeechConfig;strictSpeech?:boolean;preparedSpeech?:(shot:OriginalShot,index:number)=>Promise<PreparedOriginalSpeech>;options?:RecreationOptions;brand?:Buffer;size:string;durationSeconds?:number;generate:(shot:OriginalShot,index:number)=>Promise<{bytes:Buffer;providerJobId:string;generatedAssetId:string;generatedSeconds?:number;boundaryFrames?:OriginalBoundaryManifest;continuation?:OriginalContinuationBinding}>;onProgress?:()=>Promise<void>;onStage?:(stage:string)=>Promise<void>;onStepCompleted?:(step:'speech'|'segment')=>Promise<void>}):Promise<OriginalRendered>{
   if(input.durationSeconds!==undefined && input.shots.reduce((sum,shot)=>sum+shot.durationSeconds,0)!==validateOriginalDuration(input.durationSeconds))throw new Error('分镜总时长与所选成片时长不一致，请重新生成分镜');
   const options=input.options?recreationOptions(input.options):undefined,voiced=options?.voiceover!==false;
+  const timingVersion=mediaTimingPolicyVersion(input.mediaTimingPolicyVersion);
+  const totalRequestedSeconds=input.shots.reduce((sum,shot)=>sum+shot.durationSeconds,0);
   const savedTextPolicy=usesSavedCaptionPolicy(input.nativeAudio?.executionPolicy);
   if(voiced&&!input.nativeAudio&&!input.speech)throw new Error('配音配置不可用');
   if(options?.preserveBrand&&!input.brand)throw new Error('品牌图片不可用');
@@ -90,7 +95,7 @@ export async function renderOriginalScenes(input:{shots:OriginalShot[];nativeAud
       if(input.nativeAudio){
         const source=await withMediaTaskProgress(input.onProgress,signal=>inspectNativeScene({path:join(dir,`scene-${index}.mp4`),pcmPath:join(dir,`native-${index}.pcm`),shotIndex:shot.index,signal}));
         const planned=planNativeTiming({measurement:source.measurement,requestedSeconds:shot.durationSeconds,startFrame:cursorFrame,
-          shotIndex:shot.index,cumulativeAdjustmentSeconds,exact:input.nativeAudio.exactDuration??(options?.timingMode==='strict')});
+          shotIndex:shot.index,cumulativeAdjustmentSeconds,mediaTimingPolicyVersion:timingVersion,totalRequestedSeconds,clipCount:input.shots.length,exact:input.nativeAudio.exactDuration??(options?.timingMode==='strict')});
         timing=planned.timing;nativeTiming={...planned.report,sourcePcmSha256:source.sourcePcmSha256};
         cumulativeAdjustmentSeconds=nativeTiming.cumulativeAdjustmentSeconds;
         if(savedTextPolicy){
@@ -172,7 +177,8 @@ export async function renderOriginalScenes(input:{shots:OriginalShot[];nativeAud
       timeline.push({...shot,...timing,providerJobId:clip.providerJobId,generatedAssetId:clip.generatedAssetId,providerDurationSeconds,...(nativeTiming?{nativeTiming}:{}),...(nativeTextInspection?{nativeTextInspection}:{}),...(nativeTranscript?{nativeTranscript}:{}),...(nativeWarnings.length?{nativeWarnings}:{}),...(savedCaptions?{savedCaptions}:{}),...(clip.boundaryFrames?{boundaryFrames:clip.boundaryFrames}:{}),...(clip.continuation?{continuation:clip.continuation}:{})});cursorFrame=timing.frameTiming.endFrame;await input.onProgress?.();
     }
     await input.onStage?.('按画面采样对齐音轨');
-    const audioPlan=await assembleOriginalAudio({segments:audioSegments,outputPath:join(dir,'audio.pcm'),onProgress:input.onProgress});
+    const mediaDuration=input.nativeAudio&&timingVersion>=2?mediaDurationReceipt(totalRequestedSeconds,cursorFrame/ORIGINAL_FRAME_RATE,input.nativeAudio.exactDuration??(options?.timingMode==='strict'),undefined,timingVersion as 2|3,input.shots.length):undefined;
+    const audioPlan=await assembleOriginalAudio({mediaDuration,segments:audioSegments,outputPath:join(dir,'audio.pcm'),onProgress:input.onProgress});
     await input.onStage?.('无损拼接画面并统一编码音轨');
     await writeFile(join(dir,'segments.txt'),timeline.map((_,i)=>`file 'segment-${i}.mp4'`).join('\n'));
     await run(['-v','error','-y','-f','concat','-safe','1','-i','segments.txt','-f','s16le','-ar','48000','-ac','2','-i','audio.pcm',
@@ -181,13 +187,13 @@ export async function renderOriginalScenes(input:{shots:OriginalShot[];nativeAud
     const final=await inspect(join(dir,'output.mp4'),true);
     if(!final.streams.some(s=>s.codec_type==='video')||!final.streams.some(s=>s.codec_type==='audio')||Math.abs(final.duration-cursorFrame/ORIGINAL_FRAME_RATE)>1)throw new Error('原创成片音画轨道或时长校验失败');
     await input.onStage?.('逐帧校验拼接完整性与接缝时间线');
-    const assemblyIntegrity=await verifyOriginalAssembly({segments:timeline.map((item,index)=>({path:join(dir,`segment-${index}.mp4`),durationSeconds:(item.frameTiming.endFrame-item.frameTiming.startFrame)/ORIGINAL_FRAME_RATE})),outputPath:join(dir,'output.mp4'),width:w,height:h,onProgress:input.onProgress});
+    const assemblyIntegrity=await verifyOriginalAssembly({mediaDuration,segments:timeline.map((item,index)=>({path:join(dir,`segment-${index}.mp4`),durationSeconds:(item.frameTiming.endFrame-item.frameTiming.startFrame)/ORIGINAL_FRAME_RATE})),outputPath:join(dir,'output.mp4'),width:w,height:h,onProgress:input.onProgress});
     if(audioPlan.sampleCount!==assemblyIntegrity.frameCount*(ORIGINAL_AUDIO_RATE/24))throw new OriginalAudioError('音频总采样数与成片实际帧数不一致');
     await input.onStage?.('校验音轨采样与音画对齐');
-    const audioIntegrity=await verifyOriginalAudio({path:join(dir,'output.mp4'),plan:audioPlan,onProgress:input.onProgress});
+    const audioIntegrity=await verifyOriginalAudio({mediaDuration,path:join(dir,'output.mp4'),plan:audioPlan,onProgress:input.onProgress});
     await input.onStage?.('提取成片封面');
     await run(['-v','error','-y','-i','output.mp4','-frames:v','1','poster.png']);
     const buffer=await readFile(join(dir,'output.mp4'));
-    return{buffer,mimeType:'video/mp4',byteSize:buffer.length,width:w,height:h,durationSeconds:final.duration,poster:await readFile(join(dir,'poster.png')),kind:'video',timeline,subtitleTiming:input.nativeAudio?'saved-text':'sentence-estimated',voice:input.nativeAudio?'model-native':voiced?input.speech!.voice:'',speechModel:input.nativeAudio?input.nativeAudio.model:voiced?input.speech!.speechModel:'',...(input.nativeAudio?{audioSource:'model-native' as const,nativeScriptValidation:voiced?(timeline.some(item=>item.nativeWarnings?.some(w=>w.stage==='transcription'))?'warning' as const:timeline.some(item=>item.nativeTranscript?.humanReview)?'human-approved' as const:'passed' as const):'not-requested' as const}:{}),assemblyIntegrity:{...assemblyIntegrity,sourceSha256:createHash('sha256').update(buffer).digest('hex')},audioIntegrity};
+    return{...(input.nativeAudio&&timingVersion>=2?{mediaDuration:mediaDurationReceipt(totalRequestedSeconds,cursorFrame/ORIGINAL_FRAME_RATE,input.nativeAudio.exactDuration??(options?.timingMode==='strict'),final.duration,timingVersion as 2|3,input.shots.length)}:{}),buffer,mimeType:'video/mp4',byteSize:buffer.length,width:w,height:h,durationSeconds:final.duration,poster:await readFile(join(dir,'poster.png')),kind:'video',timeline,subtitleTiming:input.nativeAudio?'saved-text':'sentence-estimated',voice:input.nativeAudio?'model-native':voiced?input.speech!.voice:'',speechModel:input.nativeAudio?input.nativeAudio.model:voiced?input.speech!.speechModel:'',...(input.nativeAudio?{audioSource:'model-native' as const,nativeScriptValidation:voiced?(timeline.some(item=>item.nativeWarnings?.some(w=>w.stage==='transcription'))?'warning' as const:timeline.some(item=>item.nativeTranscript?.humanReview)?'human-approved' as const:'passed' as const):'not-requested' as const}:{}),assemblyIntegrity:{...assemblyIntegrity,sourceSha256:createHash('sha256').update(buffer).digest('hex')},audioIntegrity};
   }finally{await rm(dir,{recursive:true,force:true});}
 }

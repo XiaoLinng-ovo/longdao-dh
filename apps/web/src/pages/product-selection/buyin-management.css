@@ -1,0 +1,44 @@
+.product-selection-page .buyin-view-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-bottom: 14px; min-width: 0; }
+.buyin-official-connection { min-width: 0; max-width: 100%; font-size: 12px; color: #596574; }
+.buyin-official-connection > summary { cursor: pointer; padding: 6px 0; }
+.buyin-official-connection[open] > summary { margin-bottom: 8px; }
+.buyin-official-connection .buyin-connection { border: 0; padding: 0; justify-content: flex-start; }
+.buyin-management-section { padding: 16px 0; border-top: 1px solid #dce3e8; min-width: 0; }
+.buyin-management-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-width: 0; }
+.buyin-management-heading { min-width: 0; flex: 1 1 220px; }
+.buyin-management-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: #334155; }
+.buyin-management-title h3 { font-size: 14px; font-weight: 650; margin: 0; line-height: 22px; color: #202c37; }
+.buyin-management-title .status { font-size: 11px; }
+.buyin-management-section .buyin-management-caption { margin: 5px 0 0; font-size: 12px; line-height: 20px; color: #687582; overflow-wrap: anywhere; }
+.buyin-management-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.buyin-management-actions .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; white-space: nowrap; }
+.buyin-management-actions .buyin-browser-login { padding-right: 12px; margin-right: 4px; border-right: 1px solid #dce3e8; }
+.buyin-management-actions .buyin-browser-login .status { font-size: 11px; }
+.buyin-archive-metrics { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 12px; color: #526170; font-size: 12px; }
+.buyin-archive-metrics > span { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.buyin-archive-metrics .is-success { color: #14765d; }
+.buyin-archive-metrics .is-failed { color: #ae4149; }
+.buyin-video-archive.buyin-management-section { border-bottom: 1px solid #dce3e8; margin-bottom: 16px; }
+.buyin-video-archive .buyin-archive-failures { font-size: 12px; margin-top: 12px; color: #687582; }
+.buyin-archive-failures summary { cursor: pointer; }
+.buyin-archive-failures ul { padding-left: 20px; max-height: 160px; overflow: auto; }
+.buyin-archive-failures li { margin: 6px 0; overflow-wrap: anywhere; }
+.buyin-collection-notice { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; margin: 0 0 12px; color: #9a4933; background: #fff5ed; border-left: 3px solid #d69a60; font-size: 12px; min-width: 0; }
+.buyin-collection-notice > svg { flex: 0 0 16px; margin-top: 2px; }
+.buyin-collection-notice details { flex: 1; min-width: 0; }
+.buyin-collection-notice summary { cursor: pointer; line-height: 20px; overflow-wrap: anywhere; }
+.buyin-notice-detail-label { display: inline-block; margin-left: 14px; font-size: 11px; color: #7d6258; text-decoration: underline; text-underline-offset: 3px; }
+.buyin-collection-notice pre { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid #efdccc; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.7 ui-monospace, monospace; color: #76584c; }
+@media (max-width: 1100px) {
+  .buyin-management-row { align-items: flex-start; flex-direction: column; gap: 12px; }
+  .buyin-management-heading { flex: none; width: 100%; }
+  .buyin-management-actions { justify-content: flex-start; width: 100%; }
+}
+@media (max-width: 600px) {
+  .buyin-management-section { padding: 14px 0; }
+  .buyin-management-actions { gap: 8px; }
+  .buyin-management-actions .buyin-browser-login { flex-basis: 100%; padding: 0 0 10px; margin: 0; border-right: 0; border-bottom: 1px solid #e3e8ec; }
+  .buyin-management-actions > .btn { flex: 1 1 auto; font-size: 12px; padding: 7px 10px; }
+  .buyin-archive-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .buyin-official-connection { flex-basis: 100%; }
+}

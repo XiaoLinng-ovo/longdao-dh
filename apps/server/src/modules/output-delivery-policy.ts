@@ -1,4 +1,30 @@
-// Aliases are supplied only by server code, never by request parameters.
+import { qualityRetryPolicy } from '../infrastructure/quality-resilience.js';
+
+export const outputDeliveryRetryPolicy = qualityRetryPolicy;
+
+export function canRetryOutputDelivery(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('code' in error) || !('stage' in error)) return false;
+  // Resume saved jobs only; never repeat a potentially paid submission or override a quality gate.
+  if (error.stage !== 'poll' && error.stage !== 'download') return false;
+  if (error.code === 'VIDEO_PROVIDER_CONNECTION_FAILED' || error.code === 'VIDEO_GENERATION_TIMEOUT') return true;
+  return error.code === 'VIDEO_PROVIDER_HTTP_ERROR' && 'httpStatus' in error
+    && [408, 429, 500, 502, 503, 504].includes(Number(error.httpStatus));
+}
+
+export async function withOutputDeliveryRetries<T>(run: () => Promise<T>, options: { maxRetries?: number;
+  onRetry?: (retry: number, error: unknown) => Promise<void> } = {}): Promise<T> {
+  const requested = options.maxRetries ?? outputDeliveryRetryPolicy.maxRetries;
+  const maxRetries = Number.isSafeInteger(requested) ? Math.max(0, Math.min(outputDeliveryRetryPolicy.maxRetries, requested)) : 0;
+  for (let attempt = 0; ; attempt++) {
+    try { return await run(); }
+    catch (error) {
+      if (attempt >= maxRetries || !canRetryOutputDelivery(error)) throw error;
+      await options.onRetry?.(attempt + 1, error);
+    }
+  }
+}
+
+// Retries never change publication eligibility. Aliases come only from server code.
 export function publicAssetDeliverySql(asset='a') {
   return "COALESCE("+asset+".metadata->>'kind','')<>'generation-output-candidate'"+
     " AND COALESCE("+asset+".metadata->>'artifactRole','final') NOT IN ('candidate','quarantined')"+

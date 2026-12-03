@@ -35,7 +35,18 @@ export function generationBasis(metadata: Record<string, unknown>): VideoMateria
     review.decision === metadata.visualValidation && hasSampledReviews(supplementalShots.size ? review.effectiveContentReviews : review.contentReviews, resilient, supplementalShots) &&
     typeof review.mediaSha256 === 'string' && /^[a-f0-9]{64}$/.test(review.mediaSha256) &&
     typeof review.binding === 'string' && /^[a-f0-9]{64}$/.test(review.binding) && typeof review.candidateId === 'string';
+  const duration = metadata.mediaDuration;
+  const validClipCount = record(duration) && Number.isSafeInteger(duration.clipCount) && Number(duration.clipCount) >= 1 &&
+    typeof duration.targetSeconds === 'number' && Number(duration.clipCount) <= Math.floor(duration.targetSeconds / 4);
+  const validDuration = record(duration) && (duration.version === 2 || duration.version === 3 && validClipCount) &&
+    typeof duration.targetSeconds === 'number' && Number.isFinite(duration.targetSeconds) && duration.targetSeconds >= 4 && duration.targetSeconds <= 180 &&
+    typeof duration.measuredSeconds === 'number' && Number.isFinite(duration.measuredSeconds) &&
+    duration.measuredSeconds >= duration.targetSeconds - 0.05 &&
+    duration.measuredSeconds <= duration.targetSeconds + (duration.version === 3 ? Number(duration.clipCount) : Math.min(3, Math.max(1, duration.targetSeconds * 0.05))) + 0.05 &&
+    Array.isArray(duration.warningCodes);
   return { audioSource: metadata.audioSource,
+    ...(validDuration ? { mediaDuration: { targetSeconds: duration.targetSeconds as number, measuredSeconds: duration.measuredSeconds as number,
+      adjusted: (duration.warningCodes as unknown[]).includes('MEDIA_DURATION_ADAPTED') } } : {}),
     storyboardRevision: typeof provenance.revision === 'number' && Number.isSafeInteger(provenance.revision) && provenance.revision > 0 ? provenance.revision : undefined,
     confirmedAt: typeof provenance.confirmedAt === 'string' && Number.isFinite(Date.parse(provenance.confirmedAt)) ? provenance.confirmedAt : undefined,
     scriptValidation: metadata.nativeScriptValidation === 'passed' || metadata.nativeScriptValidation === 'human-approved' || metadata.nativeScriptValidation === 'not-requested' || metadata.nativeScriptValidation === 'warning' ? metadata.nativeScriptValidation : 'unknown',

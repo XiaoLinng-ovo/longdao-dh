@@ -1,3 +1,4 @@
+import { seedanceClipDurations } from './seedance-capabilities.js';
 const projectDurations = Array.from({ length: 12 }, (_, index) => index + 1);
 
 export class VideoDurationError extends Error {
@@ -6,10 +7,9 @@ export class VideoDurationError extends Error {
 }
 
 export function videoClipDurations(model: string): number[] {
+  const seedance = seedanceClipDurations(model);
+  if (seedance) return seedance;
   const name = model.trim().toLowerCase().split('/').at(-1) ?? '';
-  if (/^seedance-2\.(?:0|5)(?:-[a-z0-9-]+)?$/.test(name)) {
-    return Array.from({ length: name.startsWith('seedance-2.5') ? 27 : 12 }, (_, index) => index + 4);
-  }
   if (/^sora-2(?:-pro)?(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?$/.test(name)) return [4, 8, 12];
   if (name === 'minimax-h3-max') return projectDurations.filter(seconds => seconds >= 5);
   if (/^minimax-h3(?:-highspeed|-lite)?$/.test(name)) return projectDurations.filter(seconds => seconds >= 4);

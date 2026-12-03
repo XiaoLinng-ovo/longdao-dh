@@ -1,10 +1,11 @@
+import { mediaTimingPolicyVersion, type MediaTimingPolicyVersion } from '../infrastructure/original-media-timing-policy.js';
 import { assertOriginalBoundarySource, extractOriginalBoundaryFrames } from '../infrastructure/original-boundary-frames.js';
 import { HttpError } from '../infrastructure/http.js';
 import { query } from '../infrastructure/postgres.js';
 import { getObjectStorage } from '../infrastructure/storage.js';
 
 export async function readOriginalShotCache(input: {
-  workspaceId: string; assetId: string; clipSeconds: number; backfill: boolean;
+  workspaceId: string; assetId: string; clipSeconds: number; backfill: boolean; mediaTimingPolicyVersion?: MediaTimingPolicyVersion;
   onStage?: (stage: string) => Promise<void>;
   signal?: AbortSignal;
 }) {
@@ -30,7 +31,7 @@ export async function readOriginalShotCache(input: {
   if (missingBoundaryRecord) {
     await input.onStage?.(input.backfill ? '补齐历史镜头首尾帧记录' : '本地验证历史镜头首尾帧');
     let extracted;
-    try { extracted = await extractOriginalBoundaryFrames(bytes, clipSeconds, signal); }
+    try { extracted = await extractOriginalBoundaryFrames(bytes, clipSeconds, signal, input.mediaTimingPolicyVersion); }
     catch {
       signal?.throwIfAborted();
       throw new HttpError(409, 'VIDEO_SHOT_BOUNDARY_INVALID', '历史镜头无法通过本地首尾帧及时长验证，请核对原文件');
@@ -51,8 +52,8 @@ export async function readOriginalShotCache(input: {
     }
   }
   signal?.throwIfAborted();
-  assertOriginalBoundarySource(bytes, boundaryFrames);
-  if (Math.abs(boundaryFrames.durationSeconds - clipSeconds) > 0.5) {
+  assertOriginalBoundarySource(bytes, boundaryFrames, input.mediaTimingPolicyVersion);
+  if (mediaTimingPolicyVersion(input.mediaTimingPolicyVersion) === 1 && Math.abs(boundaryFrames.durationSeconds - clipSeconds) > 0.5) {
     throw new HttpError(409, 'VIDEO_SHOT_DURATION_CHANGED', '已生成镜头的首尾帧记录与请求时长不一致，已停止复用');
   }
   return { bytes, boundaryFrames, missingBoundaryRecord };

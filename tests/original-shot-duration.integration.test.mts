@@ -8,6 +8,9 @@ import { query } from '../apps/server/src/infrastructure/postgres.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { originalShot, videoExecutionFingerprint } from '../apps/server/src/modules/original-shot-service.ts';
 import { loadProductFactPack } from '../apps/server/src/modules/product-fact-records.ts';
+import { originalShotPromptBody } from '../apps/server/src/infrastructure/original-shot-prompt.ts';
+import { validateOriginalPlan } from '../apps/server/src/infrastructure/original-plan.ts';
+import { productionVideoSuffix } from '../apps/server/src/infrastructure/original-production.ts';
 
 test('shot checkpoints submit exact five seconds and resume verified legacy-duration jobs without changing their execution config', { skip: !process.env.DATABASE_URL, timeout: 120000 }, async () => {
   const restoreDatabase = await billingTestDatabase();
@@ -20,6 +23,7 @@ test('shot checkpoints submit exact five seconds and resume verified legacy-dura
   let handlerError: unknown;
   const submittedSeconds: string[] = [];
   const submittedPrompts: Record<string, unknown>[] = [];
+  const rawPrompts: string[] = [];
   const server = createServer(async (req, res) => {
     try {
       if (req.method === 'POST') {
@@ -29,7 +33,8 @@ test('shot checkpoints submit exact five seconds and resume verified legacy-dura
         const form = await new Request('http://fixture', { method: 'POST', headers: { 'content-type': req.headers['content-type']! }, body: Buffer.concat(chunks) }).formData();
         const seconds = String(form.get('seconds'));
         submittedSeconds.push(seconds);
-        submittedPrompts.push(JSON.parse(String(form.get('prompt'))));
+        rawPrompts.push(String(form.get('prompt')));
+        submittedPrompts.push(originalShotPromptBody(String(form.get('prompt'))));
         const id = 'exact-' + creates;
         jobs.set(id, Number(seconds));
         res.end(JSON.stringify({ id, status: 'completed', seconds }));
@@ -101,6 +106,22 @@ test('shot checkpoints submit exact five seconds and resume verified legacy-dura
     await query('UPDATE generation_tasks SET input_snapshot=$2::jsonb WHERE id=$1',[taskId,JSON.stringify({brief:snapshotBrief})]);
     await assert.rejects(()=>originalShot({...input,variantIndex:6}),{code:'PRODUCT_FACT_SNAPSHOT_INVALID'});
     assert.equal(creates,3,'missing new-policy snapshot must not silently downgrade');
+
+    await query("UPDATE generation_tasks SET parameters='{}'::jsonb,input_snapshot=NULL WHERE id=$1",[taskId]);
+    const production = validateOriginalPlan({ title:'Cup',creativeConcept:'Open lid',adaptationNotes:'Original',shots:[shot],
+      creativeBible:{globalVisualAnchor:'Same desk, left window',environments:[{id:'desk',layout:'Cup centered; keyboard right'}]},
+      storyTimeline:{beats:[{id:'open',range:{startSeconds:0,endSeconds:2},environmentId:'desk',visual:shot.visual,action:'Open lid',factIds:[1]},
+        {id:'close',range:{startSeconds:2,endSeconds:5},environmentId:'desk',visual:shot.visual,action:'Close lid',factIds:[1]}],
+        sellingPointCoverage:[{factId:1,beatIds:['open','close'],demonstrationAction:'Show cup markings',expectedVisibleEvidence:'500ml marking'}]}
+    },brief,'',[],5);
+    const anchoredInput={...input,variantIndex:7,shot:production.shots[0]};
+    const anchored=await originalShot(anchoredInput);
+    assert.equal(creates,4,'anchored prompt reaches the provider exactly once');
+    assert.ok(rawPrompts.at(-1)!.startsWith('[全局视觉锚点] '));
+    assert.ok(rawPrompts.at(-1)!.endsWith(productionVideoSuffix));
+    assert.ok(submittedPrompts.at(-1)!.sharedEnvironment);
+    assert.equal((await originalShot(anchoredInput)).generatedAssetId,anchored.generatedAssetId);
+    assert.equal(creates,4,'anchored cached shot must never resubmit');
   } finally {
     const objects = await query<{ bucket: string; object_key: string }>('SELECT bucket,object_key FROM assets WHERE workspace_id=$1', [workspaceId]);
     for (const object of objects?.rows ?? []) await storage.deleteObject(object.bucket, object.object_key);

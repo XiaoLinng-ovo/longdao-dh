@@ -13,6 +13,12 @@ const material: VideoMaterial = {
 const props = { results: [], serverMode: true, onExportJson: vi.fn(), onPush: vi.fn() };
 
 describe('FissionResults playback', () => {
+  it('shows measured output instead of rounded storage duration and keeps the full video downloadable',()=>{
+    render(<FissionResults {...props} generatedMaterials={[{...material,durationSeconds:16,generationBasis:{audioSource:'model-native',scriptValidation:'passed',visualValidation:'not-assessed',mediaDuration:{targetSeconds:15,measuredSeconds:15.648,adjusted:true}}}]}/>);
+    expect(screen.getByText('目标 15 秒 · 实际 15.648 秒')).toBeVisible();
+    expect(screen.getByText('已保留完整原声音画，实际时长有小幅延长')).toBeVisible();
+    expect(screen.getByRole('button',{name:'下载视频'})).toBeEnabled();
+  });
   it('keeps warning-qualified videos downloadable and displays the actual style issue',()=>{
     const {container}=render(<FissionResults {...props} generatedMaterials={[{...material,generationBasis:{audioSource:'tts',scriptValidation:'not-requested',visualValidation:'sampled-qualified-with-warnings',qualityWarnings:[{shotIndex:1,dimension:'pace',reason:'节奏略慢，商品身份和必需演示已核对'}]}}]}/>);
     expect(container.querySelector('video')).not.toBeNull();

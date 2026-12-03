@@ -7,6 +7,8 @@ import { Card } from '../../components/ui';
 import { GenerationStatus } from '../../components/GenerationStatus';
 import { FissionCountInput } from './FissionCountInput';
 import { DirectorShotEditor } from './DirectorShotEditor';
+import { StoryBeatEditor, type EditableStoryTimeline } from './StoryBeatEditor';
+import { ContinuityStateEditor, type EditableContinuityContract } from './ContinuityStateEditor';
 import { compileEditedStoryboard,type EditableDirectorPlan } from './director-shot-editor';
 import { FissionScriptTable, LogicBreakdown, ProductionTips } from './FissionScriptTable';
 import type { LogicStep, ProductionTip, ScriptRow, ShotPresentation } from './script-presentation';
@@ -29,6 +31,8 @@ export type StoryboardShot = ShotPresentation & {
 };
 
 export type StoryboardDetail = {
+  storyTimeline?: EditableStoryTimeline;
+  continuityContracts?: EditableContinuityContract[];
   claimWarnings?:string[];
   adaptation?:Record<string,unknown>;
   logicSteps?: LogicStep[];
@@ -187,12 +191,19 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
               {(draftDetail.shots ?? []).map((shot, index) => <fieldset key={index}><legend>镜头 {index + 1}{shot.durationSeconds?` · ${shot.durationSeconds} 秒`:''}</legend>
                 {!operatorMode&&<label>镜头分析<textarea value={shot.analysis ?? ''} onChange={e => updateDraftShot(index, { analysis: e.target.value })} /></label>}
                 {shot.shotPlan?<DirectorShotEditor plan={shot.shotPlan} onChange={plan=>updateDraftShot(index,{shotPlan:plan})}/>:<label>画面<textarea value={shot.visual ?? ''} onChange={e => updateDraftShot(index, { visual: e.target.value })} /></label>}
+                {!shot.shotPlan && draftDetail.storyTimeline && <StoryBeatEditor
+                  timeline={draftDetail.storyTimeline}
+                  start={(draftDetail.shots??[]).slice(0,index).reduce((sum,s)=>sum+(s.durationSeconds??0),0)}
+                  duration={shot.durationSeconds??0}
+                  onChange={storyTimeline=>updateDraft({storyTimeline})}
+                />}
                 {textField(shot,index,'voiceover','口播')}
                 {textField(shot,index,'subtitle','字幕/花字')}
                 {!shot.shotPlan&&<><label>运镜<textarea value={shot.camera ?? ''} onChange={e => updateDraftShot(index, { camera: e.target.value })} /></label>
                 <label>转场<textarea value={shot.transition ?? ''} onChange={e => updateDraftShot(index, { transition: e.target.value })} /></label>
                 <label>音效<textarea value={shot.soundEffect ?? ''} onChange={e => updateDraftShot(index, { soundEffect: e.target.value })} /></label></>}
               </fieldset>)}
+              {draftDetail.continuityContracts && <ContinuityStateEditor contracts={draftDetail.continuityContracts} onChange={continuityContracts=>updateDraft({continuityContracts})}/>}
               </fieldset>
             </div>}
           </div>

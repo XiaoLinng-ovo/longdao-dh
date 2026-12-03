@@ -5,6 +5,9 @@ import { billingTestDatabase } from './billing-test-database.mts';
 import { query,withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
 import { withGenerationExecution } from '../apps/server/src/infrastructure/generation-execution.ts';
 import { creativeRequestProvider,copyCreativeRequests } from '../apps/server/src/modules/creative-request-journal.ts';
+import { generateOriginalPlans } from '../apps/server/src/workers/original-plans.ts';
+import { originalProductionExample } from '../apps/server/src/infrastructure/original-production-example.ts';
+import { ContentAdaptationError } from '../apps/server/src/infrastructure/original-adaptation.ts';
 import { analysisRequestPolicy } from '../apps/server/src/infrastructure/ai-providers/analysis-policy.ts';
 import { HttpError } from '../apps/server/src/infrastructure/http.ts';
 import { createServer } from 'node:http';
@@ -40,9 +43,30 @@ test('creative requests preserve paid responses, budgets and unknown execution a
     await t.test('concept/script/audit each enforce their own bounded calls',async()=>{
       const task=await makeTask();
       await withGenerationExecution(task.token,async()=>{
-        for(const stage of ['concept','script','audit'] as const){const wrapped=scoped(task,stage);await wrapped.generate(input(task.id,stage+'-1'));if(stage!=='concept')await wrapped.generate(input(task.id,stage+'-2'));await assert.rejects(()=>wrapped.generate(input(task.id,stage+'-3')),code('CREATIVE_REQUEST_BUDGET_EXHAUSTED'));}
+        for(const stage of ['concept','script','audit'] as const){
+          const wrapped=scoped(task,stage),limit=stage==='concept'?1:3;
+          for(let attempt=1;attempt<=limit;attempt++)await wrapped.generate(input(task.id,stage+'-'+attempt));
+          await assert.rejects(()=>wrapped.generate(input(task.id,stage+'-'+(limit+1))),code('CREATIVE_REQUEST_BUDGET_EXHAUSTED'));
+        }
       });
-      assert.equal((await query('SELECT count(*)::int AS n FROM generation_creative_requests WHERE task_id=$1',[task.id]))!.rows[0].n,5);
+      assert.equal((await query('SELECT count(*)::int AS n FROM generation_creative_requests WHERE task_id=$1',[task.id]))!.rows[0].n,7);
+    });
+    await t.test('two identical adaptation failures produce distinct retry requests and reach the third journaled generation',async()=>{
+      const task=await makeTask();let generated=0,validated=0;const attempts:unknown[]=[];
+      const candidate={title:'展示',creativeConcept:'展示领口',adaptationNotes:'全新场景',publishCopy:'圆领',shots:[{index:1,durationSeconds:5,visual:'桌面展示圆领',videoPrompt:'桌面展示圆领',voiceover:'圆领条纹',sellingPoint:'圆领',factIds:[1]}]};
+      const base:AiProvider={...provider,generate:async request=>{
+        generated++;attempts.push(JSON.parse(String(request.parameters.userPrompt)).validationAttempt);
+        return {status:'succeeded',outputReferences:{structured:candidate},costAmountNumber:.03,costCurrency:'USD'};
+      }};
+      const request={...input(task.id),parameters:{productBrief:{name:'毛衣',facts:['圆领'],appearance:'参考图一致',imageAssetIds:[],prohibitedClaims:''},
+        creativeMethod:{hookPattern:'细节',pacing:'快剪',demonstration:'领口',conversion:'展示',reusableTechniques:['特写'],avoidCopying:['原话']},durationSeconds:5}};
+      Object.assign(candidate, originalProductionExample(candidate.shots, request.parameters.productBrief));
+      const result=await withGenerationExecution(task.token,()=>generateOriginalPlans(scoped(task,'script','binding',base),request,1,[],undefined,undefined,async value=>{
+        if(validated++<2)throw new ContentAdaptationError('同一个枚举错误');return value as typeof candidate;
+      }));
+      assert.equal(result.status,'succeeded');assert.equal(generated,3);assert.deepEqual(attempts,[undefined,1,2]);
+      const rows=(await query('SELECT request_hash FROM generation_creative_requests WHERE task_id=$1',[task.id]))!.rows;
+      assert.equal(rows.length,3);assert.equal(new Set(rows.map(row=>row.request_hash)).size,3);
     });
     await t.test('lost response blocks changed prompts and other creative stages',async()=>{
       const task=await makeTask();let posts=0;

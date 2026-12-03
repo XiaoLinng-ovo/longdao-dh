@@ -61,7 +61,7 @@ export async function sweepTimedOutGenerationTasks(limit = 50): Promise<{ result
               workspace_id AS "workspaceId",
               task_type AS "taskType",
               retry_count AS "retryCount",
-              CASE WHEN parameters->>'renderMode' = 'ai-original' AND task_type IN ('frame-analysis', 'storyboard')
+              CASE WHEN parameters->>'renderMode' = 'ai-original' AND task_type = 'frame-analysis'
                 THEN GREATEST(max_retries, 3) ELSE max_retries END AS "maxRetries",
               status,
               provider,

@@ -3,6 +3,8 @@ import { mediaTool, localVideoFormats } from './speech-media.js';
 import { withMediaTaskProgress } from './media-task-progress.js';
 import { ORIGINAL_MAX_RENDERED_SEGMENT_SECONDS } from './original-timing.js';
 
+import { mediaAssemblyMaxSeconds, type MediaDurationReceipt } from './original-media-timing-policy.js';
+
 const FPS = 24;
 const CLOCK_TOLERANCE = 0.002;
 type DecodedFrame = { timestampSeconds: number; sha256: string };
@@ -34,16 +36,16 @@ export class OriginalAssemblyError extends Error {
 const fail = (message: string): never => { throw new OriginalAssemblyError(message); };
 const rounded = (value: number) => Number(value.toFixed(6));
 
-async function decodeRenderedFrames(path: string, signal?: AbortSignal): Promise<DecodedVideo> {
+async function decodeRenderedFrames(path: string, signal?: AbortSignal, maxSeconds = 180): Promise<DecodedVideo> {
   try {
-    return await decodeLocalVideo(path, signal);
+    return await decodeLocalVideo(path, signal, maxSeconds);
   } catch (error) {
     if (error instanceof OriginalAssemblyError) throw error;
     throw new OriginalAssemblyError('本地解码或校验过程未完成', error);
   }
 }
 
-async function decodeLocalVideo(path: string, signal?: AbortSignal): Promise<DecodedVideo> {
+async function decodeLocalVideo(path: string, signal?: AbortSignal, maxSeconds = 180): Promise<DecodedVideo> {
   const file = await stat(path);
   if (!file.isFile() || file.size < 1 || file.size > 1024 * 1024 * 1024) fail('本地视频为空或超过 1GiB');
   // Hash decoded pixels with original presentation timestamps, not compressed packets or a CFR resample.
@@ -67,7 +69,7 @@ async function decodeLocalVideo(path: string, signal?: AbortSignal): Promise<Dec
       !/^[a-f0-9]{64}$/.test(fields[5])) fail('解码帧指纹或时间戳无效');
     return { timestampSeconds, sha256: fields[5] };
   });
-  if (!frames.length || frames.length > 24 * 180 + 45) fail('解码帧数超出限制');
+  if (!frames.length || frames.length > Math.ceil(FPS * maxSeconds) + 45) fail('解码帧数超出限制');
   for (let index = 1; index < frames.length; index++) {
     const interval = frames[index].timestampSeconds - frames[index - 1].timestampSeconds;
     if (Math.abs(interval - 1 / FPS) > CLOCK_TOLERANCE) fail('存在重复时间戳、帧间隙或非 24fps 画面');
@@ -79,18 +81,20 @@ async function decodeLocalVideo(path: string, signal?: AbortSignal): Promise<Dec
 export async function verifyOriginalAssembly(input: {
   segments: { path: string; durationSeconds: number }[];
   outputPath: string;
+  mediaDuration?: MediaDurationReceipt;
   width: number;
   height: number;
   onProgress?: () => Promise<void>;
 }): Promise<OriginalAssemblyIntegrity> {
+  const maxSeconds = mediaAssemblyMaxSeconds(input.mediaDuration);
   const total = input.segments.reduce((sum, item) => sum + item.durationSeconds, 0);
-  if (!input.segments.length || input.segments.length > 45 || !Number.isFinite(total) || total > 180 ||
+  if (!input.segments.length || input.segments.length > 45 || !Number.isFinite(total) || total > maxSeconds + 1e-6 ||
     input.segments.some(item => !Number.isFinite(item.durationSeconds) || item.durationSeconds < 0.5 || item.durationSeconds > ORIGINAL_MAX_RENDERED_SEGMENT_SECONDS)) {
     fail('分段数量或目标时长无效');
   }
   const expected: DecodedVideo[] = [];
   for (const [index, segment] of input.segments.entries()) {
-    const decoded = await withMediaTaskProgress(input.onProgress, signal => decodeRenderedFrames(segment.path, signal));
+    const decoded = await withMediaTaskProgress(input.onProgress, signal => decodeRenderedFrames(segment.path, signal, maxSeconds));
     if (decoded.width !== input.width || decoded.height !== input.height) fail(`第 ${index + 1} 段画面尺寸不一致`);
     const requestedFrames = segment.durationSeconds * FPS;
     const frameTolerance = Number.isInteger(requestedFrames) ? 0 : 1;
@@ -98,7 +102,7 @@ export async function verifyOriginalAssembly(input: {
     if (Math.abs(decoded.frames[0].timestampSeconds) > CLOCK_TOLERANCE) fail(`第 ${index + 1} 段视频起点偏移`);
     expected.push(decoded);
   }
-  const actual = await withMediaTaskProgress(input.onProgress, signal => decodeRenderedFrames(input.outputPath, signal));
+  const actual = await withMediaTaskProgress(input.onProgress, signal => decodeRenderedFrames(input.outputPath, signal, maxSeconds));
   if (actual.width !== input.width || actual.height !== input.height) fail('成片画面尺寸不一致');
   const count = expected.reduce((sum, item) => sum + item.frames.length, 0);
   if (actual.frames.length !== count) fail('拼接前后帧数不一致，可能存在漏帧或重复帧');

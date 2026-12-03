@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import type { FastifyInstance } from 'fastify';
+import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { workspaceUser, writerRoles, HttpError, audit, idParams, uuidSchema } from '../infrastructure/http.js';
 import { getObjectStorage } from '../infrastructure/storage.js';
@@ -31,6 +32,11 @@ import { registerQualityResilienceRoutes } from './quality-resilience-rollout.js
 export const videoDurations = originalTargetDurations;
 export type VideoSettings = { configId: string; model: string; size: '720x1280' | '1280x720'; durationSeconds: number; transitionMode?: OriginalTransitionMode; audioMode?: 'model-native'; executionPolicy?: string; nativeAudio?: NativeAudioDirection };
 export const defaultVideoSettings: VideoSettings = { configId:'', model:'', size:'720x1280', durationSeconds:5, transitionMode:'cut' };
+export async function storyboardVideoModel(workspaceId: string, client?: PoolClient): Promise<string> {
+  const config = await getEnterpriseCapabilityConfig(workspaceId, 'video_generation', client);
+  if (!config?.model.trim()) throw new HttpError(409, 'VIDEO_MODEL_REQUIRED', '请先配置实际视频模型，不能按通用时长创作分镜');
+  return config.model;
+}
 export async function videoSettings(workspaceId: string): Promise<VideoSettings> {
   const r = await query<{ value: unknown }>(`SELECT values->'providers'->'fission_video'->'publicConfig' AS value FROM workspace_settings WHERE workspace_id=$1 AND section='api-credentials'`, [workspaceId]);
   const v = r?.rows[0]?.value; return isRecordLike(v) ? {configId:typeof v.configId==='string'?v.configId:'',model:typeof v.model==='string'?v.model:'',size:v.size==='1280x720'?'1280x720':'720x1280',durationSeconds:typeof v.durationSeconds === 'number' && Number.isInteger(v.durationSeconds) && v.durationSeconds >= 4 && v.durationSeconds <= 180 ? v.durationSeconds : defaultVideoSettings.durationSeconds,transitionMode:originalTransitionMode(v.transitionMode)} : defaultVideoSettings;

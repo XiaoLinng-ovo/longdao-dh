@@ -1,3 +1,5 @@
+import { mediaTimingPolicyVersion, type MediaTimingPolicyVersion } from './original-media-timing-policy.js';
+import { MAX_SUPPORTED_VIDEO_CLIP_SECONDS, MAX_DECODED_VIDEO_CLIP_SECONDS } from './ai-providers/seedance-capabilities.js';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -27,12 +29,13 @@ function boundaryError(code: string, message: string) {
 }
 
 /** Verify cached bytes before reuse. A changed asset must never cause a new paid submission. */
-export function assertOriginalBoundarySource(bytes: Buffer, value: unknown): asserts value is OriginalBoundaryManifest {
+export function assertOriginalBoundarySource(bytes: Buffer, value: unknown, timingVersion?: MediaTimingPolicyVersion): asserts value is OriginalBoundaryManifest {
+  mediaTimingPolicyVersion(timingVersion);
   const validFrame = (frame: unknown): frame is OriginalBoundaryFrame => isRecord(frame) &&
     Number.isInteger(frame.frameIndex) && Number(frame.frameIndex) >= 0 &&
     typeof frame.timestampSeconds === 'number' && Number.isFinite(frame.timestampSeconds) && frame.timestampSeconds >= 0 && isHash(frame.pngSha256);
   if (!isRecord(value) || value.version !== 'decoded-endpoints-v1' || !isHash(value.sourceSha256) ||
-    typeof value.durationSeconds !== 'number' || !Number.isFinite(value.durationSeconds) || value.durationSeconds <= 0 || value.durationSeconds > 12.5 ||
+    typeof value.durationSeconds !== 'number' || !Number.isFinite(value.durationSeconds) || value.durationSeconds <= 0 || value.durationSeconds > MAX_DECODED_VIDEO_CLIP_SECONDS ||
     !Number.isInteger(value.frameCount) || Number(value.frameCount) < 1 || Number(value.frameCount) > 20_000 ||
     !isDimension(value.width) || !isDimension(value.height) || !validFrame(value.first) || !validFrame(value.last) ||
     value.first.frameIndex !== 0 || value.first.timestampSeconds !== 0 || value.last.frameIndex !== Number(value.frameCount) - 1 ||
@@ -55,16 +58,16 @@ function pngDimensions(bytes: Buffer) {
 }
 
 /** Select decoded frame indices, not a near-end seek or a percentage sample. */
-export async function extractOriginalBoundaryFrames(bytes: Buffer, expectedSeconds: number, signal?: AbortSignal) {
+export async function extractOriginalBoundaryFrames(bytes: Buffer, expectedSeconds: number, signal?: AbortSignal, timingVersion?: MediaTimingPolicyVersion) {
   signal?.throwIfAborted();
   if (!bytes.length || bytes.length > 100 * 1024 * 1024) throw new Error('AI镜头为空或超过 100MiB');
-  if (!Number.isInteger(expectedSeconds) || expectedSeconds < 1 || expectedSeconds > 12) throw new Error('AI镜头时长必须为 1 至 12 秒整数');
+  if (!Number.isInteger(expectedSeconds) || expectedSeconds < 1 || expectedSeconds > MAX_SUPPORTED_VIDEO_CLIP_SECONDS) throw new Error('AI镜头时长超出支持的模型范围');
   const directory = await mkdtemp(join(tmpdir(), 'longdao-boundaries-'));
   try {
     signal?.throwIfAborted();
     const path = join(directory, 'scene.mp4');
     await writeFile(path, bytes);
-    const media = await verifyOriginalScene(path, expectedSeconds, signal);
+    const media = await verifyOriginalScene(path, expectedSeconds, signal, timingVersion);
     const probe = JSON.parse((await mediaTool(process.env.FFPROBE_PATH || 'ffprobe', [
       '-v', 'error', '-threads', '1', '-protocol_whitelist', 'file,pipe', '-format_whitelist', localVideoFormats,
       '-max_pixels', String(4096 * 4096),
@@ -98,7 +101,7 @@ export async function extractOriginalBoundaryFrames(bytes: Buffer, expectedSecon
       first: { frameIndex: 0, timestampSeconds: 0, pngSha256: digest(firstFrame) },
       last: { frameIndex: lastIndex, timestampSeconds: Number((timestamps[lastIndex] - timestamps[0]).toFixed(6)), pngSha256: digest(lastFrame) },
     };
-    assertOriginalBoundarySource(bytes, manifest);
+    assertOriginalBoundarySource(bytes, manifest, timingVersion);
     return { manifest, firstFrame, lastFrame };
   } finally {
     await rm(directory, { recursive: true, force: true });

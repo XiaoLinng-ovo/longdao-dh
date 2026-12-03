@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { selectCreativeConcept } from '../apps/server/src/infrastructure/creative-screening.ts';
 import { generateOriginalPlans } from '../apps/server/src/workers/original-plans.ts';
+import { originalPrompt } from '../apps/server/src/infrastructure/original-plan.ts';
+const storyboard = (parameters: Record<string, unknown>) => { const result = JSON.parse(originalPrompt('storyboard', parameters).userPrompt).requiredOutput; delete result.adaptation; return result; };
 
 const concepts=[0,1,2].map(i=>({angle:'角度'+i,hook:'开场'+i,demonstration:'实物展示',payoff:'看清细节',factIds:[1],
   scores:{hook:3+i,evidence:4,naturalness:4,feasibility:4,distinctness:4}}));
@@ -23,7 +25,7 @@ test('unusable saved creative screening falls back to direct script creation wit
       scripts++;const prompt=JSON.parse(request.parameters.userPrompt);
       assert.equal(prompt.selectedConcept,undefined);assert.deepEqual(prompt.product.facts,[{id:1,fact:'500ml'}]);
       assert.deepEqual(prompt.conceptWarnings,['CREATIVE_CONCEPTS_INVALID']);
-      return{status:'succeeded' as const,outputReferences:{structured:{title:'直接成稿',shots:[]}}};
+      return{status:'succeeded' as const,outputReferences:{structured:storyboard(parameters)}};
     }};
     const result=await generateOriginalPlans(provider,input,1,[],undefined,undefined,undefined,undefined,undefined,{save:async value=>{saved=value;}});
     assert.deepEqual(result.metadata?.creativeWarnings,['CREATIVE_CONCEPTS_INVALID']);
@@ -39,7 +41,7 @@ test('new creative policy generates three short ideas once then expands only the
   const provider={name:'fixture',capabilities:{taskTypes:['storyboard','creative-screening']},generate:async request=>{
     if(request.taskType==='creative-screening'){ideas++;return{status:'succeeded' as const,outputReferences:{structured:{concepts}}};}
     scripts++;assert.equal(JSON.parse(request.parameters.userPrompt).selectedConcept.id,3);
-    return{status:'succeeded' as const,outputReferences:{structured:{title:'成稿',shots:[]}}};
+    return{status:'succeeded' as const,outputReferences:{structured:storyboard(parameters)}};
   }};
   await generateOriginalPlans(provider,input,1,[],undefined,undefined,undefined,undefined,undefined,{save:async value=>{saved=value;}});
   assert.equal(ideas,1);assert.equal(scripts,1);

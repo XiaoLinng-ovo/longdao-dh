@@ -167,11 +167,11 @@ test('isolated original pipeline: method -> factual product -> new script -> new
     const params = { renderMode: 'ai-original', analysisTaskId: analysis.id, productBrief: { facts: ['CLIENT_FORGED'] }, systemPrompt: 'CLIENT_FORGED', durationSeconds: 96 };
     const script = await run('storyboard', params); assert.equal(script.status, 'succeeded', script.errorMessage);
     assert.equal(script.timeoutSeconds, 1800, 'script analysis must not inherit the video-render timeout');
-    assert.equal(script.maxRetries, 3, 'script analysis must remain automatically retryable');
+    assert.equal(script.maxRetries, 2, 'original script validation allows two automatic retries');
     const versions = await call('GET', `/api/v1/generation-tasks/${script.id}/versions`); assert.equal(versions[0].parameters.productBrief.revision, brief.revision); assert.equal(versions[0].parameters.durationSeconds, 4);
     const chatBefore = chatCalls;
     const single = await run('product-video', { ...params, storyboardTaskId: script.id }); assert.equal(single.status, 'succeeded', single.errorMessage);
-    assert.equal(chatCalls, chatBefore); assert.equal(videoCalls, 1); assert.equal(single.timeoutSeconds, 43200); assert.equal(single.maxRetries, 0);
+    assert.equal(chatCalls, chatBefore); assert.equal(videoCalls, 1); assert.equal(single.timeoutSeconds, 43200); assert.equal(single.maxRetries, 2);
     const state = (await query<any>('SELECT provider_job_id,asset_id FROM fission_original_shots WHERE workspace_id=$1', [workspaceId]))!.rows[0]; assert.ok(state.asset_id); assert.equal(state.provider_job_id, 'original-1');
     const cached = await originalShot({ workspaceId, taskId: single.id, variantIndex: 1, shot: freshShot, brief: validateProductBrief(brief), reference: await prepareProductReference(image, '720x1280'), config: await videoConfig(workspaceId), onProgress: async () => {} });
     assert.equal(cached.generatedAssetId, state.asset_id); assert.equal(videoCalls, 1, 'cached shot must not submit paid generation again');

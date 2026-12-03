@@ -128,7 +128,8 @@ export function FissionResults({ results, serverMode = false, generatedMaterials
     {exportStatus && !exporting && <p className={exportStatus.error ? 'form-error' : 'fission-export-status'} role={exportStatus.error ? 'alert' : 'status'}>{exportStatus.text}</p>}
     <div className="result-grid">{generatedMaterials.length ? generatedMaterials.map((item) => <div className="result-card condensed" key={item.id}>
       {isUsable(item) ? <ResultVideo key={item.assetId} sourceUrl={item.sourceUrl!} title={item.title} /> : <div className="result-cover">预览文件暂不可用</div>}
-      <b>{item.title}</b><small>{item.durationSeconds} 秒</small>
+      <b>{item.title}</b><small>{item.generationBasis?.mediaDuration ? `目标 ${item.generationBasis.mediaDuration.targetSeconds} 秒 · 实际 ${Number(item.generationBasis.mediaDuration.measuredSeconds.toFixed(3))} 秒` : `${item.durationSeconds} 秒`}</small>
+      {item.generationBasis?.mediaDuration?.adjusted&&<p role="status">已保留完整原声音画，实际时长有小幅延长</p>}
       {(item.generationBasis?.scriptValidation==='warning'||item.generationBasis?.visualValidation==='sampled-qualified-with-warnings'||Boolean(item.generationBasis?.checkWarnings?.length))&&<p role="status">视频已完成，内容检查有提示</p>}
       {item.publishCopy || item.spokenScript || item.scriptHooks?.length ? <p className="result-copy">{item.publishCopy || item.spokenScript || item.scriptHooks?.join(' / ')}</p> : null}
       {item.generationBasis && <details className="generation-basis">

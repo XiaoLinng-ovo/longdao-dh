@@ -1,3 +1,5 @@
+import { mediaTimingPolicyVersion } from '../infrastructure/original-media-timing-policy.js';
+import { qualityRetryPolicy } from '../infrastructure/quality-resilience.js';
 import { creationAssetAccess } from './creation-privacy.js';
 import { captureGenerationInput } from './generation-input-snapshot.js';
 import type { PoolClient } from 'pg';
@@ -64,6 +66,7 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
       const count = body.parameters?.count ?? 1;
       if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) throw new HttpError(400, 'ORIGINAL_COUNT_INVALID', '原创生成数量须为正整数');
     }
+    if (body.parameters?.mediaTimingPolicyVersion !== undefined) mediaTimingPolicyVersion(body.parameters.mediaTimingPolicyVersion);
     const taskParameters = { ...body.parameters };
     if (original && ['storyboard', 'product-video', 'batch-fission'].includes(body.type) && !(batch && taskParameters.workflowVersion === 2)) {
       // Snapshot the saved duration so queued tasks and retries survive settings changes.
@@ -74,7 +77,7 @@ export async function createGenerationTaskInTransaction(client: PoolClient, user
     }
     const parameters = JSON.stringify(taskParameters);
     const timeoutSeconds = normalizeTimeout(body.timeoutSeconds ?? (originalVideoGeneration ? 43200 : undefined));
-    const maxRetries = normalizeMaxRetries(body.maxRetries ?? (originalVideoGeneration ? 0 : undefined));
+    const maxRetries = normalizeMaxRetries(body.maxRetries ?? (original && ['storyboard', 'product-video', 'batch-fission'].includes(body.type) ? qualityRetryPolicy.maxRetries : undefined));
     const recreationSessionId = typeof body.parameters?.recreationSessionId === 'string' ? body.parameters.recreationSessionId : null;
 
     let effectiveProductId = body.productId ?? null;

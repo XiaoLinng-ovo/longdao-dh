@@ -28,7 +28,7 @@ const allowedDetails = new Set([
   'httpStatus', 'upstreamCode', 'upstreamRequestId', 'submissionRejected', 'videoModel', 'seconds',
   'size', 'resolution', 'ratio', 'operation', 'automaticRetry', 'queue', 'jobId', 'connectionId',
   'campaignId', 'eventId', 'errorName', 'requestId', 'method', 'route', 'statusCode',
-  'timingPolicy', 'variantIndex', 'shotIndex', 'requestedSeconds', 'containerSeconds', 'videoSeconds',
+  'timingPolicy', 'policyVersion', 'targetSeconds', 'totalToleranceSeconds', 'variantIndex', 'shotIndex', 'requestedSeconds', 'containerSeconds', 'videoSeconds',
   'videoStartSeconds', 'audioStartSeconds', 'decodedSamples', 'decodedAudioSeconds', 'sourceFrameCount',
   'sourceFrameRate', 'outputSeconds', 'adjustmentSeconds', 'cumulativeAdjustmentSeconds', 'avDifferenceSeconds',
   'mismatchKind', 'reviewRequired', 'expectedTextSha256', 'actualTextSha256', 'expectedLength', 'actualLength',

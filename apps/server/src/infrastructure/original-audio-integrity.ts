@@ -3,11 +3,11 @@ import { open, readFile, stat } from 'node:fs/promises';
 import { mediaTool, localVideoFormats } from './speech-media.js';
 import { withMediaTaskProgress } from './media-task-progress.js';
 import { ORIGINAL_MAX_RENDERED_SEGMENT_SECONDS } from './original-timing.js';
+import { mediaAssemblyMaxSeconds, type MediaDurationReceipt } from './original-media-timing-policy.js';
 
 export const ORIGINAL_AUDIO_RATE = 48000;
 const CHANNELS = 2;
 const BYTES_PER_SAMPLE = CHANNELS * 2;
-const MAX_SAMPLES = ORIGINAL_AUDIO_RATE * 180;
 export type OriginalAudioPlan = {
   sampleRate: 48000; channels: 2; sampleCount: number; pcmSha256: string;
   segments: { index: number; startSample: number; sampleCount: number; pcmSha256: string }[];
@@ -36,10 +36,11 @@ async function localOperation<T>(operation: () => Promise<T>): Promise<T> {
 
 /** Concatenate exact stereo PCM samples before the sole lossy encode. Never crossfade speech. */
 export async function assembleOriginalAudio(input: {
-  segments: { path: string; sampleCount: number }[]; outputPath: string; onProgress?: () => Promise<void>;
+  segments: { path: string; sampleCount: number }[]; outputPath: string; onProgress?: () => Promise<void>; mediaDuration?: MediaDurationReceipt;
 }): Promise<OriginalAudioPlan> {
+  const maxSamples = Math.round(ORIGINAL_AUDIO_RATE * mediaAssemblyMaxSeconds(input.mediaDuration));
   const total = input.segments.reduce((sum, segment) => sum + segment.sampleCount, 0);
-  if (!input.segments.length || input.segments.length > 45 || !Number.isSafeInteger(total) || total > MAX_SAMPLES ||
+  if (!input.segments.length || input.segments.length > 45 || !Number.isSafeInteger(total) || total > maxSamples ||
     input.segments.some(segment => !Number.isSafeInteger(segment.sampleCount) || segment.sampleCount < ORIGINAL_AUDIO_RATE / 2 ||
       segment.sampleCount > ORIGINAL_AUDIO_RATE * ORIGINAL_MAX_RENDERED_SEGMENT_SECONDS)) fail('音频分段计划无效');
   await input.onProgress?.();
@@ -68,9 +69,10 @@ export async function assembleOriginalAudio(input: {
 
 /** Verify native AAC decoding without resampling or repairing timestamps. */
 export async function verifyOriginalAudio(input: {
-  path: string; plan: OriginalAudioPlan; onProgress?: () => Promise<void>; signal?: AbortSignal;
+  path: string; plan: OriginalAudioPlan; onProgress?: () => Promise<void>; signal?: AbortSignal; mediaDuration?: MediaDurationReceipt;
 }): Promise<OriginalAudioIntegrity> {
-  if (!Number.isSafeInteger(input.plan.sampleCount) || input.plan.sampleCount < 1 || input.plan.sampleCount > MAX_SAMPLES) fail('音频采样计划无效');
+  const maxSamples = Math.round(ORIGINAL_AUDIO_RATE * mediaAssemblyMaxSeconds(input.mediaDuration));
+  if (!Number.isSafeInteger(input.plan.sampleCount) || input.plan.sampleCount < 1 || input.plan.sampleCount > maxSamples) fail('音频采样计划无效');
   return withMediaTaskProgress(input.onProgress, progressSignal => localOperation(async () => {
     const signals=[input.signal,progressSignal].filter((signal):signal is AbortSignal=>signal!==undefined);
     const signal=signals.length?AbortSignal.any(signals):undefined;
@@ -98,7 +100,7 @@ export async function verifyOriginalAudio(input: {
         !Number.isSafeInteger(samples) || samples < 1 || samples > 1024 || bytes !== samples * BYTES_PER_SAMPLE ||
         !/^[a-f0-9]{64}$/.test(fields[5])) fail('音频存在采样间隙、重叠或无效解码帧');
       decodedSamples += samples;
-      if (++frames > Math.ceil(MAX_SAMPLES / 1024) + 1 || decodedSamples > input.plan.sampleCount + 1023) fail('音频存在累计编码填充或超长采样');
+      if (++frames > Math.ceil(maxSamples / 1024) + 1 || decodedSamples > input.plan.sampleCount + 1023) fail('音频存在累计编码填充或超长采样');
     }
     if (!frames || decodedSamples < input.plan.sampleCount) fail('音频解码采样缺失');
     return { ...input.plan, version: 'continuous-audio-v1', status: 'verified', scope: 'audio-samples-and-timing',

@@ -7,12 +7,14 @@ import { verifyIngestEnvironment } from '../infrastructure/video-ingest.js';
 import { videoIdFromUrl } from '../infrastructure/douyin-player-media.js';
 import { StorageOperationError } from '../infrastructure/storage-errors.js';
 import { VideoToolError } from '../infrastructure/video-validator-environment.js';
+import { BuyinMediaEnvironmentError, verifyBuyinPythonMedia } from '../infrastructure/buyin-python-media.js';
 
 const defaults = {
   logins: videoBrowserLogins, claim: claimBuyinArchiveJob, release: releaseBuyinArchiveJob,
   download: downloadBuyinVideo, ingest: ingestDownloadBuffer,
   async verify() {
     await verifyIngestEnvironment();
+    await verifyBuyinPythonMedia();
     const storage = getObjectStorage();
     if (!storage.isConfigured()) throw new Error('STORAGE_NOT_CONFIGURED');
     await storage.ensureBucket();
@@ -27,7 +29,7 @@ export async function processNextBuyinArchive(deps = defaults) {
   }
   // Global environment failures must not consume every video's retry budget.
   try { await deps.verify(); } catch {
-    archiveWorkerState.state = 'environment_error'; archiveWorkerState.detail = '请检查对象存储、FFmpeg/FFprobe 配置和可用性';
+    archiveWorkerState.state = 'environment_error'; archiveWorkerState.detail = '请检查 Python/httpx 下载器、对象存储、FFmpeg/FFprobe 配置和可用性';
     return false;
   }
   for (const session of sessions) {
@@ -44,7 +46,7 @@ export async function processNextBuyinArchive(deps = defaults) {
       } catch (error) {
         const disconnected = /(?:browser|context|connection|target).*(?:closed|disconnected)|ECONNREFUSED/i.test(error instanceof Error ? error.message : '');
         const interaction = error instanceof VideoBrowserInteractionRequired;
-        const environment = error instanceof StorageOperationError || error instanceof VideoToolError;
+        const environment = error instanceof StorageOperationError || error instanceof VideoToolError || error instanceof BuyinMediaEnvironmentError;
         await deps.release(job, interaction || disconnected, error instanceof Error ? error.message : undefined, environment);
         if (interaction) deps.logins.requireInteraction(session.workspaceId, session.actorId, videoIdFromUrl(job.sourceUrl)!);
         archiveWorkerState.state = environment ? 'environment_error' : interaction || disconnected ? 'login_required' : 'retrying';

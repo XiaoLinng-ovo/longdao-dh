@@ -3,7 +3,9 @@ import { mkdtemp, readFile, writeFile, stat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mediaTool, localVideoFormats } from './speech-media.js';
+import { mediaTimingPolicyVersion, mediaTotalTolerance, MEDIA_TIMING_REVIEW_REQUIRED, type MediaTimingPolicyVersion } from './original-media-timing-policy.js';
 import { ORIGINAL_FRAME_RATE, type OriginalSegmentTiming } from './original-timing.js';
+import { MAX_SUPPORTED_VIDEO_CLIP_SECONDS, MAX_DECODED_VIDEO_CLIP_SECONDS } from './ai-providers/seedance-capabilities.js';
 
 export const NATIVE_TIMING_POLICY = 'native-content-preserving-v1';
 export const NATIVE_SAMPLE_RATE = 48000;
@@ -25,7 +27,7 @@ export type NativeMeasurement = {
   decodedSamples: number; sourceFrameCount: number; sourceFrameRate: number;
 };
 export type NativeTimingReport = NativeMeasurement & {
-  policy: typeof NATIVE_TIMING_POLICY; requestedSeconds: number; outputSeconds: number;
+  policy: typeof NATIVE_TIMING_POLICY | 'native-content-preserving-v2' | 'seedance-frame-duration-v3'; policyVersion?: 2 | 3; targetSeconds?: number; clipCount?: number; totalToleranceSeconds?: number; requestedSeconds: number; outputSeconds: number;
   timingMode: 'preserve-native' | 'strict'; adaptation: 'unchanged' | 'padded';
   adjustmentSeconds: number; cumulativeAdjustmentSeconds: number;
   leadingAudioSamples: number; trailingAudioSamples: number;
@@ -35,23 +37,28 @@ export type NativeTimingReport = NativeMeasurement & {
 /** Input tolerance never weakens the exact frame/sample contract of the encoded output. */
 export function planNativeTiming(input: {
   measurement: NativeMeasurement; requestedSeconds: number; startFrame: number; shotIndex: number;
-  cumulativeAdjustmentSeconds: number; exact?: boolean;
+  cumulativeAdjustmentSeconds: number; exact?: boolean; mediaTimingPolicyVersion?: MediaTimingPolicyVersion; totalRequestedSeconds?: number; clipCount?: number;
 }): { timing: OriginalSegmentTiming; report: NativeTimingReport } {
   const m = input.measurement;
-  const details: NativeFailureDetails = { timingPolicy: NATIVE_TIMING_POLICY, shotIndex: input.shotIndex,
+  const version = mediaTimingPolicyVersion(input.mediaTimingPolicyVersion);
+  const policy = version === 3 ? 'seedance-frame-duration-v3' : version === 2 ? 'native-content-preserving-v2' : NATIVE_TIMING_POLICY;
+  const totalTolerance = version >= 2 ? mediaTotalTolerance(input.totalRequestedSeconds!, version, input.clipCount) : NATIVE_MAX_TOTAL_ADJUSTMENT;
+  const shotTolerance = version === 3 ? 1 : NATIVE_MAX_SHOT_ADJUSTMENT;
+  const details: NativeFailureDetails = { timingPolicy: policy, ...(version >= 2 ? { policyVersion: version, targetSeconds: input.totalRequestedSeconds!, totalToleranceSeconds: totalTolerance } : {}), shotIndex: input.shotIndex,
     timingMode: input.exact ? 'strict' : 'preserve-native',
     requestedSeconds: input.requestedSeconds, ...m, decodedAudioSeconds: m.decodedSamples / NATIVE_SAMPLE_RATE,
     cumulativeAdjustmentSeconds: input.cumulativeAdjustmentSeconds };
   const fail = (code: string, reason: string): never => {
+    if (code === MEDIA_TIMING_REVIEW_REQUIRED) details.reviewRequired = true;
     throw new OriginalNativeMediaError(code, '镜头 ' + input.shotIndex + '：' + reason + '；原镜头已保留，不会自动重新付费生成', details);
   };
   if (!Number.isSafeInteger(input.startFrame) || input.startFrame < 0 || !Number.isSafeInteger(input.shotIndex) || input.shotIndex < 1 ||
-    Object.values(m).some(value => !Number.isFinite(value)) || m.containerSeconds <= 0 || m.containerSeconds > 24.5 ||
-    m.videoSeconds <= 0 || m.videoSeconds > 24.5 || !Number.isSafeInteger(m.decodedSamples) || m.decodedSamples <= 0 ||
-    m.decodedSamples > NATIVE_SAMPLE_RATE * 24.5 || !Number.isSafeInteger(m.sourceFrameCount) || m.sourceFrameCount < 1 ||
+    Object.values(m).some(value => !Number.isFinite(value)) || m.containerSeconds <= 0 || m.containerSeconds > MAX_DECODED_VIDEO_CLIP_SECONDS ||
+    m.videoSeconds <= 0 || m.videoSeconds > MAX_DECODED_VIDEO_CLIP_SECONDS || !Number.isSafeInteger(m.decodedSamples) || m.decodedSamples <= 0 ||
+    m.decodedSamples > NATIVE_SAMPLE_RATE * MAX_DECODED_VIDEO_CLIP_SECONDS || !Number.isSafeInteger(m.sourceFrameCount) || m.sourceFrameCount < 1 ||
     m.sourceFrameRate < 1 || m.sourceFrameRate > 120 || Math.abs(m.videoStartSeconds) > 0.05 + EPSILON ||
     Math.abs(m.audioStartSeconds) > 0.05 + EPSILON || !Number.isFinite(input.requestedSeconds) || input.requestedSeconds < 0.5 ||
-    input.requestedSeconds > 24 || !Number.isFinite(input.cumulativeAdjustmentSeconds) || input.cumulativeAdjustmentSeconds < 0) {
+    input.requestedSeconds > MAX_SUPPORTED_VIDEO_CLIP_SECONDS || !Number.isFinite(input.cumulativeAdjustmentSeconds) || input.cumulativeAdjustmentSeconds < 0) {
     fail('ORIGINAL_NATIVE_TIMESTAMPS_INVALID', '原生音画时间参数无效或起点偏移过大');
   }
   const origin = Math.min(m.videoStartSeconds, m.audioStartSeconds);
@@ -63,8 +70,10 @@ export function planNativeTiming(input: {
   if (Math.abs(videoEnd - audioEnd) > NATIVE_MAX_AV_DIFFERENCE + EPSILON) {
     fail('ORIGINAL_NATIVE_AV_OUT_OF_SYNC', '原生音画端点差 ' + Math.abs(videoEnd - audioEnd).toFixed(3) + ' 秒，超出自动适配范围');
   }
-  if ([videoEnd, audioEnd].some(duration => Math.abs(duration - input.requestedSeconds) > NATIVE_MAX_SHOT_ADJUSTMENT + EPSILON)) {
-    fail('ORIGINAL_NATIVE_DURATION_MISMATCH', '请求 ' + input.requestedSeconds + ' 秒，画面 ' + videoEnd.toFixed(6) + ' 秒，原声 ' + audioEnd.toFixed(6) + ' 秒，超出自动适配范围');
+  if ([videoEnd, audioEnd].some(duration => version === 3
+    ? duration < input.requestedSeconds - NATIVE_MAX_AV_DIFFERENCE - EPSILON || duration >= input.requestedSeconds + 1
+    : Math.abs(duration - input.requestedSeconds) > shotTolerance + EPSILON)) {
+    fail(version >= 2 ? MEDIA_TIMING_REVIEW_REQUIRED : 'ORIGINAL_NATIVE_DURATION_MISMATCH', '请求 ' + input.requestedSeconds + ' 秒，画面 ' + videoEnd.toFixed(6) + ' 秒，原声 ' + audioEnd.toFixed(6) + ' 秒，超出自动适配范围');
   }
   const frames = Math.ceil(Math.max(input.requestedSeconds, videoEnd, audioEnd) * ORIGINAL_FRAME_RATE - 1e-9);
   const outputSeconds = frames / ORIGINAL_FRAME_RATE;
@@ -72,9 +81,9 @@ export function planNativeTiming(input: {
   const cumulativeAdjustmentSeconds = input.cumulativeAdjustmentSeconds + adjustmentSeconds;
   Object.assign(details, { outputSeconds, adjustmentSeconds, cumulativeAdjustmentSeconds });
   if (input.exact && adjustmentSeconds > EPSILON) fail('ORIGINAL_NATIVE_EXACT_DURATION_CONFLICT', '精确时长要求与保留完整原声冲突，请核对原镜头');
-  if (adjustmentSeconds > NATIVE_MAX_SHOT_ADJUSTMENT + EPSILON || cumulativeAdjustmentSeconds > NATIVE_MAX_TOTAL_ADJUSTMENT + EPSILON ||
-    input.startFrame / ORIGINAL_FRAME_RATE + outputSeconds > 180) {
-    fail('ORIGINAL_NATIVE_ADJUSTMENT_LIMIT', '音画补齐或成片累计延长超过安全上限');
+  if (adjustmentSeconds > shotTolerance + EPSILON || cumulativeAdjustmentSeconds > totalTolerance + EPSILON ||
+    input.startFrame / ORIGINAL_FRAME_RATE + outputSeconds > (version >= 2 ? input.totalRequestedSeconds! + (input.exact ? 0 : totalTolerance) : 180) + EPSILON) {
+    fail(version >= 2 ? MEDIA_TIMING_REVIEW_REQUIRED : 'ORIGINAL_NATIVE_ADJUSTMENT_LIMIT', '音画补齐或成片累计延长超过安全上限');
   }
   const outputStartSeconds = input.startFrame / ORIGINAL_FRAME_RATE;
   const timing: OriginalSegmentTiming = {
@@ -85,7 +94,7 @@ export function planNativeTiming(input: {
       outputStartSeconds: outputStartSeconds + leadingAudioSamples / NATIVE_SAMPLE_RATE,
       outputEndSeconds: outputStartSeconds + audioEnd, trailingPaddingSeconds: outputSeconds - audioEnd },
   };
-  const report: NativeTimingReport = { ...m, policy: NATIVE_TIMING_POLICY, timingMode: input.exact ? 'strict' : 'preserve-native',
+  const report: NativeTimingReport = { ...m, policy, ...(version >= 2 ? { policyVersion: version as 2 | 3, targetSeconds: input.totalRequestedSeconds!, totalToleranceSeconds: totalTolerance, ...(version === 3 ? { clipCount: input.clipCount } : {}) } : {}), timingMode: input.exact ? 'strict' : 'preserve-native',
     adaptation: adjustmentSeconds > EPSILON || outputSeconds - videoEnd > EPSILON || outputSeconds - audioEnd > EPSILON ? 'padded' : 'unchanged', requestedSeconds: input.requestedSeconds,
     outputSeconds, adjustmentSeconds, cumulativeAdjustmentSeconds, leadingAudioSamples,
     trailingAudioSamples: frames * (NATIVE_SAMPLE_RATE / ORIGINAL_FRAME_RATE) - leadingAudioSamples - m.decodedSamples,
@@ -114,14 +123,14 @@ export async function inspectNativeScene(input: { path: string; pcmPath: string;
     const rate = String(video.avg_frame_rate).split('/').map(Number);
     const frameRate = rate[0] / rate[1];
     if (!Number.isFinite(frameRate) || frameRate < 1 || frameRate > 120 ||
-      !Number.isFinite(Number(metadata.format?.duration)) || Number(metadata.format.duration) > 24.5) {
+      !Number.isFinite(Number(metadata.format?.duration)) || Number(metadata.format.duration) > MAX_DECODED_VIDEO_CLIP_SECONDS) {
       fail('ORIGINAL_NATIVE_TIMESTAMPS_INVALID', '画面帧率或容器时长无效');
     }
     const probe = JSON.parse((await mediaTool(process.env.FFPROBE_PATH || 'ffprobe', [...source,
       '-select_streams', 'v:0', '-show_frames', '-show_entries', 'frame=best_effort_timestamp_time,duration_time,pkt_duration_time',
       '-of', 'json', input.path], undefined, 60000, signal)).toString());
     const frames = probe.frames as { best_effort_timestamp_time?: string; duration_time?: string; pkt_duration_time?: string }[];
-    if (!Array.isArray(frames) || !frames.length || frames.length > 3000) fail('ORIGINAL_NATIVE_TIMESTAMPS_INVALID', '缺少有效画面帧');
+    if (!Array.isArray(frames) || !frames.length || frames.length > Math.ceil(MAX_DECODED_VIDEO_CLIP_SECONDS * 120)) fail('ORIGINAL_NATIVE_TIMESTAMPS_INVALID', '缺少有效画面帧');
     const timestamps = frames.map(frame => Number(frame.best_effort_timestamp_time));
     if (timestamps.some((pts, index) => !Number.isFinite(pts) || index > 0 &&
       (pts <= timestamps[index - 1] || pts - timestamps[index - 1] > Math.max(0.15, 2 / frameRate)))) {
@@ -150,12 +159,12 @@ export async function inspectNativeScene(input: { path: string; pcmPath: string;
         fail('ORIGINAL_NATIVE_TIMESTAMPS_INVALID', '原声音轨存在采样间隙、重叠或时间戳异常');
       }
       sourceSamples += Number(frame.nb_samples);
-      if(sourceSamples > sourceSampleRate * 24.5)fail('ORIGINAL_NATIVE_AUDIO_INVALID', '原声音轨超过本地处理时长上限');
+      if(sourceSamples > sourceSampleRate * MAX_DECODED_VIDEO_CLIP_SECONDS)fail('ORIGINAL_NATIVE_AUDIO_INVALID', '原声音轨超过本地处理时长上限');
     }
     await mediaTool(process.env.FFMPEG_PATH || 'ffmpeg', [...source, '-xerror', '-y', '-i', input.path,
       '-map', '0:a:0', '-vn', '-c:a', 'pcm_s16le', '-ar', String(NATIVE_SAMPLE_RATE), '-ac', '2', '-f', 's16le', input.pcmPath], undefined, 60000, signal);
     const info = await stat(input.pcmPath);
-    if (!info.size || info.size % SAMPLE_BYTES !== 0 || info.size > NATIVE_SAMPLE_RATE * 24.5 * SAMPLE_BYTES) {
+    if (!info.size || info.size % SAMPLE_BYTES !== 0 || info.size > NATIVE_SAMPLE_RATE * MAX_DECODED_VIDEO_CLIP_SECONDS * SAMPLE_BYTES) {
       fail('ORIGINAL_NATIVE_AUDIO_INVALID', '原声音频解码采样无效或超出范围');
     }
     const pcm = await readFile(input.pcmPath);

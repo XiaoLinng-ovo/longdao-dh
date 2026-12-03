@@ -218,7 +218,7 @@ export interface VideoMaterial {
   copyrightStatus?: 'safe' | 'review' | 'risk' | 'unknown';
   copyrightHint?: string;
   scriptHooks?: string[];
-  generationBasis?: { audioSource: 'model-native' | 'tts'; storyboardRevision?: number; confirmedAt?: string; scriptValidation: 'passed' | 'human-approved' | 'not-requested' | 'warning' | 'unknown'; checkWarnings?: {code:string;shotIndex:number;stage:string}[]; qualityWarnings?: {shotIndex:number;dimension:string;reason:string}[]; visualValidation: 'not-assessed' | 'sampled-qualified' | 'sampled-qualified-with-warnings' };
+  generationBasis?: { mediaDuration?: { targetSeconds: number; measuredSeconds: number; adjusted: boolean }; audioSource: 'model-native' | 'tts'; storyboardRevision?: number; confirmedAt?: string; scriptValidation: 'passed' | 'human-approved' | 'not-requested' | 'warning' | 'unknown'; checkWarnings?: {code:string;shotIndex:number;stage:string}[]; qualityWarnings?: {shotIndex:number;dimension:string;reason:string}[]; visualValidation: 'not-assessed' | 'sampled-qualified' | 'sampled-qualified-with-warnings' };
   spokenScript?: string;
   publishCopy?: string;
   /** Selected platform records linked to this source material; source productId is preserved. */

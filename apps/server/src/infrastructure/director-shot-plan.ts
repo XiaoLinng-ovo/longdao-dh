@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MAX_SUPPORTED_VIDEO_CLIP_SECONDS } from './ai-providers/seedance-capabilities.js';
 
 export type DirectorShotPlan={version:1;purpose:string;durationSeconds:number;subject:string;setting:string;productEvidenceRefs:number[];
   openingState:string;actionBeats:{start:number;end:number;action:string;endState:string}[];
@@ -15,11 +16,13 @@ export function validateDirectorShotPlan(value:unknown,factCount:number):Directo
   const text=(v:unknown,field:string,max:number,empty=false)=>typeof v==='string'&&v.length<=max&&(empty||v.trim())?v.trim():fail(field);
   const list=(v:unknown,field:string,maxItems:number,maxText:number)=>Array.isArray(v)&&v.length<=maxItems?v.map(item=>text(item,field,maxText)):fail(field);
   const choice=<T extends string>(v:unknown,field:string,values:readonly T[]):T=>typeof v==='string'&&values.includes(v as T)?v as T:fail(field);
-  if(!record(value)||value.version!==1||!Number.isInteger(value.durationSeconds)||Number(value.durationSeconds)<1||Number(value.durationSeconds)>12)return fail('version/durationSeconds');
+  if(!record(value))return fail('shotPlan（须为非空对象）');
+  if(value.version!==1)return fail('shotPlan.version（须为整数1）');
+  if(!Number.isInteger(value.durationSeconds)||Number(value.durationSeconds)<1||Number(value.durationSeconds)>MAX_SUPPORTED_VIDEO_CLIP_SECONDS)return fail('shotPlan.durationSeconds（须为模型支持的整数秒）');
   const allowed=['version','purpose','durationSeconds','subject','setting','productEvidenceRefs','openingState','actionBeats','cameraPlan','endingState','performance','voiceover','delivery','soundDesign','editPlan','continuityGroup'];
   if(Object.keys(value).some(key=>!allowed.includes(key)))return fail('unknown-directive');
   if(!Array.isArray(value.productEvidenceRefs)||value.productEvidenceRefs.some(id=>!Number.isInteger(id)||Number(id)<1||Number(id)>factCount))return fail('productEvidenceRefs');
-  if(!Array.isArray(value.actionBeats)||!value.actionBeats.length||value.actionBeats.length>4)return fail('actionBeats');
+  if(!Array.isArray(value.actionBeats)||!value.actionBeats.length)return fail('actionBeats');
   let cursor=0;
   const actionBeats=value.actionBeats.map(beat=>{
     if(record(beat)&&Object.keys(beat).some(key=>!['start','end','action','endState'].includes(key)))return fail('actionBeats.unknown-directive');

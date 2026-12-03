@@ -22,6 +22,7 @@ export function FissionStageActivity({ stage, state, loading = false, submitting
   const running = tasks.some(t => t.status === 'running');
   const queued = tasks.some(t => t.status === 'queued');
   const failed = tasks.filter(t => t.status === 'failed');
+  const durationReview = failed.some(t => t.errorCode === 'ORIGINAL_NATIVE_DURATION_REVIEW_REQUIRED' || t.errorCode === 'VIDEO_PROVIDER_DURATION_MISMATCH');
   const processingOnly = stage === 'generate' && failed.length > 0 && failed.every(t => t.errorCode?.startsWith('ORIGINAL_NATIVE_'));
   const blocked = tasks.filter(t => t.errorCode === 'REFERENCE_DEPENDENCY_FAILED');
   const waiting = tasks.some(t => t.status === 'awaiting-confirmation');
@@ -35,7 +36,7 @@ export function FissionStageActivity({ stage, state, loading = false, submitting
     { value: tasks.length ? Math.floor(readings.reduce((sum, r) => sum + (r.value ?? 0), 0) / tasks.length) : null, label: '任务完成进度' };
   const progress = measured.value;
   const label = phase === 'running' ? name + '中' : phase === 'queued' ? (state?.paused ? '已暂停，等待恢复派发' : '已排队，等待处理') :
-    phase === 'submitting' ? '正在提交' + name : phase === 'failed' ? (processingOnly ? '镜头已生成，后期处理待完成' : completed ? '部分完成，存在失败任务' : name + '失败') :
+    phase === 'submitting' ? '正在提交' + name : phase === 'failed' ? (durationReview ? '时长待核对，已有生成记录已保留' : processingOnly ? '镜头已生成，后期处理待完成' : completed ? '部分完成，存在失败任务' : name + '失败') :
     phase === 'succeeded' ? degraded ? '参考资料不足，已按商品资料继续创作' : name + '已完成' : phase === 'awaiting-confirmation' ? '待确认必写卖点' : phase === 'blocked' ? name + '未执行' : '已停止';
   const Icon = phase === 'running' || phase === 'submitting' ? LoaderCircle : phase === 'succeeded' ? CheckCircle2 : phase === 'failed' ? XCircle : Clock3;
   const showProgress = running || queued || done || phase === 'submitting' || progress !== null;
@@ -48,7 +49,7 @@ export function FissionStageActivity({ stage, state, loading = false, submitting
       {showProgress && <b>{progress === null ? '百分比待返回' : (uncertain ? '已确认 ' : '') + progress + '%'}</b>}
     </div>
     {showProgress && <LoadingProgress value={progress} label={name + '进度'} active={animating} showValue={false} />}
-    {tasks.length === 1 && !done && !waiting && !blocked.length && <p className="fission-stage-detail">{measured.label}</p>}
+    {tasks.length === 1 && !done && !waiting && !blocked.length && !failed.length && <p className="fission-stage-detail">{measured.label}</p>}
     {tasks.map(({id,referenceCoverage:coverage})=>coverage?.mode==='visual-only'||coverage?.mode==='partial-audio' ?
       <p className="fission-stage-detail" key={id}>已跳过 {coverage.omittedSegments} 段存疑口播；{coverage.mode==='visual-only'?'仅参考画面与结构':'使用其余可靠口播及画面'}</p> : null)}
     {tasks.length > 1 && tasks.filter(t => t.status === 'running').map(t => <p className="fission-stage-detail" key={t.id}>第 {t.variant ?? 1} 版：{taskProgress(t, true).label}</p>)}

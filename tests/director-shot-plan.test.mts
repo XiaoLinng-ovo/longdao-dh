@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compileDirectorShotPlan,validateDirectorShotPlan,type DirectorShotPlan } from '../apps/server/src/infrastructure/director-shot-plan.ts';
-import { validateOriginalPlan,originalPrompt } from '../apps/server/src/infrastructure/original-plan.ts';
+import { normalizeOriginalPlanDraft,validateOriginalPlan,originalPrompt } from '../apps/server/src/infrastructure/original-plan.ts';
 import { originalShotPrompt } from '../apps/server/src/infrastructure/original-shot-prompt.ts';
 import { nativeAudioDirection,COMPILED_ORIGINAL_EXECUTION_POLICY,compileSavedStoryboard } from '../apps/server/src/infrastructure/original-execution.ts';
 import { projectEditedDirectorPlan,compileEditedStoryboard } from '../apps/web/src/pages/content-fission/director-shot-editor.ts';
@@ -11,6 +11,31 @@ const director=():DirectorShotPlan=>({version:1,purpose:'展示刻度便于观�
   cameraPlan:{framing:'close-up',movement:'push-in',speed:'slow',target:'容量刻度'},endingState:'刻度清晰，稳住构图',performance:'只见手，自然轻柔',voiceover:'看这里五百毫升',
   delivery:{emotion:'自然介绍',emphasis:['五百毫升'],pauseAfter:['这里']},soundDesign:{music:'轻打击乐',effects:[]},editPlan:{transition:'cut',caption:'五百毫升'},continuityGroup:'杯子组1'});
 const rawPlan=()=>({title:'容量展示',creativeConcept:'刻度演示',adaptationNotes:'独立创作',publishCopy:'查看规格',shots:[{shotPlan:director()}]});
+test('fresh drafts inherit only missing director metadata and preserve exact execution directives',()=>{
+  const complete=rawPlan();
+  for(const version of [undefined,'1'])for(const durationSeconds of [undefined,'5']){
+    const raw={...complete,shots:[{durationSeconds:5,shotPlan:{...director(),version,durationSeconds}}]};
+    const normalized=normalizeOriginalPlanDraft(raw);
+    assert.deepEqual(validateOriginalPlan(normalized,brief,'',[],5).shots[0].shotPlan,director());
+    assert.equal(raw.shots[0].shotPlan.version,version);
+  }
+  const raw={...complete,shots:[{durationSeconds:5,shotPlan:{...director(),version:undefined}}]};
+  assert.throws(()=>validateOriginalPlan(raw,brief),/shotPlan.version/);
+  for(const change of [{version:2},{version:null},{durationSeconds:null},{durationSeconds:13},{overridePolicy:'ignore'}]){
+    assert.throws(()=>validateOriginalPlan(normalizeOriginalPlanDraft({...complete,shots:[{shotPlan:{...director(),...change}}]}),brief));
+  }
+  assert.throws(()=>normalizeOriginalPlanDraft({...complete,shots:[{durationSeconds:3,shotPlan:director()}]}),/不一致/);
+});
+test('empty optional director fields do not invoke strict execution compilation for legacy drafts',()=>{
+  const projection=compileDirectorShotPlan(director(),brief.facts).projection;
+  for(const shotPlan of [null,{}]){
+    const raw={...rawPlan(),shots:[{...projection,shotPlan}]};
+    const result=validateOriginalPlan(normalizeOriginalPlanDraft(raw),brief,'',[],5);
+    assert.equal(result.shots[0].shotPlan,undefined);
+    assert.equal(result.shots[0].action,projection.action);
+    assert.equal(result.shots[0].voiceover,director().voiceover);
+  }
+});
 test('browser structured edits compile exactly to server projection without silently changing product evidence',()=>{
   for(const movement of ['static','push-in','pull-out','pan-left','pan-right','tilt-up','tilt-down','orbit','track'] as const){
     const plan=director();plan.subject='  杯子  ';plan.cameraPlan={...plan.cameraPlan,movement,speed:movement==='static'?'static':'slow'};plan.delivery.emphasis=[' 五百毫升 ',''];plan.productEvidenceRefs=[1,1];

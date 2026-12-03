@@ -79,7 +79,7 @@ test('original plan normalizes only integer strings and reports precise shot fie
 test('five-second creative prompt uses matching example duration and explicit field contracts', () => {
   const prompt = JSON.parse(originalPrompt('storyboard', { productBrief: brief, creativeMethod: method, durationSeconds: 5 }).userPrompt);
   assert.equal(prompt.targetDurationSeconds, 5);
-  assert.equal(prompt.requiredOutput.shots[0].durationSeconds, 5);
+  assert.deepEqual(prompt.requiredOutput.shots.map((shot: { durationSeconds: number }) => shot.durationSeconds), [3, 2]);
   assert.match(prompt.instructions, /JSON整数/);
   assert.match(prompt.instructions, /factIds.*只能引用/);
   assert.match(prompt.instructions, /contentBudget\.textHardUnitsPerSecond/);

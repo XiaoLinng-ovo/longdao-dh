@@ -2,6 +2,20 @@ import { describe, it, expect } from 'vitest';
 import { generationBasis } from './generation-basis';
 
 describe('generation basis', () => {
+  it('shows official fractional-second tails per clip without fabricating approval', () => {
+    const duration={version:3,clipCount:3,targetSeconds:15,measuredSeconds:16.625,warningCodes:['MEDIA_DURATION_ADAPTED']};
+    expect(generationBasis({audioSource:'model-native',mediaDuration:duration})?.mediaDuration).toEqual({targetSeconds:15,measuredSeconds:16.625,adjusted:true});
+    for(const patch of [{clipCount:undefined},{clipCount:99},{measuredSeconds:18.1}])
+      expect(generationBasis({audioSource:'model-native',mediaDuration:{...duration,...patch}})?.mediaDuration).toBeUndefined();
+  });
+  it('keeps target and measured durations separate without inventing billing or quality approval',()=>{
+    const mediaDuration={version:2,targetSeconds:15,outputSeconds:15.625,measuredSeconds:15.648,adjustmentSeconds:.625,totalToleranceSeconds:1,timingMode:'preserve-native',warningCodes:['MEDIA_DURATION_ADAPTED']};
+    const result=generationBasis({audioSource:'model-native',mediaDuration});
+    expect(result?.mediaDuration).toEqual({targetSeconds:15,measuredSeconds:15.648,adjusted:true});
+    expect(result?.scriptValidation).toBe('unknown');expect(result?.visualValidation).toBe('not-assessed');
+    for(const patch of [{targetSeconds:181},{measuredSeconds:99},{measuredSeconds:NaN},{version:1}])
+      expect(generationBasis({audioSource:'model-native',mediaDuration:{...mediaDuration,...patch}})?.mediaDuration).toBeUndefined();
+  });
   it('accepts bound appearance supplements but not unresolved receipts or static camera proof',()=>{
     const checks=Object.fromEntries(['productIdentity','action','camera','geometry','captions','pace'].map(dimension=>[dimension,{status:'passed',reason:'Observed fixture',evidenceFrameIds:['shot-1-frame-0','shot-1-frame-1']}]));
     const original=structuredClone(checks);original.productIdentity.status='uncertain';

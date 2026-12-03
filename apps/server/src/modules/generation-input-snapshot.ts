@@ -1,13 +1,14 @@
 import type { PoolClient } from 'pg';
 import { HttpError } from '../infrastructure/http.js';
-import { validateProductBrief, validateCreativeMethod, type ProductBrief, type CreativeMethod } from '../infrastructure/original-plan.js';
+import { validateProductBrief, validateCreativeMethod, validateOriginalPlan, type ProductBrief, type CreativeMethod } from '../infrastructure/original-plan.js';
+import { assertVideoGenerationPlan } from '../infrastructure/original-generation-clips.js';
 import { isRecordLike } from '../workers/generation-output.js';
 import { productBriefView } from './fission-product-reference.js';
 import { loadFissionReference } from './fission-reference.js';
 import { requireReferenceQuality } from '../infrastructure/reference-quality.js';
 import { loadProductFactPack } from './product-fact-records.js';
 import { requireProductFactPack, type buildProductFactPack } from '../infrastructure/product-fact-pack.js';
-import { readProductImages, type prepareOriginal } from './fission-original.js';
+import { readProductImages, storyboardVideoModel, type prepareOriginal } from './fission-original.js';
 import { creationProductBrief, creationItemDraftSql } from './creation-product-brief.js';
 import { captureOutputQualityPolicy, type OutputQualityPolicy } from './output-quality-policy.js';
 import { originalPlanValues } from '../infrastructure/original-plan.js';
@@ -78,6 +79,10 @@ export async function captureGenerationInput(client: PoolClient, workspaceId: st
     throw new HttpError(409, 'GENERATION_INPUT_CHANGED', '参考视频理解与当前文件不一致');
   }
   let outputQualityPolicy:OutputQualityPolicy|undefined;
+  if (p.videoGenerationPlan !== undefined) {
+    const plans = originalPlanValues(p.confirmedStoryboard).map(value => validateOriginalPlan(value, brief, '', [], Number(p.durationSeconds), p.recreationOptions));
+    assertVideoGenerationPlan(p.videoGenerationPlan, plans, await storyboardVideoModel(workspaceId, client));
+  }
   if(p.outputQualityPolicyVersion===1) {
     if(imageAssetIds.length>4)throw new HttpError(409,'OUTPUT_REVIEW_PRODUCT_IMAGES_INVALID');
     const plans=originalPlanValues(p.confirmedStoryboard);

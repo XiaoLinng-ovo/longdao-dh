@@ -31,9 +31,14 @@ export type FissionBatchItem = { id:string; sourceVideoId:string; productId:stri
   outputs?:Array<{id:string;taskId:string;variant:number}>;
   source?:{title:string;creatorName:string;platform:string;productName:string;available:boolean;metadata?:Record<string,unknown>}; tasks:BatchTask[] };
 export type FissionBatch = { id:string; title?:string;archivedAt?:string|null;copiedFromBatchId?:string|null; status:string; paused:boolean; stopped:boolean; recreationSessionId?:string | null; planned:number; completed:number; items:FissionBatchItem[] };
+export type VideoGenerationPlanSummary = { model:string; requestCount:number; totalRequestedSeconds:number; quoteStatus:'not-requested';
+  variants:Array<{variantIndex:number;targetDurationSeconds:number;clips:Array<{order:number;requestedDurationSeconds:number}>}> };
 export type BatchPlan = { operationId:string; stage:BatchStage; total:number; durationSeconds:number; size?:'720x1280'|'1280x720'; maxCredits:number; available:number|null; committed:boolean;
   costBreakdown?:{mode:'subscription';platformCharge:0;upstreamBilling:'enterprise-key';speechBilling:'included-quota'|'model-native-no-tts';outputReview?:{maxCalls:number;billing:'enterprise-key';priceStatus:'not-estimated';automaticVideoRegenerations:0}};
-  specs:Array<{itemId:string;stage:string;variant:number;shotRetry?:ShotRetryPlan;body?:{parameters?:{recreationPolicy?:RecreationPolicy;recreationOptions?:RecreationOptions;durationSeconds?:number;size?:string}}}>; skipped:Array<{itemId:string;reason:string}> };
+  specs:Array<{itemId:string;stage:string;variant:number;shotRetry?:ShotRetryPlan;body?:{parameters?:{recreationPolicy?:RecreationPolicy;recreationOptions?:RecreationOptions;durationSeconds?:number;size?:string;
+    storyboardRepairSource?:unknown; mediaTimingPolicyVersion?:1|2;
+    videoGenerationPlan?:VideoGenerationPlanSummary
+  }}}>; skipped:Array<{itemId:string;reason:string}> };
 const path=(id:string)=>'fission-batches/'+encodeURIComponent(id);
 export function createFissionBatchClient(identity?:RequestIdentity){
   const request:typeof billingRequest=(path,body,method,options)=>{

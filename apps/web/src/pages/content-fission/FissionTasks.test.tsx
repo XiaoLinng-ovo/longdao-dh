@@ -9,6 +9,26 @@ import { BillingRequestError } from '../../services/billing-api';
 const base = { aiOriginal: true, storyboard: true, targetCount: 2, storyboardDetail: { title: '已保存的脚本', shots: [] }, onCountChange: vi.fn(), onStoryboard: vi.fn() };
 
 describe('分镜区裂变数量', () => {
+  it('缺失的非关键衔接字段可以留空编辑，不丢失已有字段',async()=>{
+    const save=vi.fn();const contract={id:'boundary',incomingState:{product:{usageState:'已打开'}}};
+    render(<FissionTasks {...base} onStoryboardSave={save} storyboardDetail={{title:'杯盖',shots:[],continuityContracts:[contract]}}/>);
+    fireEvent.click(screen.getByRole('button',{name:'编辑脚本'}));
+    expect(screen.getByLabelText('前段结束动作状态')).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('前段结束动作状态'),{target:{value:'已合上'}});
+    fireEvent.click(screen.getByRole('button',{name:'保存草稿'}));
+    await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({continuityContracts:[expect.objectContaining({id:'boundary',outgoingState:{actionPhase:'已合上'},incomingState:contract.incomingState})]})));
+  });
+  it('旧版脚本可以编辑具体节拍并连同原始时间线字段一起保存',async()=>{
+    const save=vi.fn();
+    const timeline={id:'timeline',beats:[{id:'b1',range:{startSeconds:0,endSeconds:3},visual:'打开杯盖',action:'打开杯盖',openingState:'闭合',endingState:'打开',camera:{framing:'medium',movement:'track',speed:'fast',target:'杯盖'}}]};
+    render(<FissionTasks {...base} onStoryboardSave={save} storyboardDetail={{title:'杯盖',storyTimeline:timeline,shots:[{durationSeconds:3,visual:'打开杯盖',voiceover:'看看杯盖'}]}}/>);
+    fireEvent.click(screen.getByRole('button',{name:'编辑脚本'}));
+    fireEvent.change(screen.getByLabelText('节拍动作'),{target:{value:'合上杯盖'}});
+    fireEvent.change(screen.getByLabelText('节拍结束状态'),{target:{value:'闭合'}});
+    fireEvent.change(screen.getByLabelText('节拍景别'),{target:{value:'close-up'}});
+    fireEvent.click(screen.getByRole('button',{name:'保存草稿'}));
+    await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({storyTimeline:expect.objectContaining({id:'timeline',beats:[expect.objectContaining({action:'合上杯盖',endingState:'闭合',camera:expect.objectContaining({framing:'close-up'})})]})})));
+  });
   it('一般卖点只展示非阻断提醒，不禁用确认，不触发失败提示，编辑时隐藏旧审核',()=>{
     const notify=vi.fn(),confirm=vi.fn();
     const props={...base,targetCount:2,operatorMode:true,onNotify:notify,onStoryboardConfirm:confirm,onStoryboardSave:vi.fn(),

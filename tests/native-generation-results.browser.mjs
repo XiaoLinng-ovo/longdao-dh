@@ -25,6 +25,7 @@ try {
       await page.route('**/__qa/native-generation-results', route => route.fulfill({ contentType: 'text/html', body: html }));
       await page.goto(origin + '/__qa/native-generation-results');
       const basis = page.locator('.generation-basis').first();
+      await page.getByText('目标 15 秒 · 实际 15.648 秒',{exact:true}).first().waitFor();
       await basis.waitFor(); assert.equal(await basis.evaluate(el => el.open), false);
       await basis.locator('summary').focus(); await page.keyboard.press('Enter');
       assert.equal(await basis.evaluate(el => el.open), true);

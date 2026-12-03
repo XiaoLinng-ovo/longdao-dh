@@ -8,6 +8,7 @@ import { collectReferenceSubtitles } from '../modules/reference-subtitle-runtime
 import { collectEmbeddedReferenceSubtitles } from '../modules/reference-embedded-subtitle-runtime.js';
 import { referenceSubtitleContext } from '../infrastructure/reference-subtitle-evidence.js';
 import { outputCandidateBinding,reviewOutputCandidate } from '../modules/output-quality-service.js';
+import { withOutputDeliveryRetries, outputDeliveryRetryPolicy } from '../modules/output-delivery-policy.js';
 import { requireOutputReviewer } from '../modules/output-quality-policy.js';
 import {recordVideoFingerprint} from '../modules/resource-video-identity.js';
 import {extractVideoPoster,inspectVideoFile} from '../infrastructure/video-ingest.js';
@@ -28,6 +29,7 @@ import { VideoProviderError } from '../infrastructure/ai-providers/video.js';
 import { getPlatformCapabilityConfig, PlatformAiConfigurationError, taskCapability } from '../infrastructure/ai-providers/platform-config.js';
 import { getEnterpriseCapabilityConfig } from '../infrastructure/ai-providers/enterprise-config.js';
 import { assertVideoPlanDurations, assertVideoTargetDuration, VideoDurationError } from '../infrastructure/ai-providers/video-duration.js';
+import { assertVideoGenerationPlan, validateOriginalModelDurations } from '../infrastructure/original-generation-clips.js';
 import { registerMockAiProviders } from '../infrastructure/ai-providers/mock-providers.js';
 import { buildPromptParameters } from '../infrastructure/ai-providers/prompt-builder.js';
 import type { AiProvider, AiGenerateResult } from '../infrastructure/ai-providers/types.js';
@@ -58,7 +60,7 @@ import { transcriptBinding, restoreTranscriptCheckpoint } from '../infrastructur
 import { runTranscriptProofread } from '../modules/transcript-proofread-service.js';
 import { prepareSourceRemix, loadRemixStoryboard } from '../modules/source-remix-service.js';
 import { renderSourceRemix, validateRemixShots } from '../infrastructure/source-remix.js';
-import { prepareOriginal, loadOriginalStoryboard, loadOriginalStoryboards, videoConfig, videoSettings } from '../modules/fission-original.js';
+import { prepareOriginal, loadOriginalStoryboard, loadOriginalStoryboards, videoConfig, videoSettings, storyboardVideoModel } from '../modules/fission-original.js';
 import { OriginalPlanValidationError, validateOriginalDuration, validateOriginalPlan, originalPlanValues, validateDistinctOriginalPlans, type OriginalPlan } from '../infrastructure/original-plan.js';
 import { auditFissionFacts, FissionAuditUnavailable, fissionImageEvidence, factAuditVersion, missingFissionFacts, requiredFactCode, requiredFissionFacts } from '../infrastructure/fission-facts.js';
 import { generateOriginalPlans } from './original-plans.js';
@@ -74,6 +76,7 @@ import { transcribeSpeech } from '../infrastructure/ai-providers/speech.js';
 import { renderOriginalScenes, prepareProductReference, type OriginalRendered } from '../infrastructure/original-renderer.js';
 import { OriginalAssemblyError } from '../infrastructure/original-assembly-integrity.js';
 import { OriginalAudioError } from '../infrastructure/original-audio-integrity.js';
+import { mediaTimingPolicyVersion } from '../infrastructure/original-media-timing-policy.js';
 import { OriginalNativeMediaError } from '../infrastructure/original-native-media.js';
 import { recordTaskFailure } from '../infrastructure/task-failure-logs.js';
 import { originalShot, videoExecutionFingerprint } from '../modules/original-shot-service.js';
@@ -120,6 +123,8 @@ type GenerationTaskRow = {
   videoId: string | null;
   outputAssetId: string | null;
   timeoutSeconds: number;
+  maxRetries: number;
+  retryCount: number;
   providerResult?: ProviderResultShape | null;
   inputSnapshot?: unknown;
 };
@@ -480,6 +485,7 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
             video_id AS "videoId",
             output_asset_id AS "outputAssetId",
             timeout_seconds AS "timeoutSeconds",
+            max_retries AS "maxRetries", retry_count AS "retryCount",
             provider_result AS "providerResult", input_snapshot AS "inputSnapshot"`,
     [taskId, workspaceId, generationExecutionToken()],
   );
@@ -657,9 +663,11 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
         throw new HttpError(409, 'FISSION_PRODUCT_IMAGE_CHANGED', '商品参考图内容已变化，请重新创作并确认脚本');
       }
       const video = jobType === 'storyboard'
-        ? parameters.workflowVersion===2 && parameters.creativePolicyVersion!==1 ? {model:''} : { ...await videoSettings(workspaceId), ...await getEnterpriseCapabilityConfig(workspaceId,'video_generation') }
+        ? { ...await videoSettings(workspaceId), model: await storyboardVideoModel(workspaceId) }
         : await videoConfig(workspaceId, parameters,taskId);
-      if(parameters.creativePolicyVersion===1&&!video.model)throw new HttpError(409,'VIDEO_MODEL_REQUIRED','先配置当前企业视频模型，脚本须按实际模型时长档位创作');
+      if(!video.model)throw new HttpError(409,'VIDEO_MODEL_REQUIRED','先配置当前企业视频模型，脚本须按实际模型时长档位创作');
+      if(jobType==='storyboard' && parameters.videoGenerationModel!==undefined && parameters.videoGenerationModel!==video.model)
+        throw new HttpError(409,'AI_CONFIG_CHANGED','视频模型在脚本计划确认后已变化，请重新确认；未调用创意模型');
       const productFactPack=parameters.creativePolicyVersion===1&&task.productId?await loadProductFactPack(workspaceId,task.productId,original.brief,typeof parameters.productSkuKey==='string'?parameters.productSkuKey:undefined):undefined;
       if(productFactPack) {
         requireProductFactPack(productFactPack);
@@ -667,6 +675,7 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
       }
       if (parameters.durationSeconds !== undefined && !(jobType==='storyboard'&&parameters.workflowVersion===2)) assertVideoTargetDuration(validateOriginalDuration(parameters.durationSeconds), video.model);
       generationParameters = { renderMode:'ai-original', count:parameters.count, sourceDurationSeconds:trustedReferenceDuration(original.evidence.durationSeconds), videoGenerationModel:video.model, ...(parameters.durationSeconds === undefined ? {} : { durationSeconds: validateOriginalDuration(parameters.durationSeconds) }), productBrief:original.brief, creativeMethod:original.method, sourceEvidence:original.evidence,
+        ...(parameters.storyboardRepairSource ? { storyboardRepairSource: parameters.storyboardRepairSource } : {}),
         ...(parameters.creativePolicyVersion===1?{creativePolicyVersion:1}:{}),
         ...(parameters.directorPlanVersion===1?{directorPlanVersion:1}:{}),
         ...(typeof parameters.productSkuKey==='string'?{productSkuKey:parameters.productSkuKey}:{}),
@@ -952,6 +961,7 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
             isRecordLike(original!.evidence.transcript)?String(original!.evidence.transcript.text??''):'',
             Array.isArray(original!.evidence.shotMatches)?original!.evidence.shotMatches.filter(isRecordLike).map(s=>String(s.visual??'')):[],generationParameters.durationSeconds as number|undefined,parameters.recreationOptions);
           const plan=validate(value);
+          validateOriginalModelDurations([plan], String(generationParameters.videoGenerationModel));
           if(parameters.directorPlanVersion===1&&plan.shots.some(shot=>!shot.shotPlan))throw new OriginalPlanValidationError('新导演策略要求每个镜头提供完整shotPlan，不接受第二份自由提示词替代动作和运镜计划');
           requireContentAdaptation(plan, parameters.adaptationPolicyVersion, trustedReferenceDuration(original!.evidence.durationSeconds));
           await saveAnalysisProgress(taskId,workspaceId,{pendingStoryboard:{binding:storyboardBinding,index,plan}},
@@ -995,6 +1005,8 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
       errorCode,
       httpStatus: metadata.httpStatus,
       attempts: metadata.attempts,
+      timeoutMs: metadata.timeoutMs,
+      headerDurationMs: metadata.headerDurationMs,
       ...(provider === 'openai-compatible' ? {
         gateway: metadata.gateway,
         networkCode: metadata.networkCode,
@@ -1003,7 +1015,7 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
       } : {}),
     };
     if (jobType === 'frame-analysis') await saveAnalysisProgress(taskId, workspaceId, { providerFailure });
-    await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, errorCode, errorMessage, result.providerRequestId);
+    await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, errorCode, errorMessage, result.providerRequestId, { metadata: { ...metadata, providerFailure } });
     await job.log(`generation task ${taskId} provider failed result: ${errorCode} ${JSON.stringify(providerFailure)}`);
     return { taskId, workspaceId, action: 'failed', errorCode, reason: errorMessage, provider, model };
   }
@@ -1064,7 +1076,7 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
       );
       if (!saved?.rowCount) throw new Error('任务已停止，终止原创视频生成');
     }
-    await persistGenerationOutputs({
+    await withOutputDeliveryRetries(() => persistGenerationOutputs({
       taskId,
       workspaceId,
       provider,
@@ -1077,6 +1089,21 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
       upstreamAnalysis,
       remix,
       original,
+    }), {
+      maxRetries: original && ['product-video', 'batch-fission'].includes(jobType)
+        ? Math.max(0, (task.maxRetries ?? outputDeliveryRetryPolicy.maxRetries) - (task.retryCount ?? 0)) : 0,
+      onRetry: async (retry, error) => {
+        const saved = await query(`UPDATE generation_tasks SET retry_count=retry_count+1,updated_at=now()
+          WHERE id=$1 AND workspace_id=$2 AND status='running' AND execution_token=$3::uuid
+            AND retry_count<max_retries RETURNING retry_count`, [taskId, workspaceId, generationExecutionToken()]);
+        if (!saved?.rowCount) throw error;
+        await query(`INSERT INTO generation_task_events(task_id,actor_type,action,from_status,to_status,details)
+          VALUES($1,'system','retried','running','running',$2::jsonb)`, [taskId, JSON.stringify({
+          reason: error instanceof VideoProviderError ? error.code : 'VIDEO_RECOVERY',
+          retryCount: saved.rows[0].retry_count, maxRetries: task.maxRetries, automatic: true, resumeOnly: true })]);
+        await saveGenerationStage(taskId, workspaceId, `视频恢复重试 ${retry}/${Math.min(task.maxRetries, outputDeliveryRetryPolicy.maxRetries)}：复用任务号与已完成镜头`);
+        await job.log(`generation task ${taskId} resumed video delivery retry ${retry}`);
+      },
     });
   } catch (error) {
     const invalidPlan = error instanceof OriginalPlanValidationError;
@@ -1173,9 +1200,11 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
         assertVideoPlanDurations(plans, videoModel, new Set(submitted.map(row => row.variant + ':' + row.shot)));
       }
       if(config){
+        if(params.videoGenerationPlan!==undefined)assertVideoGenerationPlan(params.videoGenerationPlan,plans,config.model);
         const outputQuality=params.outputQualityPolicyVersion===1
           ? await requireOutputReviewer(workspaceId,isRecordLike(row.inputSnapshot)?row.inputSnapshot.outputQualityPolicy:undefined,plans,()=>assertGenerationAccess(taskId,workspaceId)):undefined;
         const native=config.audioMode===ORIGINAL_NATIVE_AUDIO;
+        const timingVersion=mediaTimingPolicyVersion(params.mediaTimingPolicyVersion);
         if(native)videoRequestSpec(config);
         const deliveryOptions=assertRecreationOptionBinding(params);
         const nativeDirections=native?plans.map(plan=>nativeAudioDirection(plan,deliveryOptions,config.executionPolicy)):undefined;
@@ -1191,7 +1220,7 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
         const textInspection=native&&usesSavedCaptionPolicy(config.executionPolicy)?nativeChecks:undefined;
         await saveGenerationStage(taskId,workspaceId,'全任务恢复预检：检查全部镜头后再开始生成');
         let recoveryStage='全任务恢复预检：校验已生成镜头';
-        const recovery=await preflightOriginalShots({workspaceId,taskId,plans,brief:original.brief,config,nativeDirections,exactDuration:deliveryOptions?.timingMode==='strict',
+        const recovery=await preflightOriginalShots({workspaceId,taskId,plans,brief:original.brief,config,nativeDirections,mediaTimingPolicyVersion:timingVersion,exactDuration:deliveryOptions?.timingMode==='strict',
           onProgress:async()=>{await saveGenerationStage(taskId,workspaceId,recoveryStage);},
           onStage:async stage=>{recoveryStage=stage;await saveGenerationStage(taskId,workspaceId,stage);}});
         await saveGenerationStage(taskId,workspaceId,`恢复预检通过：复用 ${recovery.reusableShots} 段，查询原任务 ${recovery.resumableShots} 段，新生成 ${recovery.newShots} 段`);
@@ -1219,9 +1248,9 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
           });
           const onStage = async (stage:string) => { currentStage=stage; await onProgress(); };
           const candidateBinding=outputQuality?outputCandidateBinding({plan,brief:original.brief,options:deliveryOptions,brand:params.brandFingerprint??null,
-            video:videoExecutionFingerprint(config),speech:params.speechFingerprint??null,policy:outputQuality.policy}):undefined;
+            video:videoExecutionFingerprint(config),speech:params.speechFingerprint??null,policy:outputQuality.policy,...(timingVersion>=2?{mediaTimingPolicyVersion:timingVersion}:{})}):undefined;
           const cachedCandidate=candidateBinding?await readOutputCandidate(workspaceId,taskId,index+1,candidateBinding):null;
-          let media=cachedCandidate?.media??await renderOriginalScenes({shots:plan.shots,speech,nativeAudio:native?{model:config.model,executionPolicy:config.executionPolicy,exactDuration:deliveryOptions?.timingMode==='strict',
+          let media=cachedCandidate?.media??await renderOriginalScenes({shots:plan.shots,speech,mediaTimingPolicyVersion:timingVersion,nativeAudio:native?{model:config.model,executionPolicy:config.executionPolicy,exactDuration:deliveryOptions?.timingMode==='strict',
             inspectText:textInspection?((bytes,seconds)=>extractBurnedSubtitles(textInspection,bytes,0.5,seconds,{strict:true,timeoutMs:60_000})):undefined,
             transcribe:transcription?((bytes,seconds,context)=>context?verifyNativeSpeech(transcription,bytes,seconds,{workspaceId,taskId,recoveryVersion:params.nativeSpeechRecoveryVersion as number|undefined,...context}):transcribeSpeech(transcription,bytes,seconds)):undefined}:undefined,size:config.size,durationSeconds,onProgress,options:deliveryOptions,brand:brand?.bytes,
             strictSpeech:Boolean(params.adaptationPolicyVersion),preparedSpeech:speechCache?(shot=>speechCache.read(shot.voiceover,shot.durationSeconds)):undefined,
@@ -1233,7 +1262,7 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
             if (videoExecutionFingerprint(currentConfig) !== videoExecutionFingerprint(config)) {
               throw new HttpError(409, 'VIDEO_RESUME_CONFIG_CHANGED', '视频执行配置在任务运行期间变更，已停止提交；请重新确认后重试');
             }
-            const clip=await originalShot({workspaceId,taskId,variantIndex:index+1,shot,brief:original.brief,reference,config:{...config,nativeAudio:nativeDirections?.[index]},onProgress,
+            const clip=await originalShot({workspaceId,taskId,variantIndex:index+1,shot,brief:original.brief,reference,config:{...config,nativeAudio:nativeDirections?.[index]},mediaTimingPolicyVersion:timingVersion,onProgress,
               beforeFreshSubmission:outputQuality?async()=>{await requireOutputReviewer(workspaceId,outputQuality.policy,plans,()=>assertGenerationAccess(taskId,workspaceId));}:undefined,
               onStage:async stage=>onStage(`镜头 ${shotIndex+1}/${plan.shots.length}：${stage}`),
               onProviderProgress: async value => { currentPercent = value ?? undefined; await onProgress(); }});
@@ -1456,7 +1485,7 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
         const variants=kind==='batch-fission'?structured!.variants as Record<string,unknown>[]:[structured!];
         for(const[index,media]of originalRendered.entries()){
           const variant=variants[index];
-          const metadata={source:kind,generationTaskId:taskId,variantIndex:index+1,provider:context.provider,model:context.model,renderMode:'ai-original',mediaRendered:true,aiGenerated:true,sourceVideoId:original.source.videoId,referenceVideoUsedFor:'method-analysis-only',sourceFootageReused:false,analysisTaskId:parameters.analysisTaskId,storyboardTaskId:parameters.storyboardTaskId,recreationSessionId:recreationSessionId??undefined,productBrief:original.brief,creativeMethod:original.method,creativeConcept:variant.creativeConcept,adaptationNotes:variant.adaptationNotes,timeline:media.timeline,shots:media.timeline,subtitleTiming:media.subtitleTiming,syntheticVoice:true,audioSource:media.audioSource??'tts',nativeScriptValidation:media.nativeScriptValidation,nativeCheckWarnings:media.timeline.flatMap(shot=>shot.nativeWarnings??[]),visualValidation:'not-assessed',storyboardProvenance:parameters.storyboardProvenance,executionPolicy:parameters.executionPolicy,voice:media.voice,speechModel:media.speechModel,spokenScript:media.timeline.map(s=>s.voiceover).join(' '),publishCopy:variant.publishCopy,renderedBy:media.audioSource==='model-native'?'ai-video+native-audio+ffmpeg+asr':'ai-video+tts+ffmpeg+ass'};
+          const metadata={source:kind,generationTaskId:taskId,variantIndex:index+1,provider:context.provider,model:context.model,renderMode:'ai-original',mediaRendered:true,aiGenerated:true,sourceVideoId:original.source.videoId,referenceVideoUsedFor:'method-analysis-only',sourceFootageReused:false,analysisTaskId:parameters.analysisTaskId,storyboardTaskId:parameters.storyboardTaskId,recreationSessionId:recreationSessionId??undefined,productBrief:original.brief,creativeMethod:original.method,creativeConcept:variant.creativeConcept,adaptationNotes:variant.adaptationNotes,timeline:media.timeline,shots:media.timeline,...(media.mediaDuration?{mediaDuration:media.mediaDuration}:{}),subtitleTiming:media.subtitleTiming,syntheticVoice:true,audioSource:media.audioSource??'tts',nativeScriptValidation:media.nativeScriptValidation,nativeCheckWarnings:media.timeline.flatMap(shot=>shot.nativeWarnings??[]),visualValidation:'not-assessed',storyboardProvenance:parameters.storyboardProvenance,executionPolicy:parameters.executionPolicy,voice:media.voice,speechModel:media.speechModel,spokenScript:media.timeline.map(s=>s.voiceover).join(' '),publishCopy:variant.publishCopy,renderedBy:media.audioSource==='model-native'?'ai-video+native-audio+ffmpeg+asr':'ai-video+tts+ffmpeg+ass'};
           Object.assign(metadata,{transitionMode:parameters.transitionMode??'cut',continuity:'not-assessed'});
           Object.assign(metadata,{syntheticVoice:parameters.recreationOptions ? assertRecreationOptionBinding(parameters)!.voiceover : true,
             ...(parameters.recreationOptions ? { recreationOptions:parameters.recreationOptions,brandFingerprint:parameters.brandFingerprint,

@@ -29,7 +29,9 @@ test('all presets support exact storyboard sums without rounding provider clip d
     assert.equal(result.shots.reduce((sum, s) => sum + s.durationSeconds, 0), seconds);
     assert.throws(() => validateOriginalPlan({ ...plan, shots: [shot] }, brief, '', [], seconds), /分镜总时长/);
   }
-  for (const seconds of [0, 13, 4.5, NaN]) {
+  assert.equal(originalClipSeconds(15, 'seedance-2.0'), 15);
+  assert.equal(originalClipSeconds(30, 'seedance-2.5'), 30);
+  for (const seconds of [0, 31, 4.5, NaN]) {
     assert.throws(() => originalClipSeconds(seconds), /时长/);
     assert.throws(() => validateOriginalPlan({ ...plan, shots: [{ ...shot, durationSeconds: seconds }] }, brief), /时长/);
   }
@@ -40,7 +42,8 @@ test('all presets support exact storyboard sums without rounding provider clip d
 test('real FFmpeg renders every preset with aligned timelines using only local speech and generated fixtures', { timeout: 180000 }, async () => {
   const ffmpeg = (args: string[]) => execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-v', 'error', ...args], { maxBuffer: 4 * 1024 * 1024, windowsHide: true, timeout: 30000 });
   let wav = ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.5', '-ar', '24000', '-f', 'wav', 'pipe:1']);
-  const clipDurations = new Set([...durations.flatMap(seconds => shotsFor(seconds).map(s => s.durationSeconds)), 8, 7]);
+  const clipDurations = new Set([...durations.flatMap(seconds => shotsFor(seconds).map(s => s.durationSeconds)),
+    ...[15, 30].flatMap(seconds => planOriginalSegments(seconds, 'seedance-2.0').segments.map(segment => segment.durationSeconds)), 8, 7]);
   const clips = new Map([...clipDurations].map(seconds => [seconds, ffmpeg(['-f', 'lavfi', '-i', 'color=c=green:s=64x64:r=24:d=' + seconds, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'])]));
   let speechCalls = 0;
   const mock = createServer(async (req, res) => {

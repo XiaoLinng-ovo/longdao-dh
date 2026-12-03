@@ -2,6 +2,18 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { HttpError } from './http.js';
 
+export const qualityRetryPolicy = Object.freeze({ maxRetries: 2 });
+export const adaptationRetryInstruction = '请严格遵守要求的固定枚举值，不要输出多余解释';
+
+export function scriptValidationRetryFeedback(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
+  if (!['ORIGINAL_ADAPTATION_INVALID', 'ORIGINAL_PLAN_INVALID', 'FISSION_FACT_CHECK_FAILED'].includes(String(error.code))) return undefined;
+  const message = 'message' in error && typeof error.message === 'string' ? error.message : String(error.code);
+  return error.code === 'ORIGINAL_ADAPTATION_INVALID'
+    ? message + '\n' + adaptationRetryInstruction + '。method仅用hookPattern、pacing、demonstration、conversion；reason仅用time-budget、optional-expression、insufficient-evidence。只返回要求的JSON。'
+    : message;
+}
+
 export const qualityDimensions = ['productIdentity', 'action', 'camera', 'geometry', 'captions', 'pace'] as const;
 export type QualityDimension = typeof qualityDimensions[number];
 export type QualityRequirement = { shotIndex: number; required: QualityDimension[]; optional: QualityDimension[] };

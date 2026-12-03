@@ -1,4 +1,5 @@
 export function analysisRequestPolicy(taskType: string, parameters?: Record<string, unknown>) {
+  if (parameters?.productionDraftVersion === 1 && ['storyboard', 'batch-fission'].includes(taskType)) return { timeoutMs: 300_000, maxRetries: 0 };
   if(parameters?.referenceModelRequestJournalVersion===1)return {timeoutMs:180000,maxRetries:0};
   if(parameters?.referenceReviewRequestJournalVersion===1)return {timeoutMs:60000,maxRetries:0};
   if (parameters?.creativeRequestJournalVersion === 1) return { timeoutMs: 120_000, maxRetries: 0 };

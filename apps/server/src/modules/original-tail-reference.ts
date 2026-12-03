@@ -1,3 +1,4 @@
+import type { MediaTimingPolicyVersion } from '../infrastructure/original-media-timing-policy.js';
 import { query } from '../infrastructure/postgres.js';
 import { HttpError } from '../infrastructure/http.js';
 import { extractOriginalBoundaryFrames } from '../infrastructure/original-boundary-frames.js';
@@ -8,7 +9,7 @@ import { readOriginalShotCache } from './original-shot-cache.js';
 /** Only a completed, stored and validated predecessor can supply the next reference. */
 export async function prepareOriginalTailReference(input: {
   workspaceId: string; taskId: string; variantIndex: number; previousShotIndex: number | null;
-  fingerprint: string; reference: Buffer; onProgress: () => Promise<void>; onStage?: (stage: string) => Promise<void>;
+  fingerprint: string; reference: Buffer; mediaTimingPolicyVersion?: MediaTimingPolicyVersion; onProgress: () => Promise<void>; onStage?: (stage: string) => Promise<void>;
 }) {
   const binding: OriginalContinuationBinding = { version: 'tail-reference-v1', mode: 'tail-reference', predecessor: null };
   await input.onProgress();
@@ -22,8 +23,8 @@ export async function prepareOriginalTailReference(input: {
     `第 ${input.variantIndex} 版镜头 ${input.previousShotIndex} 尚未完成保存或原连接不匹配，已阻止后段生成；不会自动重做已付费镜头`);
   await input.onStage?.(`校验前段镜头 ${input.previousShotIndex} 并提取真实尾帧参考`);
   return withMediaTaskProgress(input.onProgress, async signal => {
-    const cache = await readOriginalShotCache({ workspaceId: input.workspaceId, assetId: state.asset!, clipSeconds: state.seconds, backfill: false, signal });
-    const extracted = await extractOriginalBoundaryFrames(cache.bytes, state.seconds, signal);
+    const cache = await readOriginalShotCache({ workspaceId: input.workspaceId, assetId: state.asset!, clipSeconds: state.seconds, mediaTimingPolicyVersion: input.mediaTimingPolicyVersion, backfill: false, signal });
+    const extracted = await extractOriginalBoundaryFrames(cache.bytes, state.seconds, signal, input.mediaTimingPolicyVersion);
     if (extracted.manifest.sourceSha256 !== cache.boundaryFrames.sourceSha256 || extracted.manifest.last.pngSha256 !== cache.boundaryFrames.last.pngSha256) {
       throw new HttpError(409, 'VIDEO_CONTINUATION_DEPENDENCY_CHANGED', '前段视频或真实尾帧与记录不匹配，已阻止后段生成；不会自动重做已付费镜头');
     }

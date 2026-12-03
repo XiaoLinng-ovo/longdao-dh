@@ -18,6 +18,8 @@ import { billingTestDatabase } from './billing-test-database.mts';
 import { defaultRecreationOptions } from '../apps/server/src/infrastructure/recreation-options.ts';
 import { prepareFissionWorkbenchBrowser } from './helpers/fission-workbench-browser.mts';
 import {runFissionIntakeBrowser} from './helpers/fission-intake-browser.mts';
+import { originalProductionExample } from '../apps/server/src/infrastructure/original-production-example.ts';
+import { originalShotPromptBody } from '../apps/server/src/infrastructure/original-shot-prompt.ts';
 
 test(process.env.FISSION_INTAKE_BROWSER==='1'?'first MP4 upload at '+(process.env.FISSION_INTAKE_WIDTH??'1440')+'px reaches actual v3 analysis, screened creation and browser confirmation without video submission':'two references produce three distinct five-second videos and resume only the failed output',{
   skip:!process.env.DATABASE_URL,timeout:300000,
@@ -84,8 +86,9 @@ test(process.env.FISSION_INTAKE_BROWSER==='1'?'first MP4 upload at '+(process.en
         }
         chats++;const out={title:'Desk scene '+chats,creativeConcept:'An original product scene '+chats,adaptationNotes:'New scene with confirmed facts',publishCopy:'Product copy '+chats,adaptation:{strategyVersion:1,sourceDurationSeconds:5,targetDurationSeconds:5,coreObjective:'Present capacity',selectedFactIds:[1],retainedMethods:['demonstration'],omittedMethods:[{method:'hookPattern',reason:'time-budget'},{method:'pacing',reason:'time-budget'},{method:'conversion',reason:'time-budget'}],actionOutline:[{shotIndex:1,action:'Rotate cup'}]},
           shots:[{index:1,durationSeconds:5,visual:'A novel desk scene '+chats,videoPrompt:'A white cup rotates in a novel studio '+chats,voiceover:'桌边水杯'+chats,sellingPoint:'容量500ml',factIds:[1]}]};
+        Object.assign(out, originalProductionExample(out.shots, { name: 'Cup', appearance: 'White cup', facts: ['容量500ml'], imageAssetIds: [], prohibitedClaims: '' }));
         if(v3Mode)Object.assign(out.shots[0],{shotPlan:{version:1,purpose:'展示容量',durationSeconds:5,subject:'白色杯子',setting:'明亮桌面',productEvidenceRefs:[1],openingState:'杯子居中',
-          actionBeats:[{start:0,end:5,action:'缓慢转动杯子展示刻度',endState:'刻度朝向观众'}],cameraPlan:{framing:'close-up',movement:'push-in',speed:'slow',target:'杯子刻度'},endingState:'杯子稳定',
+          actionBeats:[{start:0,end:3,action:'拿起杯子展示刻度',endState:'刻度朝向观众'},{start:3,end:5,action:'推进特写展示杯口',endState:'杯口细节清晰'}],cameraPlan:{framing:'close-up',movement:'push-in',speed:'fast',target:'杯子刻度'},endingState:'杯子稳定',
           performance:'无人物出镜',voiceover:'桌边水杯'+chats,delivery:{emotion:'自然',emphasis:['水杯'],pauseAfter:[]},soundDesign:{music:'',effects:[]},editPlan:{transition:'cut',caption:'桌边水杯'+chats},continuityGroup:'杯子1'}});
         res.end(JSON.stringify({id:'chat-'+chats,choices:[{message:{content:JSON.stringify(out)}}]}));return;
       }
@@ -93,7 +96,7 @@ test(process.env.FISSION_INTAKE_BROWSER==='1'?'first MP4 upload at '+(process.en
       if(req.url==='/v1/audio/speech'){res.setHeader('content-type','audio/wav');res.end(wav);return;}
       if(req.url==='/v1/videos'&&req.method==='POST'){
         creates++;assert.match(raw,/name="seconds"\r\n\r\n5/);
-        if(v3Mode){const form=await new Request('http://fixture',{method:'POST',headers:{'content-type':req.headers['content-type']!},body:Buffer.concat(chunks)}).formData();compilerPrompts.push(JSON.parse(String(form.get('prompt'))));}
+        if(v3Mode){const form=await new Request('http://fixture',{method:'POST',headers:{'content-type':req.headers['content-type']!},body:Buffer.concat(chunks)}).formData();compilerPrompts.push(originalShotPromptBody(String(form.get('prompt'))));}
         if(rejectSubmissions){res.statusCode=403;res.end('Fixture submission denied');return;}
         res.end(JSON.stringify({id:'scene-'+creates,status:'completed',seconds:'5'}));return;
       }
@@ -230,6 +233,22 @@ test(process.env.FISSION_INTAKE_BROWSER==='1'?'first MP4 upload at '+(process.en
     assert.equal(refreshed.specs.length,2);
     await call('POST',path+'/commit',{operationId:refreshed.operationId});batch=await drain();
     assert.equal(chats,6);assert.ok(batch.items.every((i:any)=>i.storyboardToken),'revised facts create fresh valid scripts, not stale appends');
+    await t.test('saved visual edits cannot execute stale beats and explicit beat edits resolve the draft without provider calls',async()=>{
+      const item=batch.items[0],output=structuredClone(item.draft.storyboardOutput),initialCreates=creates,initialChats=chats;
+      const plan=output.variants?.[0]??output;plan.shots[0].visual='Close the cup lid';
+      batch=await call('PATCH',path+'/items/'+item.id,{revision:item.revision,draft:{storyboardOutput:output}});
+      assert.equal(batch.items[0].storyboardToken,null);assert.match(batch.items[0].readiness,/同步编辑/);
+      assert.equal(batch.items[0].draft.storyboardOutput.variants?.[0]?.shots[0].visual??batch.items[0].draft.storyboardOutput.shots[0].visual,'Close the cup lid');
+      const stale=await app.inject({method:'PATCH',url:path+'/items/'+item.id,headers:{authorization:'Bearer '+token},payload:{revision:item.revision,draft:{storyboardOutput:output}}});
+      assert.equal(stale.statusCode,409);assert.equal(stale.json().error.code,'FISSION_DRAFT_CONFLICT');
+      const draft=structuredClone(batch.items[0].draft.storyboardOutput),edited=draft.variants?.[0]??draft;
+      Object.assign(edited.storyTimeline.beats[0],{visual:'Close the cup lid',action:'Close the cup lid',endingState:'Cup lid closed'});
+      batch=await call('PATCH',path+'/items/'+item.id,{revision:batch.items[0].revision,draft:{storyboardOutput:draft}});
+      assert.ok(batch.items[0].storyboardToken,batch.items[0].readiness);assert.equal(batch.items[0].storyboardConfirmed,false);
+      const stored=batch.items[0].draft.storyboardOutput.variants?.[0]??batch.items[0].draft.storyboardOutput;
+      assert.equal(stored.storyTimeline.beats[0].action,'Close the cup lid');
+      assert.equal(stored.shots[0].durationSeconds,5);assert.equal(creates,initialCreates);assert.equal(chats,initialChats);
+    });
     for(const i of batch.items)batch=await call('POST',path+'/confirm-storyboard',{itemId:i.id,token:i.storyboardToken});
     const generate=await call('POST',path+'/plan',{stage:'generate',itemIds:batch.items.map((i:any)=>i.id),requestKey:randomUUID()});assert.equal(generate.total,2);
     await call('POST',path+'/commit',{operationId:generate.operationId});batch=await drain();

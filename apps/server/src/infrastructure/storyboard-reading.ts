@@ -1,4 +1,5 @@
 import { contentBudget, textUnits } from './original-adaptation.js';
+import { MAX_SUPPORTED_VIDEO_CLIP_SECONDS } from './ai-providers/seedance-capabilities.js';
 
 type Field = 'voiceover' | 'subtitle';
 type Constraint = { field: Field; unit: 'characters' | 'words'; counting: 'codepoints-no-whitespace' | 'utf16' | 'words'; limit: number; recommended?: number };
@@ -14,8 +15,8 @@ export function storyboardReadingValidation(output: unknown, settings?: unknown)
     for (const [shotIndex, shot] of plan.shots.entries()) {
       if (!record(shot)) continue;
       const seconds = typeof shot.durationSeconds === 'string' && /^\d+$/.test(shot.durationSeconds.trim()) ? Number(shot.durationSeconds) : shot.durationSeconds;
-      if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 1 || seconds > 12) {
-        issues.push({ code: 'SHOT_DURATION_INVALID', variantIndex, shotIndex, field: 'durationSeconds', message: `第 ${shotIndex + 1} 个镜头的时长须为 1 至 12 秒整数` });
+      if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 1 || seconds > MAX_SUPPORTED_VIDEO_CLIP_SECONDS) {
+        issues.push({ code: 'SHOT_DURATION_INVALID', variantIndex, shotIndex, field: 'durationSeconds', message: `第 ${shotIndex + 1} 个镜头的时长须为 1 至 ${MAX_SUPPORTED_VIDEO_CLIP_SECONDS} 秒整数，具体档位以视频模型能力为准` });
         continue;
       }
       const budget = contentBudget(seconds, settings), adapted = plan.adaptation !== undefined, english = budget.language === 'en-US';

@@ -1,7 +1,8 @@
+import { durationRepairUpgrade, MEDIA_TIMING_REVIEW_REQUIRED } from '../infrastructure/original-media-timing-policy.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { creationProductBrief, creationItemDraftSql } from './creation-product-brief.js';
 import { creationAssetAccess } from './creation-privacy.js';
-import { validateProductBrief } from '../infrastructure/original-plan.js';
+import { validateProductBrief, type ProductBrief } from '../infrastructure/original-plan.js';
 import type { FastifyInstance } from 'fastify';
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../infrastructure/postgres.js';
@@ -10,7 +11,8 @@ import { ok } from '../types.js';
 import { createGenerationTaskInTransaction, type CreateTask, type GenerationUser } from './generation-task-create.js';
 import { createQuote, accountForWorkspace, freeGenerationAccess, requireActive, requireSubscriptionConcurrency } from './billing/service.js';
 
-import { videoConfig, videoSettings, requireFissionBrief, loadFissionProductEvidence } from './fission-original.js';
+import { videoConfig, videoSettings, storyboardVideoModel, requireFissionBrief, loadFissionProductEvidence } from './fission-original.js';
+import { compileVideoGenerationPlan, validateOriginalModelDurations, type VideoGenerationPlan } from '../infrastructure/original-generation-clips.js';
 import { assertOriginalVideoResume } from './original-shot-service.js';
 import { planOriginalShotRetry, applyOriginalShotRetry, type ShotRetryPlan } from './original-shot-retry.js';
 import { copyShotAttempts } from './original-shot-attempts.js';
@@ -187,12 +189,17 @@ async function confirmation(c: PoolClient, item: Item, tasks: Task[], user: Gene
     for (const plan of checked) requireContentAdaptation(plan, p.adaptationPolicyVersion, trustedReferenceDuration(evidence.durationSeconds));
   }
   const needsAudit=Boolean(machine&&(p.factAuditVersion!==factAuditVersion||hash(output)!==hash(p.aiStructuredOutput)));
+  // Legacy paid tasks retain their original confirmation; new submissions bind legal request durations.
+  const videoGenerationPlan = checked && (!existingVideo || existingVideo.parameters.videoGenerationPlan)
+    ? compileVideoGenerationPlan(checked, existingVideo
+      ? (await videoConfig(item.workspace_id, existingVideo.parameters, existingVideo.id)).model
+      : await storyboardVideoModel(item.workspace_id, c)) : undefined;
   const imageFingerprint=machine&&typeof p.productImageFingerprint==='string'?p.productImageFingerprint:null;
   const speechFingerprint=!native && p.adaptationPolicyVersion && options?.voiceover!==false?speechExecutionFingerprint(await speechConfig(item.workspace_id,'speech')):undefined;
-  const token=hash([storyboard.id,v.id,review.data.revision,brief.revision,item.variant_count,output,...(native?[executionPolicy,ORIGINAL_NATIVE_AUDIO]:[]),...(speechFingerprint?[speechFingerprint]:[]),...(machine?[required,factAuditVersion,p.adaptationPolicyVersion??null,imageFingerprint]:[]),...(p.recreationPolicy?[recreationPolicy(p.recreationPolicy,item.variant_count)]:[]),...(options?[recreationOptionsKey(options),p.brandFingerprint??null]:[])]);
+  const token=hash([storyboard.id,v.id,review.data.revision,brief.revision,item.variant_count,output,...(videoGenerationPlan?[videoGenerationPlan.sha256]:[]),...(native?[executionPolicy,ORIGINAL_NATIVE_AUDIO]:[]),...(speechFingerprint?[speechFingerprint]:[]),...(machine?[required,factAuditVersion,p.adaptationPolicyVersion??null,imageFingerprint]:[]),...(p.recreationPolicy?[recreationPolicy(p.recreationPolicy,item.variant_count)]:[]),...(options?[recreationOptionsKey(options),p.brandFingerprint??null]:[])]);
   const legacyToken=machine&&!p.adaptationPolicyVersion&&!imageFingerprint&&!p.recreationPolicy&&!options?hash([storyboard.id,v.id,review.data.revision,brief.revision,item.variant_count,output,required,1]):null;
   const confirmedImage=machine&&item.draft.confirmedImageToken===token&&typeof item.draft.confirmedImageFingerprint==='string'?item.draft.confirmedImageFingerprint:null;
-  return { native, executionPolicy, productFactPackFingerprint, speechFingerprint, token:legacyToken&&legacyToken===item.storyboard_confirmation?legacyToken:token, storyboard, speech, brief, output, checked, required, needsAudit, machine, imageFingerprint, confirmedImage };
+  return { native, executionPolicy, productFactPackFingerprint, speechFingerprint, videoGenerationPlan, token:!videoGenerationPlan&&legacyToken&&legacyToken===item.storyboard_confirmation?legacyToken:token, storyboard, speech, brief, output, checked, required, needsAudit, machine, imageFingerprint, confirmedImage };
 }
 
 export async function readFissionBatch(c: PoolClient, user: GenerationUser, id: string) {
@@ -282,6 +289,33 @@ export async function readFissionBatch(c: PoolClient, user: GenerationUser, id: 
     paused:batch.paused,stopped:batch.stopped,status,recreationSessionId:batch.recreation_session_id,planned,completed,items:result};
 }
 
+async function attachDurationRepair(c: PoolClient, item: Item, tasks: Task[], spec: Spec, brief: ProductBrief) {
+  const board = latest(tasks, item, 'storyboard'), params = spec.body.parameters!;
+  if (board?.status !== 'succeeded' || board.parameters.workflowVersion !== 2) return;
+  const prior = (await c.query("SELECT parameters FROM generation_versions WHERE task_id=$1 AND origin<>'manual-edit' ORDER BY version DESC LIMIT 1", [board.id])).rows[0]?.parameters;
+  if (!prior || prior.productBrief?.revision !== brief.revision || prior.durationSeconds !== params.durationSeconds
+    || recreationOptionsKey(prior.recreationOptions) !== recreationOptionsKey(params.recreationOptions)
+    || hash(requiredFissionFacts(prior.requiredFacts)) !== hash(requiredFissionFacts(params.requiredFacts))
+    || (board.parameters.productSkuKey ?? '') !== (params.productSkuKey ?? '')
+    || (board.parameters.brandFingerprint ?? null) !== (params.brandFingerprint ?? null)
+    || !sameRecreationPolicy(board.parameters.recreationPolicy, params.recreationPolicy, Number(params.count))
+    || (params.analysisTaskId && prior.analysisTaskId !== params.analysisTaskId)
+    || (params.referenceAnalysisKey && board.parameters.referenceAnalysisKey && params.referenceAnalysisKey !== board.parameters.referenceAnalysisKey)
+    || prior.sourceContext?.videoId !== item.source_video_id) return;
+  const source = item.draft.storyboardOutput ?? prior.aiStructuredOutput;
+  const plans = originalPlanValues(source).map(value => validateOriginalPlan(value, brief, '', [], Number(params.durationSeconds), params.recreationOptions));
+  if (plans.length !== Number(params.count)) return;
+  try { validateOriginalModelDurations(plans, String(params.videoGenerationModel)); return; }
+  catch (error) { if (!(error instanceof Error) || !('code' in error) || error.code !== 'ORIGINAL_PLAN_INVALID') throw error; }
+  const paid = await c.query(
+    'SELECT 1 FROM fission_original_shots s JOIN fission_batch_tasks t ON t.task_id=s.task_id WHERE t.item_id=$1 AND (s.provider_job_id IS NOT NULL OR s.asset_id IS NOT NULL) LIMIT 1', [item.id]);
+  if (paid.rowCount) throw new HttpError(409, 'STORYBOARD_REPAIR_PAID', '该素材已有付费视频片段，不能自动重新分段；请保留原任务并另建创作');
+  params.appendStoryboard = false;
+  delete params.storyboardTaskId;
+  params.storyboardRepairSource = { variants: plans.map(plan => ({ ...plan,
+    shots: plan.shots.map(({ productionContext: _context, ...shot }) => shot) })) };
+}
+
 async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:Stage,itemIds:string[],settings:Awaited<ReturnType<typeof videoSettings>>) {
   const items=await itemsOf(c,batch.id),tasks=await tasksOf(c,batch.id),specs:Spec[]=[],skipped:Array<{itemId:string;reason:string}>=[];
   for (const item of items.filter(i=>itemIds.includes(i.id))) {
@@ -302,6 +336,8 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
           const task=(await c.query('SELECT * FROM generation_tasks WHERE id=$1',[t.id])).rows[0];
           let rebuildBoard=false;
           const parameters={...task.parameters};
+          if (t.error_code === MEDIA_TIMING_REVIEW_REQUIRED) throw new HttpError(409, MEDIA_TIMING_REVIEW_REQUIRED, '实际时长超出自动适配范围，请先核对已生成片段；未自动重生成视频');
+          if (t.stage === 'generate' && durationRepairUpgrade(parameters, t.error_code)) parameters.mediaTimingPolicyVersion = parameters.audioMode === 'model-native' ? 3 : 2;
           if(t.stage==='generate' && parameters.adaptationPolicyVersion)parameters.speechCacheTaskId=parameters.speechCacheTaskId??t.id;
           assertRecreationSnapshot(parameters);
           if(task.parameters.workflowVersion===2) {
@@ -351,6 +387,7 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
       if(sourceError)throw new Error(sourceError);
       const { productId: _productId, productStatus: _productStatus, fileAvailable: _fileAvailable, ...source } = sourceRow;
       const params:Record<string,unknown>={source:'fission-batch',renderMode:'ai-original',sourceVideo:source,count:item.variant_count,
+        ...(['create', 'storyboard'].includes(stage) ? { videoGenerationModel: await storyboardVideoModel(user.workspaceId, c) } : {}),
         ...(typeof item.draft.productSkuKey==='string'?{productSkuKey:item.draft.productSkuKey}:{}),
         durationSeconds:effectiveSettings.durationSeconds,size:effectiveSettings.size,transitionMode:effectiveSettings.transitionMode??'cut',
         ...(options ? { recreationOptions: options, ...(brand ? { brandFingerprint: brand.fingerprint } : {}) } : {}),
@@ -384,6 +421,7 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
         add('storyboard','storyboard',{...params,adaptationPolicyVersion,referenceAnalysisKey:referenceKey,requiredFacts:required,
           ...(batch.recreation_session_id?{recreationPolicy:recreationPolicy(item.draft.recreationPolicy,item.variant_count),recreationVariantCount:item.variant_count}:{})});
         const spec=specs[specs.length-1];
+        await attachDurationRepair(c, item, tasks, spec, brief);
         spec.revision=Math.max(item.revision,...tasks.filter(t=>t.item_id===item.id&&t.stage==='storyboard').map(t=>t.revision+1));
         spec.body.idempotencyKey+='-'+hash([brief.revision,referenceKey,spec.revision]).slice(0,16);
       } else if(stage==='prepare') {
@@ -418,6 +456,7 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
             prior?.analysisTaskId===speech.id&&prior?.sourceContext?.videoId===item.source_video_id&&prior?.durationSeconds===params.durationSeconds&&
             recreationOptionsKey(prior?.recreationOptions)===recreationOptionsKey(options)&&(prior?.productSkuKey??'')===(item.draft.productSkuKey??'')&&(!brand||prior?.brandFingerprint===brand.fingerprint));
           add('storyboard','storyboard',{...params,appendStoryboard:append,...(append?{storyboardTaskId:board!.id}:{})});
+          await attachDurationRepair(c, item, tasks, specs[specs.length-1], brief);
           specs[specs.length-1].body.idempotencyKey += '-'+inputRevision.slice(0,16);
           if(board)specs[specs.length-1].revision=Math.max(item.revision,...tasks.filter(t=>t.item_id===item.id&&t.stage==='storyboard').map(t=>t.revision+1));
         } else {
@@ -440,7 +479,7 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
           for(let variant=grouped?0:1;variant<=(grouped?0:item.variant_count);variant++) {
             const existing=tasks.find(t=>t.item_id===item.id&&t.stage==='generate'&&t.variant===variant&&currentTask(t,ready.storyboard));
             if(existing){skipped.push({itemId:item.id,reason:`${grouped?'本条全部版本':'第 '+variant+' 版'}${existing.status==='failed'?'生成失败，请使用重试失败项':existing.status==='succeeded'?'已完成，无需重复生成':'已有生成任务，请查看任务状态'}`});continue;}
-            add('generate',grouped?'batch-fission':'product-video',{...params,...(outputQualityPolicy?{outputQualityPolicy}:{}),videoQuoteJournalVersion:ready.storyboard.parameters.videoQuoteJournalVersion,directorPlanVersion:ready.storyboard.parameters.directorPlanVersion,outputQualityPolicyVersion:ready.storyboard.parameters.outputQualityPolicyVersion,outputCandidateLifecycleVersion:ready.storyboard.parameters.outputCandidateLifecycleVersion,nativeSpeechRecoveryVersion:ready.storyboard.parameters.nativeSpeechRecoveryVersion,...(ready.productFactPackFingerprint?{productFactPackFingerprint:ready.productFactPackFingerprint}:{}),...(ready.storyboard.parameters.referenceQualityPolicyVersion !== undefined ? {referenceQualityPolicyVersion:ready.storyboard.parameters.referenceQualityPolicyVersion} : {}),...(ready.storyboard.parameters.adaptationPolicyVersion ? {adaptationPolicyVersion:ready.storyboard.parameters.adaptationPolicyVersion} : {}),count:grouped?item.variant_count:1,storyboardTaskId:ready.storyboard.id,...(!grouped?{storyboardVariantIndex:variant-1}:{}),...(ready.speechFingerprint?{speechFingerprint:ready.speechFingerprint}:{}),
+            add('generate',grouped?'batch-fission':'product-video',{...params,mediaTimingPolicyVersion:ready.native?3:2,...(outputQualityPolicy?{outputQualityPolicy}:{}),videoQuoteJournalVersion:ready.storyboard.parameters.videoQuoteJournalVersion,directorPlanVersion:ready.storyboard.parameters.directorPlanVersion,outputQualityPolicyVersion:ready.storyboard.parameters.outputQualityPolicyVersion,outputCandidateLifecycleVersion:ready.storyboard.parameters.outputCandidateLifecycleVersion,nativeSpeechRecoveryVersion:ready.storyboard.parameters.nativeSpeechRecoveryVersion,...(ready.productFactPackFingerprint?{productFactPackFingerprint:ready.productFactPackFingerprint}:{}),...(ready.storyboard.parameters.referenceQualityPolicyVersion !== undefined ? {referenceQualityPolicyVersion:ready.storyboard.parameters.referenceQualityPolicyVersion} : {}),...(ready.storyboard.parameters.adaptationPolicyVersion ? {adaptationPolicyVersion:ready.storyboard.parameters.adaptationPolicyVersion} : {}),count:grouped?item.variant_count:1,storyboardTaskId:ready.storyboard.id,...(!grouped?{storyboardVariantIndex:variant-1}:{}),...(ready.speechFingerprint?{speechFingerprint:ready.speechFingerprint}:{}),
               ...(machine&&batch.recreation_session_id?{recreationPolicy:recreationPolicy(item.draft.recreationPolicy,item.variant_count),recreationVariantCount:item.variant_count,storyboardConfirmation:ready.token}:{}),
               ...(ready.imageFingerprint||ready.confirmedImage ? {productImageFingerprint:ready.imageFingerprint??ready.confirmedImage} : {}),
               ...(ready.native?{audioMode:ORIGINAL_NATIVE_AUDIO,executionPolicy:ready.executionPolicy,
@@ -448,6 +487,9 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
                 item.draft.storyboardOutput?{confirmedStoryboard:item.draft.storyboardOutput}:{}),
               fissionSourcePosition:item.position+1,fissionVariant:variant},variant);
             const spec=specs[specs.length-1];
+            if (ready.videoGenerationPlan && ready.checked) {
+              spec.body.parameters!.videoGenerationPlan = compileVideoGenerationPlan(grouped ? ready.checked : [ready.checked[variant - 1]], ready.videoGenerationPlan.model);
+            }
             spec.revision=Math.max(item.revision,...oldVideos.filter(t=>t.variant===variant).map(t=>t.revision+1));
             spec.body.idempotencyKey+='-'+hash([ready.storyboard.id,spec.revision]).slice(0,16);
           }
@@ -549,7 +591,11 @@ export async function registerFissionBatchRoutes(app:FastifyInstance, downloadPr
         if(typeof draft.productSkuKey!=='string'||draft.productSkuKey.length>120||(!item.product_id&&draft.productSkuKey))throw new HttpError(400,'PRODUCT_SKU_INVALID','SKU须为当前商品的有效标识');
         draft.productSkuKey=draft.productSkuKey.trim();
       }
-      if ('storyboardOutput' in draft) draft.storyboardOutput=compileSavedStoryboard(draft.storyboardOutput);
+      if ('storyboardOutput' in draft) {
+        const storyboard=latest(tasks,item,'storyboard');
+        const baseline=item.draft.storyboardOutput??(storyboard?(await c.query('SELECT parameters FROM generation_versions WHERE task_id=$1 ORDER BY version DESC LIMIT 1',[storyboard.id])).rows[0]?.parameters?.aiStructuredOutput:undefined);
+        draft.storyboardOutput=compileSavedStoryboard(draft.storyboardOutput,baseline);
+      }
       if ('recreationOptions' in draft) {
         try { draft.recreationOptions=recreationOptions(draft.recreationOptions); } catch(e) { throw new HttpError(400,'RECREATION_OPTIONS_INVALID',(e as Error).message); }
         await validateRecreationBrand(c,user.workspaceId,recreationOptions(draft.recreationOptions));
@@ -725,8 +771,9 @@ export async function registerFissionBatchRoutes(app:FastifyInstance, downloadPr
             execution_token=NULL,execution_heartbeat_at=NULL,execution_recoveries=0,
             timeout_seconds=CASE WHEN task_type='frame-analysis' THEN $2 ELSE timeout_seconds END,
             max_retries=CASE WHEN task_type='frame-analysis' THEN $3 ELSE max_retries END,
+            parameters=CASE WHEN $4::int IS NOT NULL THEN parameters||jsonb_build_object('mediaTimingPolicyVersion',$4::int) ELSE parameters END,
             error_code=NULL,error_message=NULL,updated_at=now() WHERE id=$1 AND status='failed'`,
-          [s.retryTaskId,DEFAULT_TASK_TIMEOUT_SECONDS,DEFAULT_TASK_MAX_RETRIES]);
+          [s.retryTaskId,DEFAULT_TASK_TIMEOUT_SECONDS,DEFAULT_TASK_MAX_RETRIES,[2,3].includes(Number(s.body.parameters?.mediaTimingPolicyVersion))?s.body.parameters!.mediaTimingPolicyVersion:null]);
           await c.query('UPDATE fission_batch_tasks SET dispatched=false WHERE task_id=$1',[s.retryTaskId]);
           await c.query("INSERT INTO generation_task_events(task_id,actor_user_id,action,from_status,to_status) VALUES($1,$2,'retried','failed','queued')",[s.retryTaskId,user.id]);
           continue;

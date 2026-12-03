@@ -210,6 +210,32 @@ test('task-wide recovery preflight is read-only and precedes new paid work', { s
         assert.equal(providerRequests, 0, 'native recovery never quotes, submits, or redoes existing clips');
       } finally { await rm(directory, { recursive: true, force: true }); }
     });
+    await t.test('v2 recovery decodes all cached clips with the same total budget as rendering and preserves paid identities', async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'native-recovery-v2-'));
+      try {
+        execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-v','error','-y','-f','lavfi','-i','testsrc2=s=64x64:r=24:d=4.2',
+          '-f','lavfi','-i','sine=sample_rate=48000:duration=4.2','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-ac','2',join(directory,'source.mp4')], { windowsHide:true,timeout:30000 });
+        const bytes=await readFile(join(directory,'source.mp4'));
+        const {manifest}=await extractOriginalBoundaryFrames(bytes,4);
+        const current=[validateOriginalPlan({...plans[0],shots:[shot(1),shot(2),shot(3)]},brief,'',[],12)];
+        const nativeConfig={...config,audioMode:'model-native' as const,executionPolicy:ORIGINAL_EXECUTION_POLICY};
+        const directions=current.map(plan=>nativeAudioDirection(plan));
+        const id=await task(current);
+        for(const s of current[0].shots) {
+          const assetId=randomUUID(),key=randomUUID();objects.set(key,bytes);
+          const identity=originalShotIdentity({shot:s,brief,config:{...nativeConfig,nativeAudio:directions[0]}});
+          await query("INSERT INTO assets(id,workspace_id,bucket,object_key,asset_type,mime_type,byte_size,status,metadata) VALUES($1,$2,'fixture',$3,'video','video/mp4',$4,'ready',$5::jsonb)",[assetId,workspaceId,key,bytes.length,JSON.stringify({boundaryFrames:manifest})]);
+          await query('INSERT INTO fission_original_shots(workspace_id,task_id,variant_index,shot_index,plan_hash,provider_job_id,asset_id,provider_config_fingerprint) VALUES($1,$2,1,$3,$4,$5,$6,$7)',[workspaceId,id,s.index,identity.hash,'native-paid-'+s.index,assetId,videoExecutionFingerprint(nativeConfig)]);
+        }
+        const before=await snapshot(id);
+        const args={workspaceId,taskId:id,plans:current,brief,config:nativeConfig,nativeDirections:directions};
+        await assert.rejects(()=>preflightOriginalShots(args),{code:'ORIGINAL_NATIVE_ADJUSTMENT_LIMIT'});
+        assert.equal((await preflightOriginalShots({...args,mediaTimingPolicyVersion:2})).reusableShots,3);
+        assert.equal((await preflightOriginalShots({...args,mediaTimingPolicyVersion:3})).reusableShots,3);
+        await assert.rejects(()=>preflightOriginalShots({...args,mediaTimingPolicyVersion:2,exactDuration:true}),{code:'ORIGINAL_NATIVE_EXACT_DURATION_CONFLICT'});
+        assert.deepEqual(await snapshot(id),before);assert.equal(providerRequests,0);
+      } finally { await rm(directory,{recursive:true,force:true}); }
+    });
     await t.test('worker runs preflight before speech or the first video request', async () => {
       const id = await task(), saved = await seed(id, 2);
       objects.set(saved.key, Buffer.concat([clip, Buffer.from('changed')]));

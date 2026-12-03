@@ -22,7 +22,7 @@ export async function reviewOutputCandidate(input:{workspaceId:string;taskId:str
   const decisionContract=await readCandidateDecisionContract(input.workspaceId,input.taskId,input.candidateId,media.timeline);
   if(!input.images.length||input.images.length>4)throw new HttpError(409,'OUTPUT_REVIEW_PRODUCT_IMAGES_INVALID');
   await input.onStage('成片低成本筛查：解码、黑画面、冻结候选与音量');
-  const screening=await withMediaTaskProgress(input.onProgress,signal=>screenOutputMedia({bytes:media.buffer,durationSeconds:media.durationSeconds,width:media.width,height:media.height,
+  const screening=await withMediaTaskProgress(input.onProgress,signal=>screenOutputMedia({bytes:media.buffer,durationSeconds:media.durationSeconds,mediaDuration:media.mediaDuration,width:media.width,height:media.height,
     voiceExpected:input.voiceExpected,shots:media.timeline.map(shot=>({index:shot.index,start:shot.frameTiming.startFrame/24,end:shot.frameTiming.endFrame/24,
       cameraMotionExpected:!!shot.shotPlan&&shot.shotPlan.cameraPlan.movement!=='static'})),signal}));
   const reviews:OutputContentReview[]=[];
@@ -82,8 +82,8 @@ export async function reviewOutputCandidate(input:{workspaceId:string;taskId:str
   }
   const supplemental=!unresolved.length&&decisionContract?.recovery?await supplementOutputEvidence(input,reviews,decisionContract.recovery):undefined;
   const content=decideOutputContent(supplemental?.reviews??reviews,unresolved.length?undefined:decisionContract?.requirements);
-  const decision=unresolved.length?'insufficient':content.decision==='qualified'&&screening.reviewReasons.length?'qualified-with-warnings':content.decision;
-  const report={policyVersion:1,decision,mediaSha256,candidateId:input.candidateId,binding:input.binding,screening,contentReviews:reviews,issues:[...unresolved,...content.issues],
+  const decision=unresolved.length?'insufficient':content.decision==='qualified'&&(screening.reviewReasons.length||media.mediaDuration?.warningCodes.length)?'qualified-with-warnings':content.decision;
+  const report={policyVersion:1,decision,...(media.mediaDuration?{mediaDuration:media.mediaDuration}:{}),mediaSha256,candidateId:input.candidateId,binding:input.binding,screening,contentReviews:reviews,issues:[...unresolved,...content.issues],
     ...(supplemental?{supplementalEvidence:supplemental.receipts,effectiveContentReviews:supplemental.reviews}:{}),
     ...(media.localAudioRepair?{localAudioRepair:media.localAudioRepair}:{}),
     ...(decisionContract?{...decisionContract.resilience,qualityDisposition:decision==='insufficient'?'blocked':decision,automaticRecoveryAvailable:false,

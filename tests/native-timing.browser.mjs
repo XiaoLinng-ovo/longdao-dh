@@ -30,6 +30,7 @@ try{
     await mode.selectOption('preserve-native');
     await page.getByText('镜头已生成，后期处理待完成',{exact:true}).waitFor();
     await page.getByText(/不新增模型生成费用/).waitFor();
+    await page.getByText('时长待核对，已有生成记录已保留',{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
     await page.screenshot({path:resolve(output,'native-'+width+'.png'),fullPage:true});
     assert.deepEqual(errors,[]);results.push({width,status:'passed',errors});await page.close();

@@ -1,8 +1,9 @@
 import { OriginalSpeechError } from './original-speech-errors.js';
+import { MAX_SUPPORTED_VIDEO_CLIP_SECONDS, MAX_DECODED_VIDEO_CLIP_SECONDS } from './ai-providers/seedance-capabilities.js';
 
 export const ORIGINAL_FRAME_RATE = 24;
-// Local native-media padding may extend a requested 24-second shot, not its paid request.
-export const ORIGINAL_MAX_RENDERED_SEGMENT_SECONDS = 24.25;
+// Decoding an official frame-duration tail does not extend the paid request.
+export const ORIGINAL_MAX_RENDERED_SEGMENT_SECONDS = MAX_DECODED_VIDEO_CLIP_SECONDS;
 
 export type OriginalSegmentTiming = {
   outputStartSeconds: number;
@@ -34,8 +35,8 @@ export function planOriginalTiming(input: {
 }): OriginalSegmentTiming {
   const { startFrame, requestedDurationSeconds, speechDurationSeconds } = input;
   if (!Number.isSafeInteger(startFrame) || startFrame < 0 ||
-    !Number.isFinite(requestedDurationSeconds) || requestedDurationSeconds < 0.5 || requestedDurationSeconds > 24 ||
-    !Number.isFinite(speechDurationSeconds) || speechDurationSeconds < 0.3 || speechDurationSeconds > 24) {
+    !Number.isFinite(requestedDurationSeconds) || requestedDurationSeconds < 0.5 || requestedDurationSeconds > MAX_SUPPORTED_VIDEO_CLIP_SECONDS ||
+    !Number.isFinite(speechDurationSeconds) || speechDurationSeconds < 0.3 || speechDurationSeconds > MAX_DECODED_VIDEO_CLIP_SECONDS) {
     throw new Error('原创镜头时间参数无效');
   }
   // Round up legacy fractional speech so frame quantization never cuts off its tail.

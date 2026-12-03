@@ -53,7 +53,7 @@ def main():
     def scripts():
         paths = [Path(args.collector_root) / "buyin_hot_video.py"]
         paths += [Path(args.scripts_root) / name for name in (
-            "buyin-single-product-collector.py", "buyin-browser-login.py")]
+            "buyin-single-product-collector.py", "buyin-browser-login.py", "buyin-video-download.py")]
         for path in paths:
             ast.parse(path.read_text(encoding="utf8"), filename=path.name)
 
@@ -72,6 +72,7 @@ def main():
     check("python-runtime", python_runtime)
     check("collector-and-bridge-scripts", scripts)
     dependencies = check("python-playwright", lambda: importlib.metadata.version("playwright"))
+    check("python-httpx", lambda: importlib.metadata.version("httpx"))
     check("output-write-and-rename", writable_output)
     if args.skip_browser:
         checks.append({"name": "headless-chrome-and-cdp", "status": "skipped"})

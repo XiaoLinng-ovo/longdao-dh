@@ -1,10 +1,10 @@
 import { chromium } from 'playwright';
-import { downloadPlayerVideo } from '../infrastructure/video-ingest.js';
+import { downloadBuyinPythonMedia } from '../infrastructure/buyin-python-media.js';
 import { mediaFromDetail, videoIdFromUrl } from '../infrastructure/douyin-player-media.js';
 
 export class VideoBrowserInteractionRequired extends Error {}
 
-export async function downloadBuyinVideo(endpoint: string, sourceUrl: string, download = downloadPlayerVideo): Promise<Buffer> {
+export async function downloadBuyinVideo(endpoint: string, sourceUrl: string, download = downloadBuyinPythonMedia): Promise<Buffer> {
   const url = new URL(sourceUrl);
   const expectedId = videoIdFromUrl(sourceUrl);
   if (!expectedId || url.hostname !== 'www.douyin.com') throw new Error('视频链接不受支持');

@@ -1,10 +1,11 @@
 import sharp from 'sharp';
+import { seedanceVersion } from './seedance-capabilities.js';
 
 type VideoRequestConfig = { model: string; baseUrl: string; size: string; audioMode?: 'model-native' };
 
 export function isLongdaoSeedance(config: Pick<VideoRequestConfig, 'model' | 'baseUrl'>) {
   try {
-    return new URL(config.baseUrl).origin === 'https://ai.longdaoec.com' && /^seedance-2\.(?:0|5)(?:-[a-z0-9-]+)?$/.test(config.model.trim());
+    return new URL(config.baseUrl).origin === 'https://ai.longdaoec.com' && seedanceVersion(config.model) !== undefined;
   } catch { return false; }
 }
 

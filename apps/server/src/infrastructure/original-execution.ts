@@ -2,6 +2,7 @@ import type { OriginalPlan } from './original-plan.js';
 import { createHash } from 'node:crypto';
 import { OriginalNativeMediaError } from './original-native-media.js';
 import type { Transcript } from './ai-providers/speech.js';
+import { synchronizeStoryboardEdit } from './storyboard-edit-sync.js';
 
 export const NATIVE_TRANSCRIPT_POLICY = 'native-transcript-evidence-v2';
 export function assertNativeRecognitionQuality(transcript:Transcript) {
@@ -33,7 +34,8 @@ export type NativeAudioDirection = {
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 /** Hidden execution text is derived, never a second editable source of truth. */
-export function compileSavedStoryboard<T>(value: T): T {
+export function compileSavedStoryboard<T>(value: T, previous?: unknown): T {
+  if (previous !== undefined) value = synchronizeStoryboardEdit(value, previous) as T;
   if (!record(value)) return value;
   if (Array.isArray(value.variants)) return { ...value, variants: value.variants.map(compileSavedStoryboard) } as T;
   if (!Array.isArray(value.shots)) return value;

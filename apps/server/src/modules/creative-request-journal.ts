@@ -1,3 +1,4 @@
+import { qualityRetryPolicy } from '../infrastructure/quality-resilience.js';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { AiProvider,AiGenerateInput,AiGenerateResult } from '../infrastructure/ai-providers/types.js';
@@ -8,7 +9,7 @@ import { withFissionSpendRequest } from './fission-chat-spend-dispatch.js';
 import { assertQualityDispatchAllowed, qualityDispatchPausedCode } from '../infrastructure/quality-resilience-dispatch.js';
 
 type Stage='concept'|'script'|'audit';
-const limits:Record<Stage,number>={concept:1,script:2,audit:2};
+const limits:Record<Stage,number>={concept:1,script:qualityRetryPolicy.maxRetries+1,audit:qualityRetryPolicy.maxRetries+1};
 function canonical(value:unknown):unknown {
   if(Array.isArray(value))return value.map(canonical);
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,canonical(v)]));

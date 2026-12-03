@@ -1,10 +1,11 @@
+import {mediaTimingPolicyVersion,type MediaTimingPolicyVersion} from '../infrastructure/original-media-timing-policy.js';
 import {extractOriginalBoundaryFrames} from '../infrastructure/original-boundary-frames.js';
 import {readOriginalShotCache} from './original-shot-cache.js';
 import {withMediaTaskProgress} from '../infrastructure/media-task-progress.js';
 import {createHash} from 'node:crypto';
 import {query,withTransaction} from '../infrastructure/postgres.js';
 import {getObjectStorage} from '../infrastructure/storage.js';
-import {generateOriginalClip,VideoProviderError,type VideoConfig} from '../infrastructure/ai-providers/video.js';
+import {generateOriginalClip,VideoProviderError,type VideoConfig,type VideoDurationEvidence} from '../infrastructure/ai-providers/video.js';
 import {videoRequestSpec} from '../infrastructure/ai-providers/video-request.js';
 import {originalClipSeconds,type OriginalShot,type ProductBrief} from '../infrastructure/original-plan.js';
 import {exactVideoClipSeconds} from '../infrastructure/ai-providers/video-duration.js';
@@ -12,7 +13,7 @@ import {HttpError} from '../infrastructure/http.js';
 import type {PoolClient} from 'pg';
 import {originalTransitionMode,continuationBinding,type OriginalContinuationBinding} from '../infrastructure/original-continuation.js';
 import {prepareOriginalTailReference} from './original-tail-reference.js';
-import {originalShotPrompt} from '../infrastructure/original-shot-prompt.js';
+import {originalShotPrompt,originalShotPromptBody} from '../infrastructure/original-shot-prompt.js';
 import {assertGenerationExecution,generationExecutionToken} from '../infrastructure/generation-execution.js';
 import {ensureShotAttempt,shotRequestSnapshot,startShotSubmission,recordShotJob} from './original-shot-attempts.js';
 import {saveQualityReport} from './generation-quality-reports.js';
@@ -51,8 +52,9 @@ export function originalShotIdentity(input:{shot:OriginalShot;brief:ProductBrief
   return {legacyHash,hash,requestedSeconds};
 }
 
-export async function originalShot(input:{workspaceId:string;taskId:string;variantIndex:number;shot:OriginalShot;brief:ProductBrief;reference:Buffer;config:VideoConfig;onProgress:()=>Promise<void>;beforeFreshSubmission?:()=>Promise<void>;onProviderProgress?:(value:number|null)=>Promise<void>;onStage?:(stage:string)=>Promise<void>}) {
+export async function originalShot(input:{workspaceId:string;taskId:string;variantIndex:number;shot:OriginalShot;brief:ProductBrief;reference:Buffer;config:VideoConfig;mediaTimingPolicyVersion?:MediaTimingPolicyVersion;onProgress:()=>Promise<void>;beforeFreshSubmission?:()=>Promise<void>;onProviderProgress?:(value:number|null)=>Promise<void>;onStage?:(stage:string)=>Promise<void>}) {
   const {workspaceId,taskId,variantIndex,shot}=input;
+  const timingVersion=mediaTimingPolicyVersion(input.mediaTimingPolicyVersion);
   await assertGenerationExecution(taskId,workspaceId);
   if(input.config.audioMode && !input.config.nativeAudio)throw new HttpError(409,'ORIGINAL_NATIVE_DIRECTION_MISSING','原生音频执行依据缺失，尚未提交视频');
   await assertOriginalVideoResume(workspaceId,taskId,input.config);
@@ -80,7 +82,7 @@ export async function originalShot(input:{workspaceId:string;taskId:string;varia
   const storage=getObjectStorage();
   if(state.assetId){
     await input.onStage?.('校验并复用已生成镜头');
-    const {bytes,boundaryFrames}=await withMediaTaskProgress(input.onProgress,signal=>readOriginalShotCache({workspaceId,assetId:state.assetId!,clipSeconds,backfill:true,onStage:input.onStage,signal}));
+    const {bytes,boundaryFrames}=await withMediaTaskProgress(input.onProgress,signal=>readOriginalShotCache({workspaceId,assetId:state.assetId!,clipSeconds,mediaTimingPolicyVersion:timingVersion,backfill:true,onStage:input.onStage,signal}));
     return{bytes,providerJobId:state.providerJobId!,generatedAssetId:state.assetId,generatedSeconds:clipSeconds,boundaryFrames,continuation};
   }
   if(!inserted?.rowCount&&!state.providerJobId&&state.attemptStatus!=='prepared')throw new Error('上次镜头提交结果不明确，为避免重复付费，请检查服务商任务后创建新任务');
@@ -88,6 +90,10 @@ export async function originalShot(input:{workspaceId:string;taskId:string;varia
   const attemptId=await ensureShotAttempt(state.id);
   const requestInput=state.providerJobId?{prompt,reference:prepared?.reference??input.reference}
     :await shotRequestSnapshot({attemptId,workspaceId,taskId,prompt,reference:prepared?.reference??input.reference,seconds:clipSeconds,config:input.config});
+  const durationSubject={kind:'reported-media-duration',attemptId};
+  const previousDurationEvidence=timingVersion>=2&&state.providerJobId&&generationExecutionToken()
+    ? (await query<{report:VideoDurationEvidence}>("SELECT report FROM generation_quality_reports WHERE task_id=$1 AND workspace_id=$2 AND stage='compiler' AND policy_version=2 AND subject_hash=$3",
+      [taskId,workspaceId,createHash('sha256').update(JSON.stringify(durationSubject)).digest('hex')]))?.rows[0]?.report : undefined;
   let submissionStarted=false;
   const budgetedTask=!!(await query('SELECT 1 FROM fission_spend_task_links WHERE workspace_id=$1 AND task_id=$2',[workspaceId,taskId]))?.rowCount;
   let videoSpend:Awaited<ReturnType<typeof prepareFissionVideoSpend>>=null;
@@ -95,7 +101,7 @@ export async function originalShot(input:{workspaceId:string;taskId:string;varia
     if(!state.providerJobId) {
       exactVideoClipSeconds(clipSeconds,input.config.model);
       requestSpec=videoRequestSpec(input.config);
-      const compiled=JSON.parse(requestInput.prompt);
+      const compiled=originalShotPromptBody(requestInput.prompt);
       if(compiled.executionMapping&&generationExecutionToken())await saveQualityReport({workspaceId,taskId,stage:'compiler',policyVersion:1,
         subject:{variantIndex,shotIndex:shot.index,attemptId,promptSha256:createHash('sha256').update(requestInput.prompt).digest('hex')},decision:'qualified',
         report:{manifest:compiled.executionMapping,hash:compiled.executionMappingSha256,adapterContract:{model:input.config.model,size:input.config.size,seconds:clipSeconds,
@@ -107,7 +113,9 @@ export async function originalShot(input:{workspaceId:string;taskId:string;varia
       if(budgetedTask&&quoteJournalVersion!==1)throw new HttpError(409,'FISSION_SPEND_VIDEO_QUOTE_JOURNAL_REQUIRED');
       videoSpend=await prepareFissionVideoSpend({workspaceId,taskId,attemptId,seconds:clipSeconds,config:input.config});
     }
-    const generate=()=>generateOriginalClip({config:input.config,...requestInput,seconds:clipSeconds,existingJobId:state.providerJobId??undefined,idempotencyKey:attemptId,
+    const generate=()=>generateOriginalClip({config:input.config,mediaTimingPolicyVersion:timingVersion,previousDurationEvidence,
+      onDurationEvidence:generationExecutionToken()?async evidence=>{await saveQualityReport({workspaceId,taskId,stage:'compiler',policyVersion:2,
+        subject:durationSubject,decision:'not-assessed',report:evidence});}:undefined,...requestInput,seconds:clipSeconds,existingJobId:state.providerJobId??undefined,idempotencyKey:attemptId,
       onQuoteEvidence:quoteJournalVersion===1?async evidence=>{await recordOriginalVideoQuote({workspaceId,taskId,attemptId,evidence});await videoSpend?.observeQuote(evidence);}:undefined,
       onSubmitting:async()=>{await input.beforeFreshSubmission?.();if(videoSpend)await videoSpend.start();else await startShotSubmission(attemptId);submissionStarted=true;},
       onJobStatus:async value=>{await recordShotJob(attemptId,value);},onProgress:input.onProgress,onProviderProgress:input.onProviderProgress,onStage:input.onStage,
@@ -134,7 +142,7 @@ export async function originalShot(input:{workspaceId:string;taskId:string;varia
   await input.onStage?.('校验已生成镜头');
   await input.onProgress();
   await input.onStage?.('提取真实首尾帧并记录内容指纹');
-  const {manifest:boundaryFrames}=await withMediaTaskProgress(input.onProgress,signal=>extractOriginalBoundaryFrames(clip.bytes,clipSeconds,signal));
+  const {manifest:boundaryFrames}=await withMediaTaskProgress(input.onProgress,signal=>extractOriginalBoundaryFrames(clip.bytes,clipSeconds,signal,timingVersion));
   await input.onProgress();
   await input.onStage?.('保存已生成镜头');
   const execution=generationExecutionToken();
@@ -145,7 +153,7 @@ export async function originalShot(input:{workspaceId:string;taskId:string;varia
       const owner=await c.query("SELECT 1 FROM generation_tasks WHERE id=$1 AND workspace_id=$2 AND status='running' AND execution_token=$3 FOR SHARE",[taskId,workspaceId,generationExecutionToken()]);
       if(!owner.rowCount)throw new HttpError(409,'GENERATION_EXECUTION_REPLACED','任务已由其他执行进程接管，停止写入镜头缓存');
     }
-    const r=await c.query<{id:string}>(`INSERT INTO assets(workspace_id,storage_provider,bucket,object_key,asset_type,mime_type,byte_size,status,metadata) VALUES($1,$2,$3,$4,'video','video/mp4',$5,'ready',$6::jsonb) RETURNING id`,[workspaceId,storage.storageProvider,uploaded.bucket,key,clip.bytes.length,JSON.stringify({kind:'ai-original-shot',generationTaskId:taskId,variantIndex,shotIndex:shot.index,providerJobId:clip.providerJobId,planHash:state.planHash,model:input.config.model,...(input.config.audioMode?{audioMode:input.config.audioMode,executionPolicy:input.config.executionPolicy,submittedPrompt:requestInput.prompt,promptSha256:createHash('sha256').update(requestInput.prompt).digest('hex')}:{}),requestedSeconds:clipSeconds,durationPolicy:legacy?'legacy-rounded':'exact-v1',referenceImageAssetIds:input.brief.imageAssetIds,boundaryFrames})]);
+    const r=await c.query<{id:string}>(`INSERT INTO assets(workspace_id,storage_provider,bucket,object_key,asset_type,mime_type,byte_size,status,metadata) VALUES($1,$2,$3,$4,'video','video/mp4',$5,'ready',$6::jsonb) RETURNING id`,[workspaceId,storage.storageProvider,uploaded.bucket,key,clip.bytes.length,JSON.stringify({kind:'ai-original-shot',generationTaskId:taskId,variantIndex,shotIndex:shot.index,providerJobId:clip.providerJobId,planHash:state.planHash,model:input.config.model,...(input.config.audioMode?{audioMode:input.config.audioMode,executionPolicy:input.config.executionPolicy,submittedPrompt:requestInput.prompt,promptSha256:createHash('sha256').update(requestInput.prompt).digest('hex')}:{}),requestedSeconds:clipSeconds,...(timingVersion>=2?{mediaTimingPolicyVersion:timingVersion,reportedDurationEvidence:clip.durationEvidence,measuredContainerSeconds:boundaryFrames.durationSeconds}:{}),durationPolicy:legacy?'legacy-rounded':'exact-v1',referenceImageAssetIds:input.brief.imageAssetIds,boundaryFrames})]);
     await c.query(`UPDATE assets SET metadata=metadata||$3::jsonb WHERE id=$1 AND workspace_id=$2`,[r.rows[0].id,workspaceId,JSON.stringify({transitionMode:tail?'tail-reference':'cut',...(continuation?{continuation}:{})})]);
     const attached=await c.query(`UPDATE fission_original_shots SET asset_id=$5,updated_at=now() WHERE workspace_id=$1 AND task_id=$2 AND variant_index=$3 AND shot_index=$4 AND current_attempt_id=$6 RETURNING id`,[workspaceId,taskId,variantIndex,shot.index,r.rows[0].id,attemptId]);
     if(!attached.rowCount)throw new HttpError(409,'VIDEO_ATTEMPT_REPLACED','当前片段已由新的生成尝试接管，旧结果不会覆盖');

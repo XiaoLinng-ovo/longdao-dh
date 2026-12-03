@@ -171,7 +171,10 @@ describe('GenerationTasksPage', () => {
     renderPage(client);
     await screen.findByText('t1');
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
-    await screen.findByRole('dialog', { name: '确认恢复失败任务' });
+    const dialog = await screen.findByRole('dialog', { name: '确认恢复失败任务' });
+    expect(dialog).toHaveTextContent('是否继续恢复失败任务？');
+    expect(within(dialog).queryByRole('list')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '取消' })).toBeEnabled();
     expect(planSpy).toHaveBeenCalledWith('batch1', 'retry', ['item1'], expect.any(String));
     expect(client.generationTasks.retry).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '确认并开始' }));

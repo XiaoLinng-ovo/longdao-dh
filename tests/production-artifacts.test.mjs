@@ -35,6 +35,12 @@ test('release refuses to omit a required collector script', () => fixture(async 
   await rm(join(root, 'scripts/buyin-browser-login.py'));
   await assert.rejects(create('release-missing-collector'), /ENOENT/);
 }));
+for (const name of ['buyin-video-download.py', 'buyin-video-requirements.txt']) {
+  test('release refuses to omit ' + name, () => fixture(async ({ root, create }) => {
+    await rm(join(root, 'scripts', name));
+    await assert.rejects(create('release-missing-video-runtime'), /ENOENT/);
+  }));
+}
 test('rejects extra files, secret files, path traversal and a changed environment lock', () => fixture(async ({ root, create }) => {
   const release = await create('release-two');
   const path = join(root, 'release-two/unlisted.txt'); await writeFile(path, 'extra');

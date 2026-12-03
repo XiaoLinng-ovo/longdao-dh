@@ -18,24 +18,24 @@ test('variable segment proposals are exact, contiguous and model-aware for every
         assert.equal(segment.index,index+1);
         assert.equal(segment.startSeconds,cursor);
         assert.ok(allowed.includes(segment.durationSeconds));
-        assert.ok(segment.durationSeconds<=12);
+        assert.ok(segment.durationSeconds<=Math.max(...allowed));
         cursor+=segment.durationSeconds;
         assert.equal(segment.endSeconds,cursor);
       }
       assert.equal(cursor,target);
       assert.equal(plan.mode,plan.segments.length===1?'single':'segmented');
-      if(allowed.includes(target)) assert.equal(plan.segments.length,1);
+      if(target===8 && model==='gateway/custom') assert.deepEqual(plan.segments.map(segment=>segment.durationSeconds),[8]);
     }
   }
 });
 
-test('4s remains an intentional short target; 13/15/30s avoid unsupported tiny remainders', () => {
+test('fast-cut proposals respect model minimums without unsupported tiny remainders', () => {
   const durations=(target:number)=>planOriginalSegments(target,'seedance-2.0').segments.map(segment=>segment.durationSeconds);
   assert.deepEqual(durations(4),[4]);
   assert.deepEqual(durations(12),[12]);
-  assert.deepEqual(durations(13),[7,6]);
-  assert.deepEqual(durations(15),[8,7]);
-  assert.deepEqual(durations(30),[8,8,7,7]);
+  assert.deepEqual(durations(13),[13]);
+  assert.deepEqual(durations(15),[15]);
+  assert.deepEqual(durations(30),[15,15]);
   for(const value of [undefined,null,'30',0,3,181,4.5,NaN,Infinity]) assert.throws(()=>validateOriginalTargetSeconds(value), /4 至 180/);
 });
 
@@ -49,6 +49,6 @@ test('creative prompt includes the whole exact proposal, without promising endpo
   assert.equal(value.videoGeneration.segmentation.firstLastFramesEnabled,false);
   assert.equal(value.videoGeneration.segmentation.transitionMode,'cut');
   assert.equal(value.videoGeneration.segmentation.mayAdjustAtSemanticBoundaries,true);
-  assert.deepEqual(value.requiredOutput.shots.map((shot:{durationSeconds:number})=>shot.durationSeconds),[8,8,7,7]);
+  assert.deepEqual(value.requiredOutput.shots.map((shot:{durationSeconds:number})=>shot.durationSeconds),[15,15]);
   assert.equal(value.requiredOutput.shots.reduce((total:number,shot:{durationSeconds:number})=>total+shot.durationSeconds,0),30);
 });

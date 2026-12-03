@@ -65,6 +65,8 @@
 .batch-plan-dialog dt { color: #65717a; }
 .batch-plan-dialog dd { margin: 0; font-weight: 600; }
 .batch-plan-dialog ul { padding-left: 20px; line-height: 1.7; max-height: 180px; overflow: auto; }
+.batch-generation-request { min-width: 0; overflow-wrap: anywhere; }
+.batch-generation-request p { margin: 6px 0; }
 .batch-plan-skipped { background: #fff7ec; padding: 12px; border-radius: 5px; font-size: 13px; }
 .batch-plan-skipped p { margin: 8px 0 0; }
 .batch-plan-dialog footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }

@@ -70,16 +70,31 @@ describe('多素材裂变工作台',()=>{
     expect(dialog).toHaveTextContent('金额以服务商账单为准');expect(dialog).toHaveTextContent('不自动付费重生成视频');
     expect(fissionBatchApi.commit).not.toHaveBeenCalled();
   });
+  it('生成确认展示实际片段、模型和请求总秒数，不把未知报价显示为免费',async()=>{
+    vi.mocked(fissionBatchApi.plan).mockResolvedValueOnce({operationId:'clip-plan',stage:'generate',total:1,durationSeconds:15,maxCredits:0,available:null,committed:false,
+      specs:[{itemId:'item0',stage:'generate',variant:0,body:{parameters:{videoGenerationPlan:{model:'seedance-2.0',requestCount:3,totalRequestedSeconds:15,quoteStatus:'not-requested',
+        variants:[{variantIndex:1,targetDurationSeconds:15,clips:[{order:1,requestedDurationSeconds:5},{order:2,requestedDurationSeconds:5},{order:3,requestedDurationSeconds:5}]}]}}}}],skipped:[]});
+    open();await screen.findByText('素材标题0');fireEvent.click(screen.getByRole('button',{name:'制作视频'}));
+    const dialog=await screen.findByRole('dialog',{name:'确认批量视频生成'});
+    expect(dialog).toHaveTextContent('seedance-2.0 · 3 次生成 · 总请求时长 15 秒');
+    expect(dialog).toHaveTextContent('5 + 5 + 5 秒');
+    expect(dialog).toHaveTextContent('尚未取得网关报价');
+    expect(fissionBatchApi.commit).not.toHaveBeenCalled();
+  });
   it('成功片段直接展示，局部重试仅选择当前素材且先确认后提交',async()=>{
     batch.items[0].state='failed';
     batch.items[0].tasks=[{id:'partial-task',stage:'generate',variant:1,status:'failed',progress:12}];
     vi.mocked(billingRequest).mockResolvedValueOnce({clips:[{assetId:'saved',variant:1,shot:1,url:'/api/v1/assets/saved/content'}]});
-    vi.mocked(fissionBatchApi.plan).mockResolvedValueOnce({operationId:'partial-retry',stage:'retry',total:1,durationSeconds:8,maxCredits:0,available:null,committed:false,specs:[{itemId:'item0',stage:'generate',variant:1}],skipped:[]});
+    vi.mocked(fissionBatchApi.plan).mockResolvedValueOnce({operationId:'partial-retry',stage:'retry',total:1,durationSeconds:8,maxCredits:0,available:null,committed:false,specs:[{itemId:'item0',stage:'generate',variant:1,body:{parameters:{mediaTimingPolicyVersion:2,videoGenerationPlan:{model:'seedance-2.0',requestCount:1,totalRequestedSeconds:8,quoteStatus:'not-requested',variants:[]},recreationOptions:fallbackRecreationOptions}}}],skipped:[{itemId:'item1',reason:'无需恢复'}]});
     vi.mocked(fissionBatchApi.commit).mockResolvedValueOnce(batch);
     open();await screen.findByRole('button',{name:'下载片段'});
     expect(screen.getByRole('tab',{name:'全部成片 (0)'})).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'重试失败部分'}));
     const dialog=await screen.findByRole('dialog',{name:'确认恢复失败任务'});
+    expect(dialog).toHaveTextContent('是否继续恢复失败任务？');
+    expect(within(dialog).queryByRole('list')).not.toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(/媒体时长策略|seedance|网关报价|无需恢复/);
+    expect(within(dialog).getByRole('button',{name:'取消'})).toBeEnabled();
     expect(fissionBatchApi.plan).toHaveBeenCalledWith('batch','retry',['item0'],expect.any(String));
     expect(dialog).not.toHaveTextContent('续跑将复用成功片段');
     expect(fissionBatchApi.commit).not.toHaveBeenCalled();

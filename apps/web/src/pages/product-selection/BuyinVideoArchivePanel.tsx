@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, RotateCcw } from 'lucide-react';
+import { Download, RotateCcw, Film } from 'lucide-react';
 import { apiClient } from '../../services/api-client';
 import { BuyinBrowserLoginPanel } from './BuyinBrowserLoginPanel';
 import type { serverApi } from '../../services/server-api';
+import './buyin-management.css';
 
 type ArchiveApi = typeof serverApi.buyinVideoArchive;
 export function BuyinVideoArchivePanel({role, api: injectedApi}: {role?: string | null; api?: ArchiveApi}) {
@@ -39,16 +40,26 @@ export function BuyinVideoArchivePanel({role, api: injectedApi}: {role?: string 
     finally {if (alive.current) setBusy(false);}
   };
   const counts = data?.counts ?? {};
-  return <section className="buyin-video-archive" aria-label="原视频自动入库">
-    <div className="inline-actions"><strong>原视频入库</strong><BuyinBrowserLoginPanel role={role} kind="video" />
-      <span>待处理 {counts.awaiting_rpa ?? 0} · 处理中 {(counts.downloading ?? 0) + (counts.uploading ?? 0) + (counts.verifying ?? 0)} · 已入库 {counts.succeeded ?? 0} · 失败 {counts.failed ?? 0}</span>
+  return <section className="buyin-video-archive buyin-management-section" aria-label="原视频自动入库">
+    <div className="buyin-management-row">
+      <div className="buyin-management-heading">
+        <div className="buyin-management-title"><Film size={17} aria-hidden="true" /><h3>原视频入库</h3></div>
+        {data && <p className="buyin-management-caption" role="status">{!data.enabled ? '原视频下载服务已关闭' : !data.worker.online ? '原视频后台服务未运行' : data.worker.detail}</p>}
+      </div>
+      <div className="buyin-management-actions"><BuyinBrowserLoginPanel role={role} kind="video" />
       <button type="button" className="btn outline" disabled={busy || !data?.enabled} onClick={() => void run(() => api.backfill())}><Download size={16} />补下载历史视频</button>
       <button type="button" className="btn outline" disabled={busy || !data?.enabled || !counts.failed} onClick={() => void run(() => api.retry())}><RotateCcw size={16} />重试失败视频</button>
+      </div>
     </div>
-    {data && <p role="status">{!data.enabled ? '原视频下载服务已关闭' : !data.worker.online ? '原视频后台服务未运行' : data.worker.detail}</p>}
+    <div className="buyin-archive-metrics" aria-label="原视频任务统计">
+      <span>待处理 {counts.awaiting_rpa ?? 0}</span>
+      <span>处理中 {(counts.downloading ?? 0) + (counts.uploading ?? 0) + (counts.verifying ?? 0)}</span>
+      <span className="is-success">已入库 {counts.succeeded ?? 0}</span>
+      <span className={counts.failed ? 'is-failed' : ''}>失败 {counts.failed ?? 0}</span>
+    </div>
     {notice && <p role="status">{notice}</p>}
     {error && <p className="error" role="alert">{error}</p>}
-    {!!data?.failed.length && <details><summary>失败视频（最近 {data.failed.length} 条）</summary><ul>
+    {!!data?.failed.length && <details className="buyin-archive-failures"><summary>失败视频（最近 {data.failed.length} 条）</summary><ul>
       {data.failed.map(row => <li key={row.sourceId}>{row.title} · 已尝试 {row.attempts} 次 · {row.error}</li>)}
     </ul></details>}
   </section>;

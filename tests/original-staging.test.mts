@@ -5,6 +5,7 @@ import { originalPrompt, validateOriginalPlan, type OriginalPlan } from '../apps
 import { originalStagingPolicy } from '../apps/server/src/infrastructure/original-staging.ts';
 import { originalShotPrompt } from '../apps/server/src/infrastructure/original-shot-prompt.ts';
 import { generateOriginalPlans } from '../apps/server/src/workers/original-plans.ts';
+import { originalProductionExample } from '../apps/server/src/infrastructure/original-production-example.ts';
 import type { AiGenerateInput, AiProvider } from '../apps/server/src/infrastructure/ai-providers/types.ts';
 
 const brief = { name: '条纹毛衣', facts: ['圆领条纹款'], appearance: '颜色、版型和条纹与商品图一致', prohibitedClaims: '', imageAssetIds: [] };
@@ -37,19 +38,20 @@ test('generation and audit share per-shot staging rules and invalidate old audit
     assert.deepEqual(JSON.parse(String(request.parameters.userPrompt)).plan, mixed);
     return success(approved);
   }), input, brief, mixed, [], evidence);
-  assert.equal(factAuditVersion, 5);
+  assert.equal(factAuditVersion, 7);
 });
 
 test('product-only and model-wearing shots pass the generation audit path unchanged without another creation', async () => {
   let creations = 0, reviews = 0;
   const completed: unknown[][] = [];
-  const creator = fixture(async () => { creations++; return success(mixed); });
+  const source = { ...mixed, ...originalProductionExample(mixed.shots, brief) };
+  const creator = fixture(async () => { creations++; return success(source); });
   const reviewer = fixture(async () => { reviews++; return success(approved); });
   const result = await generateOriginalPlans(creator, input, 1, [], undefined, async values => { completed.push(values); }, async candidate => {
     const validated = validateOriginalPlan(candidate, brief, '', [], 10);
     return auditFissionFacts(reviewer, input, brief, validated, [], evidence);
   });
-  const checked = validateOriginalPlan(mixed, brief, '', [], 10);
+  const checked = validateOriginalPlan(source, brief, '', [], 10);
   assert.equal(creations, 1);
   assert.equal(reviews, 1);
   assert.deepEqual(result.outputReferences?.structured, checked);

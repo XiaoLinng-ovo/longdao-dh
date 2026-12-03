@@ -1,3 +1,4 @@
+import type { MediaTimingPolicyVersion } from '../infrastructure/original-media-timing-policy.js';
 import type { NativeAudioDirection } from '../infrastructure/original-execution.js';
 import { inspectNativeBytes, planNativeTiming, OriginalNativeMediaError } from '../infrastructure/original-native-media.js';
 import { ORIGINAL_FRAME_RATE } from '../infrastructure/original-timing.js';
@@ -18,7 +19,7 @@ job: string | null; asset: string | null; fingerprint: string | null; binding: u
 
 /** Read every existing checkpoint before any new speech/video request. Never repairs or submits. */
 export async function preflightOriginalShots(input: {
-  workspaceId: string; taskId: string; plans: OriginalPlan[]; brief: ProductBrief; config: VideoConfig; nativeDirections?: NativeAudioDirection[]; exactDuration?: boolean;
+  workspaceId: string; taskId: string; plans: OriginalPlan[]; brief: ProductBrief; config: VideoConfig; nativeDirections?: NativeAudioDirection[]; exactDuration?: boolean; mediaTimingPolicyVersion?: MediaTimingPolicyVersion;
   onStage?: (stage: string) => Promise<void>;
   onProgress?: () => Promise<void>;
 }) {
@@ -69,7 +70,7 @@ export async function preflightOriginalShots(input: {
     const clipSeconds = state.planHash === identity.legacyHash ? (seconds <= 4 ? 4 : seconds <= 8 ? 8 : 12) : seconds;
     await withMediaTaskProgress(input.onProgress, async signal => {
       try {
-        const cache = await readOriginalShotCache({ workspaceId: input.workspaceId, assetId: state.asset!, clipSeconds, backfill: false, signal });
+        const cache = await readOriginalShotCache({ workspaceId: input.workspaceId, assetId: state.asset!, clipSeconds, mediaTimingPolicyVersion: input.mediaTimingPolicyVersion, backfill: false, signal });
         if (input.config.audioMode === 'model-native') {
           const measurement = await inspectNativeBytes(cache.bytes, state.shot, signal);
           const plan = input.plans[state.variant - 1];
@@ -77,7 +78,7 @@ export async function preflightOriginalShots(input: {
           const accumulated = nativeAdjustment.get(state.variant) ?? 0;
           const { report } = planNativeTiming({ measurement, requestedSeconds: seconds, shotIndex: state.shot,
             startFrame: Math.round((requestedBefore + accumulated) * ORIGINAL_FRAME_RATE), cumulativeAdjustmentSeconds: accumulated,
-            exact: input.exactDuration === true });
+            exact: input.exactDuration === true, mediaTimingPolicyVersion: input.mediaTimingPolicyVersion, clipCount: plan.shots.length, totalRequestedSeconds: plan.shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) });
           nativeAdjustment.set(state.variant, report.cumulativeAdjustmentSeconds);
         }
         summary.reusableShots++;
@@ -95,7 +96,7 @@ export async function preflightOriginalShots(input: {
     try {
       const prepared = await prepareOriginalTailReference({ workspaceId: input.workspaceId, taskId: input.taskId,
         variantIndex: state.variant, previousShotIndex: state.shot === 1 ? null : state.shot - 1,
-        fingerprint, reference: Buffer.alloc(0), onProgress: input.onProgress ?? (async () => undefined), onStage: input.onStage });
+        fingerprint, reference: Buffer.alloc(0), mediaTimingPolicyVersion: input.mediaTimingPolicyVersion, onProgress: input.onProgress ?? (async () => undefined), onStage: input.onStage });
       if (JSON.stringify(continuationBinding(state.binding)) !== JSON.stringify(prepared.binding)) throw new Error('前段视频、尾帧或素材身份已变化');
     } catch (error) {
       await input.onProgress?.();

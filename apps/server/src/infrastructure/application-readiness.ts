@@ -44,6 +44,8 @@ export async function inspectApplicationReadiness(){
       if(!getObjectStorage().isConfigured())return ['BUYIN_VIDEO_STORAGE_NOT_CONFIGURED'];
       const {verifyIngestEnvironment}=await import('./video-ingest.js');
       await verifyIngestEnvironment();
+      const {verifyBuyinPythonMedia}=await import('./buyin-python-media.js');
+      await verifyBuyinPythonMedia();
       return archiveWorkerState.state==='environment_error'?['BUYIN_VIDEO_ARCHIVE_ENVIRONMENT_ERROR']:[];
     },
     speech:async()=>{

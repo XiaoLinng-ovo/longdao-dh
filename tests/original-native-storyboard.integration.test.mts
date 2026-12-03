@@ -63,7 +63,8 @@ for (const degradedReference of [false, true]) test('saved storyboard revisions 
     const scriptQuote = await plan('create'), parameters = scriptQuote.specs.find((s: any) => s.stage === 'storyboard').body.parameters;
     const seed = async (stage: string, type: string, params: any, version: any) => {
       const id = randomUUID();
-      await query("INSERT INTO generation_tasks(id,workspace_id,video_id,task_type,status,idempotency_key,parameters,created_by) VALUES($1,$2,$3,$4,'succeeded',$5,$6::jsonb,$7)", [id, workspace, video, type, randomUUID(), JSON.stringify(params), user]);
+      const key = stage === 'transcript' ? scriptQuote.specs.find((spec: any) => spec.stage === 'transcript').body.idempotencyKey : randomUUID();
+      await query("INSERT INTO generation_tasks(id,workspace_id,video_id,task_type,status,idempotency_key,parameters,created_by) VALUES($1,$2,$3,$4,'succeeded',$5,$6::jsonb,$7)", [id, workspace, video, type, key, JSON.stringify(params), user]);
       await query('INSERT INTO fission_batch_tasks(task_id,batch_id,item_id,workspace_id,stage,variant,revision,dispatched) VALUES($1,$2,$3,$4,$5,0,$6,true)', [id, batch.id, item().id, workspace, stage, item().revision]);
       await query('INSERT INTO generation_versions(workspace_id,task_id,version,parameters) VALUES($1,$2,1,$3::jsonb)', [workspace, id, JSON.stringify(version)]); return id;
     };
@@ -79,6 +80,21 @@ for (const degradedReference of [false, true]) test('saved storyboard revisions 
     const output = { adaptation: { strategyVersion: 1, sourceDurationSeconds: 5, targetDurationSeconds: 5, coreObjective: '展示容量', selectedFactIds: [1], retainedMethods: ['demonstration'], omittedMethods: [{ method: 'hookPattern', reason: 'time-budget' }, { method: 'pacing', reason: 'optional-expression' }, { method: 'conversion', reason: 'time-budget' }], actionOutline: [{ shotIndex: 1, action: '展示杯身' }] }, title: '水杯', creativeConcept: '桌边展示', adaptationNotes: '独立演绎', performanceDirection: '自然亲切，重点词轻强调', musicSuggestion: '轻柔背景音乐', shots: [{ durationSeconds: 5, visual: '桌边白色杯身特写', videoPrompt: '旧的隐藏提示，禁止人物', voiceover: '这只水杯容量五百毫升。', subtitle: '容量展示', sellingPoint: '容量500ml', factIds: [1] }] };
     await seed('storyboard', 'storyboard', parameters, { ...parameters, analysisTaskId: reference, transcriptRevision, productBrief: { revision: session.revision }, sourceContext: { videoId: video }, aiStructuredOutput: output, factAuditVersion });
     batch = await call('GET', path); assert.ok(item().storyboardToken, item().readiness);
+    assert.equal(parameters.videoGenerationModel, 'seedance-2.0-mini', 'legacy script plans must bind the actual video model');
+    const incompatible = { ...structuredClone(output), shots: [
+      { ...output.shots[0], durationSeconds: 3, voiceover: '先看杯身。', subtitle: '杯身' },
+      { ...output.shots[0], durationSeconds: 2, voiceover: '看容量。', subtitle: '容量' },
+    ] };
+    batch = await call('PATCH', path + '/items/' + item().id, { revision: item().revision, draft: { storyboardOutput: incompatible } });
+    assert.equal(item().storyboardToken, null); assert.match(item().readiness, /不支持 3 秒/);
+    const blocked = await plan('generate'); assert.equal(blocked.specs.length, 0); assert.match(blocked.skipped[0].reason, /不支持 3 秒/);
+    const repair = await plan('create');
+    const repairSpec = repair.specs.find((spec: any) => spec.stage === 'storyboard');
+    assert.ok(repairSpec, JSON.stringify(repair.skipped));
+    assert.deepEqual(repairSpec.body.parameters.storyboardRepairSource.variants[0].shots.map((shot: any) => shot.durationSeconds), [3, 2]);
+    assert.equal(audits.length, 0, 'invalid durations are blocked before model audit');
+    batch = await call('PATCH', path + '/items/' + item().id, { revision: item().revision, draft: { storyboardOutput: output } });
+    assert.ok(item().storyboardToken); assert.notEqual(item().storyboardToken, null);
     if (degradedReference) {
       assert.equal(item().tasks.find((task: any) => task.id === reference).status, 'degraded');
       const reusedPlan = await plan('create');
@@ -99,11 +115,19 @@ for (const degradedReference of [false, true]) test('saved storyboard revisions 
     assert.equal(audits.length, 1); assert.match(JSON.stringify(audits), /模特拿起白色水杯/); assert.doesNotMatch(JSON.stringify(audits), /旧的隐藏提示/);
     const firstQuote = await plan('generate'); assert.equal(firstQuote.specs.length, 1, JSON.stringify(firstQuote.skipped));
     const snapshot = firstQuote.specs[0].body.parameters;
+    assert.equal(snapshot.mediaTimingPolicyVersion, 3);
     assert.equal(snapshot.audioMode, 'model-native'); assert.equal(snapshot.executionPolicy, ORIGINAL_EXECUTION_POLICY);
     assert.deepEqual(snapshot.confirmedStoryboard, saved); assert.equal(snapshot.speechFingerprint, undefined);
     assert.equal(snapshot.storyboardProvenance.revision, initialRevision + 1); assert.equal(snapshot.storyboardProvenance.confirmation, confirmed);
     assert.match(snapshot.storyboardProvenance.outputHash, /^[a-f0-9]{64}$/);
     assert.equal(firstQuote.costBreakdown.speechBilling, 'model-native-no-tts');
+    assert.deepEqual(snapshot.videoGenerationPlan.variants[0].clips.map((clip: any) => clip.requestedDurationSeconds), [5]);
+    assert.equal(snapshot.videoGenerationPlan.totalRequestedSeconds, 5);
+    await query("UPDATE enterprise_ai_configs SET model='sora-2' WHERE organization_id=$1 AND name='video_generation'", [org]);
+    const changedModel = await call('GET', path);
+    assert.equal(changedModel.items[0].storyboardToken, null); assert.match(changedModel.items[0].readiness, /不支持 5 秒/);
+    await call('POST', path + '/commit', { operationId: firstQuote.operationId }, 409, 'BATCH_PLAN_CHANGED');
+    await query("UPDATE enterprise_ai_configs SET model='seedance-2.0-mini' WHERE organization_id=$1 AND name='video_generation'", [org]);
     // A changed draft invalidates a priced plan before subscription confirmation.
     const newer = structuredClone(edited); newer.shots[0].voiceover = '日常随身带，五百毫升。';
     batch = await call('PATCH', path + '/items/' + item().id, { revision: item().revision, draft: { storyboardOutput: newer } });
@@ -126,15 +150,18 @@ for (const degradedReference of [false, true]) test('saved storyboard revisions 
     await call('POST','/api/v1/assets/'+picture+'/invalidate',undefined,409,'ASSET_IN_GENERATION');
     await call('DELETE','/api/v1/assets/'+asset,undefined,409,'ASSET_IN_GENERATION');
     await call('PATCH', path + '/items/' + item().id, { revision: item().revision, draft: { storyboardOutput: output } }, 409, 'FISSION_ITEM_LOCKED');
-    await query("UPDATE generation_tasks SET status='failed',error_code='VIDEO_DOWNLOAD_FAILED' WHERE id=$1", [task.id]);
+    await query("UPDATE generation_tasks SET status='failed',error_code='ORIGINAL_NATIVE_ADJUSTMENT_LIMIT',parameters=parameters-'mediaTimingPolicyVersion' WHERE id=$1", [task.id]);
     await query("UPDATE recreation_sessions SET appearance='Changed after submission',revision=$2 WHERE id=$1",[created.id,randomUUID()]);
     const restored = await restoreGenerationInput(workspace,inputSnapshot);
     assert.equal(restored.brief.appearance,session.appearance);assert.equal(restored.brief.revision,session.revision);
     assert.equal(restored.images[0].assetId,picture);assert.deepEqual(restored.images[0].bytes,image);
     const retry = await plan('retry'); assert.equal(retry.specs.length, 1, JSON.stringify(retry.skipped));
     assert.equal(retry.specs[0].retryTaskId, task.id); assert.equal(retry.specs[0].reuseReservation, true);
+    assert.equal(retry.specs[0].body.parameters.mediaTimingPolicyVersion, 3);
+    assert.equal((await query('SELECT parameters FROM generation_tasks WHERE id=$1',[task.id]))!.rows[0].parameters.mediaTimingPolicyVersion, undefined, 'planning does not upgrade the historical task before confirmation');
     assert.deepEqual(retry.specs[0].body.parameters.confirmedStoryboard, finalOutput);
     await call('POST', path + '/commit', { operationId: retry.operationId });
+    assert.equal((await query('SELECT parameters FROM generation_tasks WHERE id=$1',[task.id]))!.rows[0].parameters.mediaTimingPolicyVersion, 3);
     assert.equal((await query('SELECT retry_count FROM generation_tasks WHERE id=$1', [task.id]))!.rows[0].retry_count, 1);
     assert.deepEqual((await query('SELECT input_snapshot FROM generation_tasks WHERE id=$1',[task.id]))!.rows[0].input_snapshot,inputSnapshot);
     assert.equal((await query('SELECT count(*)::int n FROM subscription_task_confirmations WHERE task_id=$1', [task.id]))!.rows[0].n, 1);
@@ -148,12 +175,13 @@ for (const degradedReference of [false, true]) test('saved storyboard revisions 
       if(value&&typeof value==='object')return '{'+Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';
       return JSON.stringify(value)??'null';
     }
-    const tokenFor=(policy:string)=>createHash('sha256').update(canonical([persisted.storyboardTaskId,version.id,transcriptRevision,session.revision,1,finalOutput,policy,'model-native',
+    const tokenFor=(policy:string,withPlan=true)=>createHash('sha256').update(canonical([persisted.storyboardTaskId,version.id,transcriptRevision,session.revision,1,finalOutput,...(withPlan?[persisted.videoGenerationPlan.sha256]:[]),policy,'model-native',
       requiredFissionFacts(item().draft.requiredFacts),factAuditVersion,p.adaptationPolicyVersion??null,typeof p.productImageFingerprint==='string'?p.productImageFingerprint:null,
       ...(p.recreationPolicy?[recreationPolicy(p.recreationPolicy,1)]:[]),...(options?[recreationOptionsKey(options),p.brandFingerprint??null]:[])])).digest('hex');
     assert.equal(tokenFor(ORIGINAL_EXECUTION_POLICY),finalToken,'fixture reproduces the confirmation token before changing policy');
-    const legacyToken=tokenFor(LEGACY_ORIGINAL_EXECUTION_POLICY);
-    await query("UPDATE generation_tasks SET status='failed',parameters=$2::jsonb WHERE id=$1",[task.id,JSON.stringify({...persisted,executionPolicy:LEGACY_ORIGINAL_EXECUTION_POLICY,
+    const legacyToken=tokenFor(LEGACY_ORIGINAL_EXECUTION_POLICY,false);
+    const { videoGenerationPlan: _newPlan, ...legacyParameters } = persisted;
+    await query("UPDATE generation_tasks SET status='failed',parameters=$2::jsonb WHERE id=$1",[task.id,JSON.stringify({...legacyParameters,executionPolicy:LEGACY_ORIGINAL_EXECUTION_POLICY,
       storyboardProvenance:{...persisted.storyboardProvenance,confirmation:legacyToken}})]);
     await query('UPDATE fission_batch_items SET storyboard_confirmation=$2 WHERE id=$1',[item().id,legacyToken]);
     batch=await call('GET',path);

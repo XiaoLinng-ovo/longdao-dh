@@ -8,6 +8,7 @@ import {withMediaTaskProgress} from './media-task-progress.js';
 import {planOriginalTiming} from './original-timing.js';
 import {OriginalSpeechError} from './original-speech-errors.js';
 import type {OriginalShot} from './original-plan.js';
+import { MAX_DECODED_VIDEO_CLIP_SECONDS } from './ai-providers/seedance-capabilities.js';
 
 export const ORIGINAL_NATURAL_SPEECH_TEMPO=1.05;
 export const originalSpeechCacheVersion=1;
@@ -31,7 +32,7 @@ export async function inspectOriginalSpeech(bytes:Buffer,onProgress?:()=>Promise
   try {
     await writeFile(join(dir,'voice.wav'),bytes);
     const media=await withMediaTaskProgress(onProgress,signal=>inspectMedia(join(dir,'voice.wav'),false,signal));
-    if(!media.streams.some(s=>s.codec_type==='audio')||!Number.isFinite(media.duration)||media.duration<0.3||media.duration>24) {
+    if(!media.streams.some(s=>s.codec_type==='audio')||!Number.isFinite(media.duration)||media.duration<0.3||media.duration>MAX_DECODED_VIDEO_CLIP_SECONDS) {
       throw new OriginalSpeechError('ORIGINAL_SPEECH_INVALID', '配音音轨或时长无效，请调整口播后重新确认');
     }
     return media.duration;

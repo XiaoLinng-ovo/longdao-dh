@@ -1,3 +1,4 @@
+import { validateMediaDurationReceipt, type MediaDurationReceipt } from './original-media-timing-policy.js';
 import { createHash } from 'node:crypto';
 import { mkdtemp,writeFile,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -54,8 +55,14 @@ export function analyzeScreeningSamples(input:{pixels:Buffer;pcm:Buffer|null;dur
     limitations:['降采样灰度只用于异常候选筛查，不证明商品身份、动作或运镜正确；冻结候选不是自动退片依据。']};
 }
 
-export async function screenOutputMedia(input:{bytes:Buffer;durationSeconds:number;width:number;height:number;voiceExpected:boolean;shots:ScreeningShot[];signal?:AbortSignal}) {
-  if(!Number.isFinite(input.durationSeconds)||input.durationSeconds<4||input.durationSeconds>180||input.bytes.length>300*1024*1024)throw new Error('成片筛查输入超出预算');
+export async function screenOutputMedia(input:{bytes:Buffer;durationSeconds:number;mediaDuration?:MediaDurationReceipt;width:number;height:number;voiceExpected:boolean;shots:ScreeningShot[];signal?:AbortSignal}) {
+  if(input.mediaDuration) {
+    validateMediaDurationReceipt(input.mediaDuration);
+    if(Math.abs(input.mediaDuration.measuredSeconds-input.durationSeconds)>0.002)throw new Error('成片筛查时长与适配凭据不一致');
+    const end=input.shots.at(-1)?.end;
+    if(end===undefined||Math.abs(end-input.mediaDuration.outputSeconds)>0.002)throw new Error('成片帧时间线与适配凭据不一致');
+  }
+  if(!Number.isFinite(input.durationSeconds)||input.durationSeconds<4||input.durationSeconds>(input.mediaDuration?input.mediaDuration.targetSeconds+input.mediaDuration.totalToleranceSeconds+0.05:180)||input.bytes.length>300*1024*1024)throw new Error('成片筛查输入超出预算');
   const directory=await mkdtemp(join(tmpdir(),'longdao-output-screen-'));
   try {
     const path=join(directory,'output.mp4');await writeFile(path,input.bytes);

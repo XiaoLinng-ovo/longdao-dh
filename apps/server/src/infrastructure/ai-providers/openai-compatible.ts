@@ -175,6 +175,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
       const startedAt = Date.now();
       let phase: 'request' | 'response' = 'request';
       let httpStatus: number | undefined;
+      let headerDurationMs: number | undefined;
       let headerRequestId: string | undefined;
       try {
         const { response, text } = await withRequestDeadline(timeoutMs, async signal => {
@@ -193,6 +194,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
             signal,
           });
           phase = 'response';
+          headerDurationMs = Date.now() - startedAt;
           httpStatus = response.status;
           headerRequestId = safeChatRequestId(response.headers.get('x-request-id') ?? response.headers.get('request-id'),this.config.apiKey);
           return { response, text: await response.text() };
@@ -226,6 +228,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
               model: this.config.model,
               errorCode: shouldRetry(response.status) ? 'AI_PROVIDER_RETRYABLE_ERROR' : 'AI_PROVIDER_HTTP_ERROR',
               errorMessage: actionableMessage,
+              phase, headerDurationMs, timeoutMs, attemptDurationMs: Date.now() - startedAt,
               httpStatus: response.status,
               endpoint,
               attempts: attempt + 1,
@@ -253,6 +256,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
               model: this.config.model,
               errorCode: 'AI_PROVIDER_EMPTY_CONTENT',
               errorMessage: 'OpenAI-compatible provider returned empty content',
+              phase, httpStatus, headerDurationMs, timeoutMs, attemptDurationMs: Date.now() - startedAt,
               attempts: attempt + 1,
               usageObservation, upstreamRequestId:headerRequestId,
             },
@@ -284,6 +288,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
             structured: Boolean(structured.parsed),
             contentLength: content.length,
             durationMs: Date.now() - startedAt,
+            headerDurationMs, timeoutMs,
             usageObservation, upstreamRequestId:headerRequestId,
           },
           providerRequestId,
@@ -302,12 +307,15 @@ export class OpenAiCompatibleProvider implements AiProvider {
             provider: this.name,
             model: this.config.model,
             errorCode: timedOut ? 'AI_PROVIDER_TIMEOUT' : 'AI_PROVIDER_NETWORK_ERROR',
-            errorMessage: failure.message,
+            errorMessage: timedOut && input.parameters.productionDraftVersion === 1
+              ? `脚本模型 ${this.config.model} 在 ${timeoutMs / 1000} 秒内未返回完整结果；上游执行结果未知，未自动重复提交。请核对网关请求记录后再决定是否重试。`
+              : failure.message,
             gateway: failure.gateway,
             networkCode: failure.networkCode,
             phase: failure.phase,
             httpStatus,
             attemptDurationMs: Date.now() - startedAt,
+            headerDurationMs, timeoutMs,
             attempts: attempt + 1,
             usageObservation:observeChatUsage(undefined,httpStatus===undefined?'not-received':'headers-only',this.config.identity),
             upstreamRequestId:headerRequestId,

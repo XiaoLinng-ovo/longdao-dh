@@ -382,10 +382,7 @@ export function GenerationTasksPage() {
       </section></div>}
       {retryPlan && <div className="batch-modal-backdrop"><section role="dialog" aria-modal="true" aria-labelledby="generation-retry-title" className="batch-plan-dialog">
         <h3 id="generation-retry-title">确认恢复失败任务</h3>
-        <p>该素材下符合条件的失败阶段任务将一起恢复，共 {retryPlan.plan.specs.length} 项。</p>
-        <ShotRetrySummary plans={retryPlan.plan.specs.flatMap(s=>s.shotRetry?[s.shotRetry]:[])}/>
-        {retryPlan.plan.specs.length > 0 && <ul>{retryPlan.plan.specs.map((spec, index) => <li key={`${spec.itemId}-${spec.stage}-${spec.variant}-${index}`}>{spec.stage}{spec.variant ? ` · 第 ${spec.variant} 版` : ''}</li>)}</ul>}
-        {retryPlan.plan.skipped.length > 0 && <div className="batch-plan-skipped"><strong>未恢复</strong>{retryPlan.plan.skipped.map((item, index) => <p key={`${item.itemId}-${index}`}>{item.reason}</p>)}</div>}
+        <p>是否继续恢复失败任务？</p>
         <footer><button className="btn outline" type="button" disabled={batchRetryCommitMutation.isPending} onClick={() => setRetryPlan(null)}>取消</button>
           <button className="btn primary" type="button" disabled={!retryPlan.plan.specs.length || batchRetryCommitMutation.isPending} onClick={() => batchRetryCommitMutation.mutate({ batchId: retryPlan.batchId, operationId: retryPlan.plan.operationId })}>确认并开始</button></footer>
       </section></div>}
