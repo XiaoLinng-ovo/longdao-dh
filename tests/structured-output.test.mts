@@ -15,9 +15,48 @@ test('decoder removes only a complete JSON code fence and preserves escaped fiel
     assert.deepEqual(decodeStructuredOutput(text).parsed, value);
   }
   assert.equal(decodeStructuredOutput('```json\n{}\n```').normalization, 'code-fence');
-  for (const text of ['', 'null', 'true', '{"a":', '{"a":1} {"b":2}', 'explanation {"a":1}', '{"a":1} trailing', '```json\n{}']) {
+  for (const text of ['', 'null', 'true', '{"a":', '{"a":1} {"b":2}', '{"a":1} trailing', '```json\n{}']) {
     assert.equal(decodeStructuredOutput(text).parsed, undefined, text);
   }
+});
+
+test('decoder recovers complete explained JSON and trailing commas without rewriting script strings',()=>{
+  const value={script:'Keep ,} and ,] and "quoted" text',beats:[{start:0,end:12}]};
+  for(const content of ['Here is the script:\n'+JSON.stringify(value),'Here is the script:\n```json\n'+JSON.stringify(value)+'\n```\nDone.']){
+    const decoded=decodeStructuredOutput(content);
+    assert.deepEqual(decoded.parsed,value);assert.equal(decoded.text,content);assert.equal(decoded.normalization,'json-envelope');
+  }
+  const malformed='{"script":"Keep ,} and ,] and \\"quoted\\" text","beats":[{"start":0,"end":12,},],}';
+  const decoded=decodeStructuredOutput(malformed);
+  assert.deepEqual(decoded.parsed,value);assert.equal(decoded.text,malformed);assert.equal(decoded.normalization,'trailing-commas');
+  for(const content of ['Result: {"a":1} {"b":2}','Result: {"a":{"b":2}','Result: {"a":1} {"b":','{"a":1,,}','Result: [1,2}','Result: ```json\n{}','[,]', '{,}']){
+    assert.equal(decodeStructuredOutput(content).parsed,undefined,content);
+  }
+});
+
+test('provider recovers formatting locally in one call and still enforces contracts and truncation',async()=>{
+  const fetch=globalThis.fetch;
+  try {
+    for(const [content,finish,expected] of [
+      ['Here is the result:\n```json\n{"approved":true,"issues":[],"warnings":[],}\n```','stop','succeeded'],
+      ['Here is the result:\n{"approved":"true","issues":[],"warnings":[]}','stop','AI_OUTPUT_SCHEMA_INVALID'],
+      ['Here is the result:\n{"approved":true,"issues":[],"warnings":[]}','length','AI_OUTPUT_TRUNCATED'],
+      ['Result: {"approved":true} Result: {"approved":false}','stop','AI_OUTPUT_JSON_INVALID'],
+    ]){
+      let calls=0;
+      const raw={choices:[{finish_reason:finish,message:{content}}]};
+      globalThis.fetch=async()=>{calls++;return new Response(JSON.stringify(raw));};
+      const provider=new OpenAiCompatibleProvider({baseUrl:'https://fixture.invalid',apiKey:'private',model:'fixture',maxRetries:3});
+      const result=await provider.generate(input);
+      assert.equal(calls,1);
+      assert.deepEqual(result.rawResponse,raw);
+      assert.equal(result.outputReferences?.text,content);
+      if(expected==='succeeded'){
+        assert.equal(result.status,'succeeded');assert.deepEqual(result.outputReferences?.structured,approved);
+        assert.equal(result.metadata?.normalization,'trailing-commas');
+      }else {assert.equal(result.status,'failed');assert.equal(result.metadata?.errorCode,expected);}
+    }
+  }finally{globalThis.fetch=fetch;}
 });
 
 test('schema validation reports paths without coercing, defaulting or removing data', () => {
