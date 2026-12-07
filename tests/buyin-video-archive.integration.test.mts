@@ -13,6 +13,9 @@ import { getObjectStorage } from '../apps/server/src/infrastructure/storage.js';
 import { renderProductVideo } from '../apps/server/src/infrastructure/media-renderer.js';
 import { registerBuyinBrowserLoginRoutes, videoBrowserLogins } from '../apps/server/src/modules/buyin-browser-login.js';
 import { config, bundle } from './buyin-product-delivery.test.mts';
+import { BuyinBrowserLogins } from '../apps/server/src/modules/buyin-browser-login.js';
+import { VideoBrowserInteractionRequired } from '../apps/server/src/modules/buyin-video-downloader.js';
+import { processNextBuyinArchive } from '../apps/server/src/workers/buyin-video-archive.js';
 
 test('automatic archive transaction, deduplication, three attempts, fencing, recovery, backfill and permissions', {skip: !process.env.DATABASE_URL, timeout: 90000}, async t => {
   const dispose = await billingTestDatabase();
@@ -40,6 +43,38 @@ test('automatic archive transaction, deduplication, three attempts, fencing, rec
       assert.equal(await claimDownloadJob('browser', workspace), undefined, 'standalone agents must not consume auto archive jobs');
     });
     const age = () => query("UPDATE video_download_jobs SET updated_at=now()-interval '20 seconds' WHERE workspace_id=$1", [workspace]);
+    await t.test('verification through the worker preserves the persisted budget and allows the same job after recovery', async () => {
+      let emit!: (message: any) => void;
+      const logins = new BuyinBrowserLogins(async message => {
+        emit = message;
+        return {send() {}, async close() {}};
+      }, Date.now, 'douyin');
+      try {
+        await logins.start(workspace!, admin);
+        emit({type: 'endpoint', endpoint: 'http://127.0.0.1:12345'});
+        emit({type: 'state', status: 'ready'});
+        await age();
+        const before = (await query('SELECT id,attempts FROM video_download_jobs WHERE workspace_id=$1', [workspace]))!.rows[0];
+        const deps = {
+          logins, async verify() {}, claim: claimBuyinArchiveJob, release: releaseBuyinArchiveJob,
+          async download(): Promise<Buffer> {throw new VideoBrowserInteractionRequired('late verification');},
+          async ingest(): Promise<string> {assert.fail('verification must not ingest a video');},
+        };
+        assert.equal(await processNextBuyinArchive(deps), true);
+        const after = (await query('SELECT id,status,attempts,lease_token FROM video_download_jobs WHERE id=$1', [before.id]))!.rows[0];
+        assert.equal(after.status, 'awaiting_rpa');
+        assert.equal(after.attempts, before.attempts);
+        assert.equal(after.lease_token, null);
+        assert.equal((await logins.get(workspace!, admin)).status, 'waiting');
+        assert.equal(await processNextBuyinArchive(deps), false);
+        emit({type: 'state', status: 'ready'});
+        await age();
+        const recovered = (await claimBuyinArchiveJob(workspace!, admin))!;
+        assert.equal(recovered.id, before.id);
+        assert.equal(recovered.attempts, before.attempts + 1);
+        await releaseBuyinArchiveJob(recovered, true);
+      } finally {await logins.close();}
+    });
     await t.test('workspace isolation, login does not exhaust budget, exactly three failures then skip', async () => {
       await age();
       assert.equal(await claimBuyinArchiveJob(other, admin), undefined);

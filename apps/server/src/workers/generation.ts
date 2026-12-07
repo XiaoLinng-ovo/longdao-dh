@@ -1,3 +1,5 @@
+import { digest as referenceAdaptationDigest } from '../infrastructure/reference-expression-blueprint.js';
+import { transferCopywritingReview } from '../infrastructure/copywriting-policy.js';
 import type { Job } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { taskProductBrief } from '../modules/creation-product-brief.js';
@@ -14,7 +16,7 @@ import {recordVideoFingerprint} from '../modules/resource-video-identity.js';
 import {extractVideoPoster,inspectVideoFile} from '../infrastructure/video-ingest.js';
 import { archiveGenerationOrDefer } from '../modules/resource-center-recovery.js';
 import { runWithTaskFailureLogging } from './task-failure-logging.js';
-import { assertGenerationAccess, progressPercentage, referenceAnalysisProgress, saveGenerationProgress, saveGenerationStage, type MeasuredProgress } from './generation-progress.js';
+import { assertGenerationAccess, progressPercentage, referenceAnalysisProgress, storyboardProgress, saveGenerationProgress, saveGenerationStage, type MeasuredProgress } from './generation-progress.js';
 import { assertRestoreTaskAccess } from '../infrastructure/account-closure-access.js';
 import { withTaskAccess } from '../infrastructure/task-access-context.js';
 import type { PoolClient } from 'pg';
@@ -28,7 +30,7 @@ import { requireTaskFunding } from '../modules/billing/service.js';
 import { VideoProviderError } from '../infrastructure/ai-providers/video.js';
 import { getPlatformCapabilityConfig, PlatformAiConfigurationError, taskCapability } from '../infrastructure/ai-providers/platform-config.js';
 import { getEnterpriseCapabilityConfig } from '../infrastructure/ai-providers/enterprise-config.js';
-import { assertVideoPlanDurations, assertVideoTargetDuration, VideoDurationError } from '../infrastructure/ai-providers/video-duration.js';
+import { assertVideoPlanDurations, assertVideoTargetDuration, VideoDurationError, videoClipDurations } from '../infrastructure/ai-providers/video-duration.js';
 import { assertVideoGenerationPlan, validateOriginalModelDurations } from '../infrastructure/original-generation-clips.js';
 import { registerMockAiProviders } from '../infrastructure/ai-providers/mock-providers.js';
 import { buildPromptParameters } from '../infrastructure/ai-providers/prompt-builder.js';
@@ -55,14 +57,15 @@ import { rememberAcousticNames } from '../modules/transcript-correction-memory.j
 import { saveQualityReport } from '../modules/generation-quality-reports.js';
 import { loadProductFactPack } from '../modules/product-fact-records.js';
 import { requireProductFactPack } from '../infrastructure/product-fact-pack.js';
-import { referenceAnalysisPolicy, assertReferencePolicySnapshot } from '../infrastructure/reference-analysis-policy.js';
+import { referenceAnalysisPolicy, assertReferencePolicySnapshot, assertStructuredGenerationPolicy } from '../infrastructure/reference-analysis-policy.js';
 import { transcriptBinding, restoreTranscriptCheckpoint } from '../infrastructure/transcript-checkpoint.js';
 import { runTranscriptProofread } from '../modules/transcript-proofread-service.js';
 import { prepareSourceRemix, loadRemixStoryboard } from '../modules/source-remix-service.js';
 import { renderSourceRemix, validateRemixShots } from '../infrastructure/source-remix.js';
 import { prepareOriginal, loadOriginalStoryboard, loadOriginalStoryboards, videoConfig, videoSettings, storyboardVideoModel } from '../modules/fission-original.js';
 import { OriginalPlanValidationError, validateOriginalDuration, validateOriginalPlan, originalPlanValues, validateDistinctOriginalPlans, type OriginalPlan } from '../infrastructure/original-plan.js';
-import { auditFissionFacts, FissionAuditUnavailable, fissionImageEvidence, factAuditVersion, missingFissionFacts, requiredFactCode, requiredFissionFacts } from '../infrastructure/fission-facts.js';
+import { validateStoryboardDraft, validateStoryboardExecution } from '../infrastructure/storyboard-draft.js';
+import { auditFissionFacts, FissionAuditUnavailable, fissionImageEvidence, factAuditVersion, requiredFissionFacts } from '../infrastructure/fission-facts.js';
 import { generateOriginalPlans } from './original-plans.js';
 import { creativeRequestProvider } from '../modules/creative-request-journal.js';
 import { assertRecreationSnapshot } from '../infrastructure/recreation-policy.js';
@@ -612,6 +615,12 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
   }
 
   const parameters = normalizeParameters(task.parameters);
+  try { assertStructuredGenerationPolicy(parameters); }
+  catch (error) {
+    const code = error instanceof HttpError ? error.code : 'REFERENCE_POLICY_SNAPSHOT_UNSUPPORTED';
+    await markProviderFailure(taskId, workspaceId, provider, model, promptVersion, code, error instanceof Error ? error.message : code);
+    return { taskId, workspaceId, action: 'failed', errorCode: code };
+  }
   const recreationSessionId = optionalString(parameters.recreationSessionId);
   const context = await loadGenerationContext({
     workspaceId,
@@ -670,13 +679,27 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
         throw new HttpError(409,'AI_CONFIG_CHANGED','视频模型在脚本计划确认后已变化，请重新确认；未调用创意模型');
       const productFactPack=parameters.creativePolicyVersion===1&&task.productId?await loadProductFactPack(workspaceId,task.productId,original.brief,typeof parameters.productSkuKey==='string'?parameters.productSkuKey:undefined):undefined;
       if(productFactPack) {
-        requireProductFactPack(productFactPack);
+        if(parameters.draftFirstVersion!==1)requireProductFactPack(productFactPack);
         await saveAnalysisProgress(taskId,workspaceId,{productFactPack});
       }
       if (parameters.durationSeconds !== undefined && !(jobType==='storyboard'&&parameters.workflowVersion===2)) assertVideoTargetDuration(validateOriginalDuration(parameters.durationSeconds), video.model);
       generationParameters = { renderMode:'ai-original', count:parameters.count, sourceDurationSeconds:trustedReferenceDuration(original.evidence.durationSeconds), videoGenerationModel:video.model, ...(parameters.durationSeconds === undefined ? {} : { durationSeconds: validateOriginalDuration(parameters.durationSeconds) }), productBrief:original.brief, creativeMethod:original.method, sourceEvidence:original.evidence,
+        ...(recreationSessionId ? { recreationSessionId } : {}),
         ...(parameters.storyboardRepairSource ? { storyboardRepairSource: parameters.storyboardRepairSource } : {}),
         ...(parameters.creativePolicyVersion===1?{creativePolicyVersion:1}:{}),
+        ...(parameters.scriptExpressivenessVersion===1?{scriptExpressivenessVersion:1}:{}),
+        ...(parameters.structuredOutputVersion===1?{structuredOutputVersion:1}:{}),
+        ...(parameters.generationContractVersion===1?{generationContractVersion:1}:{}),
+        ...(parameters.evidenceReferenceVersion===1?{evidenceReferenceVersion:1}:{}),
+        ...(parameters.creativeEfficiencyVersion===1?{creativeEfficiencyVersion:1}:{}),
+        ...(parameters.draftFirstVersion===1?{draftFirstVersion:1,cachedComprehensiveBrief:parameters.cachedComprehensiveBrief,
+          previousComprehensiveBrief:parameters.previousComprehensiveBrief,
+          comprehensivePromptRevision:parameters.comprehensivePromptRevision??0,
+          productImageFingerprint:imageEvidence.fingerprint,creativeModelFingerprint:configured?.cacheFingerprint}:{}),
+        ...(parameters.copywritingPolicyVersion===1?{copywritingPolicyVersion:1}:{}),
+        ...(parameters.referenceAdaptationVersion===1?{referenceAdaptationVersion:1}:{}),
+        ...(typeof parameters.systemPrompt==='string'?{systemPrompt:parameters.systemPrompt}:{}),
+        ...(typeof parameters.userPrompt==='string'?{userPrompt:parameters.userPrompt}:{}),
         ...(parameters.directorPlanVersion===1?{directorPlanVersion:1}:{}),
         ...(typeof parameters.productSkuKey==='string'?{productSkuKey:parameters.productSkuKey}:{}),
         ...(productFactPack?{productFactPack}:{}),
@@ -684,29 +707,32 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
         ...(deliveryOptions ? { recreationOptions: deliveryOptions } : {}) };
       if(jobType==='batch-fission' || (jobType==='storyboard' && parameters.appendStoryboard === true)) {
         if (!(jobType==='batch-fission' && isRecordLike(parameters.confirmedStoryboard))) existingOriginalPlans=await loadOriginalStoryboards(workspaceId,parameters.storyboardTaskId,parameters.analysisTaskId,original.source.videoId,original.brief,original.evidence,generationParameters.durationSeconds as number | undefined);
-        if(jobType==='batch-fission' && isRecordLike(parameters.confirmedStoryboard))existingOriginalPlans=originalPlanValues(parameters.confirmedStoryboard).map(value=>validateOriginalPlan(value,original!.brief,
+        if(jobType==='batch-fission' && isRecordLike(parameters.confirmedStoryboard))existingOriginalPlans=originalPlanValues(parameters.confirmedStoryboard).map(value=>(parameters.draftFirstVersion===1?validateStoryboardExecution:validateOriginalPlan)(value,original!.brief,
           isRecordLike(original!.evidence.transcript)?String(original!.evidence.transcript.text??''):'',
           Array.isArray(original!.evidence.shotMatches)?original!.evidence.shotMatches.filter(isRecordLike).map(s=>String(s.visual??'')):[],generationParameters.durationSeconds as number|undefined,parameters.recreationOptions));
-        for(const plan of existingOriginalPlans)requireContentAdaptation(plan,parameters.adaptationPolicyVersion,trustedReferenceDuration(original.evidence.durationSeconds));
+        if(parameters.draftFirstVersion!==1)for(const plan of existingOriginalPlans)requireContentAdaptation(plan,parameters.adaptationPolicyVersion,trustedReferenceDuration(original.evidence.durationSeconds));
       }
       if(jobType==='storyboard'&&parameters.workflowVersion===2) {
         requiredFacts=requiredFissionFacts(parameters.requiredFacts);
-        const missing=missingFissionFacts(requiredFacts,original.brief);
-        if(missing.length) {
-          await saveAnalysisProgress(taskId,workspaceId,{missingRequiredFacts:missing});
-          throw new HttpError(409,requiredFactCode,'缺少已确认的必写卖点，请补充或取消要求后继续');
-        }
         generationParameters.requiredFacts=requiredFacts;
         const checkpoint=task.providerResult?.metadata?.storyboardCheckpoint;
         storyboardBinding=JSON.stringify([original.source.assetId,original.brief.revision,original.analysisTaskId,original.evidence.transcriptRevision,parameters.durationSeconds,requiredFacts,factAuditVersion,parameters.adaptationPolicyVersion??null,imageEvidence.fingerprint,...(recreationBinding?[recreationBinding]:[])]);
         if(parameters.creativePolicyVersion===1)storyboardBinding=JSON.stringify([storyboardBinding,1,model,configured?.cacheFingerprint??'']);
+        if(parameters.structuredOutputVersion===1)storyboardBinding=JSON.stringify([storyboardBinding,'structured-output-v1']);
+        if(parameters.generationContractVersion===1)storyboardBinding=JSON.stringify([storyboardBinding,'generation-contract-v1']);
+        if(parameters.evidenceReferenceVersion===1)storyboardBinding=JSON.stringify([storyboardBinding,'evidence-reference-v1']);
+        if(parameters.copywritingPolicyVersion===1)storyboardBinding=JSON.stringify([storyboardBinding,'copywriting-v1']);
+        if(parameters.referenceAdaptationVersion===1)storyboardBinding=JSON.stringify([storyboardBinding,'reference-adaptation-v1',referenceAdaptationDigest(original.evidence),video.model,videoClipDurations(video.model),parameters.systemPrompt??'',parameters.userPrompt??'']);
         if(productFactPack)storyboardBinding=JSON.stringify([storyboardBinding,productFactPack.fingerprint]);
+        if(parameters.draftFirstVersion===1)storyboardBinding=JSON.stringify([storyboardBinding,'draft-first-v1',parameters.cachedComprehensiveBrief??null]);
         if(isRecordLike(checkpoint)&&checkpoint.binding===storyboardBinding&&Array.isArray(checkpoint.variants)) {
-          existingOriginalPlans=checkpoint.variants.map(value=>validateOriginalPlan(value,original!.brief,
+          existingOriginalPlans=checkpoint.variants.map(value=>parameters.draftFirstVersion===1?validateStoryboardDraft(value,original!.brief):validateOriginalPlan(value,original!.brief,
             isRecordLike(original!.evidence.transcript)?String(original!.evidence.transcript.text??''):'',
             Array.isArray(original!.evidence.shotMatches)?original!.evidence.shotMatches.filter(isRecordLike).map(s=>String(s.visual??'')):[],generationParameters.durationSeconds as number|undefined,parameters.recreationOptions));
-          validateDistinctOriginalPlans(existingOriginalPlans);
-          for(const plan of existingOriginalPlans) requireContentAdaptation(plan,parameters.adaptationPolicyVersion,trustedReferenceDuration(original.evidence.durationSeconds));
+          if(parameters.draftFirstVersion!==1) {
+            validateDistinctOriginalPlans(existingOriginalPlans);
+            for(const plan of existingOriginalPlans) requireContentAdaptation(plan,parameters.adaptationPolicyVersion,trustedReferenceDuration(original.evidence.durationSeconds));
+          }
         }
         const pending=task.providerResult?.metadata?.pendingStoryboard;
         if(isRecordLike(pending)&&pending.binding===storyboardBinding&&pending.index===existingOriginalPlans.length) pendingStoryboard=pending.plan;
@@ -915,7 +941,7 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
     const storyboard = original && jobType === 'product-video'
       ? parameters.confirmedStoryboard && isRecordLike(parameters.confirmedStoryboard)
         ? (() => {
-          const values = originalPlanValues(parameters.confirmedStoryboard).map(value => validateOriginalPlan(value, original.brief, isRecordLike(original.evidence.transcript) ? String(original.evidence.transcript.text ?? '') : '', Array.isArray(original.evidence.shotMatches) ? original.evidence.shotMatches.filter(isRecordLike).map(shot => String(shot.visual ?? '')) : [], generationParameters.durationSeconds as number | undefined,parameters.recreationOptions));
+          const values = originalPlanValues(parameters.confirmedStoryboard).map(value => (parameters.draftFirstVersion===1?validateStoryboardExecution:validateOriginalPlan)(value, original.brief, isRecordLike(original.evidence.transcript) ? String(original.evidence.transcript.text ?? '') : '', Array.isArray(original.evidence.shotMatches) ? original.evidence.shotMatches.filter(isRecordLike).map(shot => String(shot.visual ?? '')) : [], generationParameters.durationSeconds as number | undefined,parameters.recreationOptions));
           const variant = parameters.storyboardVariantIndex === undefined ? 0 : Number(parameters.storyboardVariantIndex);
           if (!Number.isInteger(variant) || variant < 0 || variant >= values.length) throw new Error('所选分镜版本不存在，请重新确认');
           return values[variant];
@@ -937,26 +963,41 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
       promptVersion: promptVersion ?? undefined,
     };
     let creativeVariant=existingOriginalPlans.length+1;
+    let completedCreativeSteps=parameters.draftFirstVersion===1?(existingOriginalPlans.length?existingOriginalPlans.length+1:0):existingOriginalPlans.length*3;
+    const creativeProgress=(phase:'concept'|'script'|'audit'|'checked',variant=creativeVariant,stage?:string):MeasuredProgress=>{
+      if(parameters.draftFirstVersion===1) {
+        completedCreativeSteps=Math.max(completedCreativeSteps,phase==='concept'?0:phase==='script'?variant:variant+1);
+        return {kind:'units',stage:stage??(phase==='concept'?(variant===1?'整合综合创作提示词':`准备第 ${variant} 版分镜`):phase==='script'?`生成第 ${variant}/${parameters.count??1} 版可编辑分镜`:'保存分镜草稿'),
+          completed:completedCreativeSteps,total:Number(parameters.count??1)+2,unit:'步'};
+      }
+      const info=storyboardProgress(variant,Number(parameters.count??1),phase,stage);
+      if(info.kind==='units'){completedCreativeSteps=Math.max(completedCreativeSteps,info.completed);info.completed=completedCreativeSteps;}
+      return info;
+    };
+    const progressProvider:AiProvider={name:aiProvider.name,capabilities:aiProvider.capabilities,generate:async input=>{
+      await saveGenerationProgress(taskId,workspaceId,creativeProgress(input.taskType==='creative-screening'?'concept':'script'));
+      return aiProvider.generate(input);
+    }};
     const creativeScope={workspaceId,taskId,binding:storyboardBinding,variant:()=>creativeVariant};
-    const creativeProvider=parameters.creativePolicyVersion===1?creativeRequestProvider(aiProvider,creativeScope):aiProvider;
+    const creativeProvider=parameters.creativePolicyVersion===1?creativeRequestProvider(progressProvider,creativeScope):progressProvider;
     const creativeAuditProvider=parameters.creativePolicyVersion===1?creativeRequestProvider(aiProvider,{...creativeScope,stage:'audit'}):aiProvider;
-    if(original && storyboard && 'shots' in storyboard) requireContentAdaptation(storyboard,parameters.adaptationPolicyVersion,trustedReferenceDuration(original.evidence.durationSeconds));
+    if(original && storyboard && 'shots' in storyboard && parameters.draftFirstVersion!==1) requireContentAdaptation(storyboard,parameters.adaptationPolicyVersion,trustedReferenceDuration(original.evidence.durationSeconds));
     result = cachedBinding && cachedResult ? { status: 'succeeded', outputReferences: cachedResult.outputReferences ?? undefined, metadata: cachedResult.metadata ?? undefined }
       : storyboard ? { status: 'succeeded', outputReferences: { structured: storyboard }, metadata: { storyboardTaskId: parameters.storyboardTaskId } }
       : original && ['storyboard', 'batch-fission'].includes(jobType)
         ? await generateOriginalPlans(creativeProvider, generationInput, Number(parameters.count ?? 1), existingOriginalPlans, async index => {
           creativeVariant=index;
-          await saveGenerationProgress(taskId, workspaceId, { kind: 'units', stage: `正在创作第 ${index}/${parameters.count ?? 1} 版新脚本`, completed: index - 1, total: Number(parameters.count ?? 1) + 1, unit: '步' });
+          await saveGenerationProgress(taskId, workspaceId, creativeProgress('concept',index));
         }, original&&parameters.workflowVersion===2 ? async variants=>{
-          const checked=variants.map(value=>validateOriginalPlan(value,original!.brief,
+          const checked=variants.map(value=>parameters.draftFirstVersion===1?validateStoryboardDraft(value,original!.brief):validateOriginalPlan(value,original!.brief,
             isRecordLike(original!.evidence.transcript)?String(original!.evidence.transcript.text??''):'',
             Array.isArray(original!.evidence.shotMatches)?original!.evidence.shotMatches.filter(isRecordLike).map(s=>String(s.visual??'')):[],generationParameters.durationSeconds as number|undefined,parameters.recreationOptions));
-          validateDistinctOriginalPlans(checked);
+          if(parameters.draftFirstVersion!==1)validateDistinctOriginalPlans(checked);
           existingOriginalPlans=checked;
           await saveAnalysisProgress(taskId,workspaceId,{storyboardCheckpoint:{
             binding:storyboardBinding,variants:checked},pendingStoryboard:null});
-          await saveGenerationProgress(taskId, workspaceId, { kind: 'units', stage: `已校验 ${checked.length}/${parameters.count ?? 1} 版新脚本`, completed: checked.length, total: Number(parameters.count ?? 1) + 1, unit: '步' });
-        }:undefined, storyboardBinding ? async (value,index)=>{
+          await saveGenerationProgress(taskId, workspaceId, creativeProgress('checked',checked.length));
+        }:undefined, storyboardBinding && parameters.draftFirstVersion!==1 ? async (value,index)=>{
           const validate=(candidate:unknown)=>validateOriginalPlan(candidate,original!.brief,
             isRecordLike(original!.evidence.transcript)?String(original!.evidence.transcript.text??''):'',
             Array.isArray(original!.evidence.shotMatches)?original!.evidence.shotMatches.filter(isRecordLike).map(s=>String(s.visual??'')):[],generationParameters.durationSeconds as number|undefined,parameters.recreationOptions);
@@ -964,13 +1005,26 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
           validateOriginalModelDurations([plan], String(generationParameters.videoGenerationModel));
           if(parameters.directorPlanVersion===1&&plan.shots.some(shot=>!shot.shotPlan))throw new OriginalPlanValidationError('新导演策略要求每个镜头提供完整shotPlan，不接受第二份自由提示词替代动作和运镜计划');
           requireContentAdaptation(plan, parameters.adaptationPolicyVersion, trustedReferenceDuration(original!.evidence.durationSeconds));
-          await saveAnalysisProgress(taskId,workspaceId,{pendingStoryboard:{binding:storyboardBinding,index,plan}},
-            {kind:'units',stage:`正在核对第 ${index+1}/${parameters.count ?? 1} 版成稿商品事实`,completed:index,total:Number(parameters.count??1)+1,unit:'步'});
+          // An explicitly copied retry keeps its original catalog scope and paid request hashes.
+          const auditEvidenceScope = typeof task.providerResult?.metadata?.auditEvidenceScope === 'string' ? task.providerResult.metadata.auditEvidenceScope : taskId;
+          await saveAnalysisProgress(taskId,workspaceId,{pendingStoryboard:{binding:storyboardBinding,index,plan},
+            ...(parameters.evidenceReferenceVersion===1?{auditEvidenceScope}:{})},
+            creativeProgress('audit',index+1));
           let reviewEvidence:Record<string,unknown>|undefined;
-          const reviewed=validate(await auditFissionFacts(creativeAuditProvider,generationInput,original!.brief,plan,requiredFacts,imageEvidence!,{allowVisualAdjustment:parameters.directorPlanVersion!==1,deliverySettings:parameters.recreationOptions,
-            creativeReview:parameters.creativePolicyVersion===1,previousPlans:existingOriginalPlans,productFactPack:generationParameters.productFactPack,
+          const audited=await auditFissionFacts(creativeAuditProvider,generationInput,original!.brief,plan,requiredFacts,imageEvidence!,{allowVisualAdjustment:parameters.directorPlanVersion!==1,deliverySettings:parameters.recreationOptions,
+            creativeReview:parameters.creativePolicyVersion===1,previousPlans:existingOriginalPlans,productFactPack:generationParameters.productFactPack,creativeInstructions:promptParameters.creativeInstructions,
+            allowUserRequiredClaims: Boolean(parameters.recreationSessionId),
+            structuredOutputVersion:parameters.structuredOutputVersion===1?1:undefined,
+            evidenceReferenceVersion:parameters.evidenceReferenceVersion===1?1:undefined,
+            copywritingPolicyVersion:parameters.copywritingPolicyVersion===1?1:undefined,
+            creativeEfficiencyVersion:parameters.creativeEfficiencyVersion===1?1:undefined,
+            evidenceScope:auditEvidenceScope,
+            onRecovery:async recovery=>{await saveAnalysisProgress(taskId,workspaceId,{auditFormatRecovery:{variantIndex:index+1,...recovery}},
+              creativeProgress('audit',index+1,`第 ${index+1} 版脚本已保留，正在修复审核格式（第 ${recovery.attempt} 次审核）`));},
             ...(parameters.creativePolicyVersion===1?{onReview:async report=>{reviewEvidence=report;await saveQualityReport({workspaceId,taskId,stage:'creative',policyVersion:1,subject:plan,
-              decision:report.approved===true?'not-assessed':'insufficient',report});}}:{})}));
+              decision:report.approved===true?'not-assessed':'insufficient',report});}}:{})});
+          const reviewed=validate(audited);
+          transferCopywritingReview(audited,reviewed);
           if(reviewEvidence)await saveQualityReport({workspaceId,taskId,stage:'creative',policyVersion:1,subject:plan,
             decision:reviewed.claimWarnings?.length?'qualified-with-warnings':'qualified',report:reviewEvidence});
           return reviewed;
@@ -1183,14 +1237,16 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
       const visuals=Array.isArray(original.evidence.shotMatches)?original.evidence.shotMatches.filter(isRecordLike).map(s=>String(s.visual??'')):[];
       const durationSeconds=params.durationSeconds === undefined ? undefined : validateOriginalDuration(params.durationSeconds);
       const plans=variants.map((v,index)=>{
-        try { return validateOriginalPlan(v,original.brief,transcript,visuals,durationSeconds,params.recreationOptions); }
+        try { return row.taskType==='storyboard'&&params.draftFirstVersion===1?validateStoryboardDraft(v,original.brief):(params.draftFirstVersion===1?validateStoryboardExecution:validateOriginalPlan)(v,original.brief,transcript,visuals,durationSeconds,params.recreationOptions); }
         catch(error) {
           if(error instanceof OriginalPlanValidationError && count>1) throw new OriginalPlanValidationError(`第 ${index+1} 版：${error.message}`);
           throw error;
         }
       });
-      validateDistinctOriginalPlans(plans);
-      for(const plan of plans) requireContentAdaptation(plan,params.adaptationPolicyVersion,trustedReferenceDuration(original.evidence.durationSeconds));
+      if(params.draftFirstVersion!==1) {
+        validateDistinctOriginalPlans(plans);
+        for(const plan of plans) requireContentAdaptation(plan,params.adaptationPolicyVersion,trustedReferenceDuration(original.evidence.durationSeconds));
+      }
       const config = row.taskType === 'storyboard' ? null : await videoConfig(workspaceId, params,taskId);
       if (!(row.taskType === 'storyboard' && params.workflowVersion === 2)) {
         const videoModel = config?.model ?? (await getEnterpriseCapabilityConfig(workspaceId,'video_generation'))?.model ?? '';
@@ -1687,7 +1743,7 @@ export async function persistGenerationOutputs(context: PersistContext): Promise
           inputAssetId: original?.source.assetId ?? remix?.source.assetId ?? task.inputAssetId,
         },
         aiStructuredOutput: structured,
-        ...(kind==='storyboard'&&parameters.workflowVersion===2?{factAuditVersion,productImageFingerprint:context.providerResult.metadata?.productImageFingerprint}:{}),
+        ...(kind==='storyboard'&&parameters.workflowVersion===2?{...(parameters.draftFirstVersion===1?{draftFirstVersion:1}: {factAuditVersion}),productImageFingerprint:context.providerResult.metadata?.productImageFingerprint}:{}),
         ...(context.providerResult.metadata?.analysisEvidence ? { analysisEvidence: context.providerResult.metadata.analysisEvidence } : {}),
         aiText: extractAiText(context.providerResult),
       };

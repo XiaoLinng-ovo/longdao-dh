@@ -1,3 +1,5 @@
+import { digest } from './reference-expression-blueprint.js';
+import { HttpError } from './http.js';
 import type { OriginalPlan } from './original-plan.js';
 import { createHash } from 'node:crypto';
 import { OriginalNativeMediaError } from './original-native-media.js';
@@ -33,11 +35,25 @@ export type NativeAudioDirection = {
 };
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
+function clearAdaptationReviews(value: unknown, previous?: unknown): unknown {
+  if (!record(value)) return value;
+  const baseline = record(previous) ? previous : {};
+  const source = record(baseline.referenceAdaptation) ? baseline.referenceAdaptation : undefined;
+  const provided = record(value.referenceAdaptation) ? value.referenceAdaptation : undefined;
+  const protectedFields = ['version', 'evidence', 'mechanisms', 'selected', 'alternatives', 'selectionReason'];
+  if (provided && (!source || protectedFields.some(key => key in provided && digest(provided[key]) !== digest(source[key])))) {
+    throw new HttpError(409, 'REFERENCE_ADAPTATION_SOURCE_CHANGED', '参考适配溯源不能通过手动脚本编辑修改，请重新分析并创作');
+  }
+  const { review: _review, ...adaptation } = source ? { ...source, ...provided } : {};
+  return { ...value, ...(source ? { referenceAdaptation: adaptation } : {}),
+    ...(Array.isArray(value.variants) ? { variants: value.variants.map((plan, index) => clearAdaptationReviews(plan, Array.isArray(baseline.variants) ? baseline.variants[index] : undefined)) } : {}) };
+}
+
 /** Hidden execution text is derived, never a second editable source of truth. */
 export function compileSavedStoryboard<T>(value: T, previous?: unknown): T {
-  if (previous !== undefined) value = synchronizeStoryboardEdit(value, previous) as T;
+  if (previous !== undefined) value = clearAdaptationReviews(synchronizeStoryboardEdit(value, previous), previous) as T;
   if (!record(value)) return value;
-  if (Array.isArray(value.variants)) return { ...value, variants: value.variants.map(compileSavedStoryboard) } as T;
+  if (Array.isArray(value.variants)) return { ...value, variants: value.variants.map(plan => compileSavedStoryboard(plan)) } as T;
   if (!Array.isArray(value.shots)) return value;
   return { ...value, shots: value.shots.map(shot => record(shot) ? { ...shot, videoPrompt: shot.shotPlan ? shot.videoPrompt : typeof shot.visual === 'string' ? shot.visual.trim() : '' } : shot) } as T;
 }

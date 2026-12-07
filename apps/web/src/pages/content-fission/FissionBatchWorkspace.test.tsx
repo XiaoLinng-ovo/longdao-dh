@@ -21,6 +21,7 @@ vi.mock('./FissionCreativeWorkspace',()=>({FissionCreativeWorkspace:(props:any)=
   <button onClick={()=>props.onDraftChange({requiredFacts:['Draft '+props.item.sourceVideoId]})}>编辑当前草稿</button>
   <button onClick={()=>props.onDirtyChange(true)}>商品资料未保存</button>
   <button onClick={props.onGenerate}>制作视频</button>
+  <button onClick={props.onRetry}>重试脚本</button>
   <button disabled={props.busy} onClick={props.onConfirm}>{props.confirming?'审核确认中…':props.confirmationError?'重试确认分镜':'确认分镜'}</button>
   <output aria-label="分镜确认响应">{props.confirmationError|| (props.item.storyboardConfirmed?'已确认':'未确认')}</output>
   <button onClick={()=>{setSaveResult('等待保存响应');void props.onSaveStoryboard({title:'手动编辑的分镜',shots:[]}).then((result:any)=>setSaveResult(JSON.stringify(result))).catch((error:Error)=>setSaveResult(error.message));}}>保存测试分镜</button>
@@ -39,6 +40,30 @@ function clickBatchAction(name:string){
   fireEvent.click(screen.getByRole('button',{name}));
 }
 describe('多素材裂变工作台',()=>{
+  it('保存资料使旧脚本过期时，重试改为核对最新资料创作计划，确认前不提交',async()=>{
+    vi.mocked(fissionBatchApi.plan).mockResolvedValueOnce({operationId:'stale',stage:'retry',total:0,durationSeconds:5,maxCredits:0,available:null,committed:false,specs:[],
+      skipped:[{itemId:'item0',reason:'参考文件或商品资料已更新',recoveryStage:'create'}]})
+      .mockResolvedValueOnce({operationId:'fresh',stage:'create',total:0,durationSeconds:5,maxCredits:0,available:null,committed:false,
+        specs:[{itemId:'item0',stage:'storyboard',variant:0}],skipped:[]});
+    vi.mocked(fissionBatchApi.commit).mockResolvedValueOnce(batch);
+    open();await screen.findByText('素材标题0');fireEvent.click(screen.getByRole('button',{name:'重试脚本'}));
+    const dialog=await screen.findByRole('dialog',{name:'确认仿写脚本创作'});
+    expect(dialog).toHaveTextContent('使用最新已保存资料重新创作脚本');
+    expect(dialog).toHaveTextContent('不会自动制作视频');
+    expect(fissionBatchApi.plan).toHaveBeenNthCalledWith(1,'batch','retry',['item0'],expect.any(String));
+    expect(fissionBatchApi.plan).toHaveBeenNthCalledWith(2,'batch','create',['item0'],expect.any(String));
+    expect(fissionBatchApi.commit).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button',{name:'确认并开始'}));
+    await waitFor(()=>expect(fissionBatchApi.commit).toHaveBeenCalledWith('batch','fresh'));
+  });
+  it('普通失败或视频恢复不根据报错文字自动改为重新创作',async()=>{
+    vi.mocked(fissionBatchApi.plan).mockResolvedValueOnce({operationId:'blocked',stage:'retry',total:0,durationSeconds:5,maxCredits:0,available:null,committed:false,specs:[],
+      skipped:[{itemId:'item0',reason:'参考文件或商品资料已更新，请重新生成仿写脚本'}]});
+    open();await screen.findByText('素材标题0');fireEvent.click(screen.getByRole('button',{name:'重试脚本'}));
+    await waitFor(()=>expect(screen.getByRole('alert')).toHaveTextContent('参考文件或商品资料已更新'));
+    expect(fissionBatchApi.plan).toHaveBeenCalledOnce();expect(fissionBatchApi.commit).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
   it.each(['product','recreation'] as const)('%s 新建批次在固定地址就绪前不挂载可编辑草稿',async kind=>{
     const prefix=kind==='recreation'?'/recreation/content-fission':'/content-fission';
     if(kind==='recreation')batch.recreationSessionId='recreation';

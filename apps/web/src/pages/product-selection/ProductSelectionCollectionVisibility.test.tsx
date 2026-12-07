@@ -60,6 +60,18 @@ beforeEach(() => {
   authState.role = 'tenant_admin';
 });
 
+it.each<AppRole>(['tenant_admin', 'platform_admin'])('%s no longer sees the official Buyin connection entry', async role => {
+  authState.role = role;
+  const listProducts = vi.fn().mockResolvedValue([]);
+  render(<ProductSelectionPage selectedProductIds={[]} listProducts={listProducts}
+    buyinCollections={{ status: vi.fn().mockResolvedValue(overview) }}
+    onSelectedProductIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+  await waitFor(() => expect(listProducts).toHaveBeenCalledOnce());
+  expect(screen.queryByRole('region', { name: '百应连接' })).not.toBeInTheDocument();
+  expect(screen.queryByText('百应官方授权')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '连接百应' })).not.toBeInTheDocument();
+});
+
 it.each<AppRole>(['tenant_admin', 'brand_operator', 'agency_operator'])('%s cannot request or see collector state', async (role) => {
   authState.role = role;
   const status = vi.fn().mockResolvedValue(overview);

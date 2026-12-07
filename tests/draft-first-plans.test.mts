@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { generateOriginalPlans } from '../apps/server/src/workers/original-plans.ts';
+import { comprehensiveFingerprint } from '../apps/server/src/workers/draft-first-plans.ts';
+import { validateStoryboardDraft } from '../apps/server/src/infrastructure/storyboard-draft.ts';
+import { validateStoryboardExecution } from '../apps/server/src/infrastructure/storyboard-draft.ts';
+import { originalPrompt } from '../apps/server/src/infrastructure/original-plan.ts';
+import { analysisRequestPolicy } from '../apps/server/src/infrastructure/ai-providers/analysis-policy.ts';
+import { creativeRequestLimitsFor } from '../apps/server/src/modules/creative-request-journal.ts';
+import type { AiGenerateInput, AiProvider } from '../apps/server/src/infrastructure/ai-providers/types.ts';
+
+const brief={name:'测试商品',facts:['容量500ml'],appearance:'白色杯身',imageAssetIds:[],prohibitedClaims:'',revision:'1'};
+const input:AiGenerateInput={workspaceId:'fixture',taskId:'fixture',taskType:'storyboard',model:'fixture',provider:'fixture',inputReferences:{},parameters:{
+  draftFirstVersion:1,creativePolicyVersion:1,referenceAdaptationVersion:1,scriptExpressivenessVersion:1,
+  productBrief:brief,creativeMethod:{hookPattern:'动作开场',pacing:'快',demonstration:'细节',conversion:'看商品',reusableTechniques:['景别切换'],avoidCopying:['原文']},
+  requiredFacts:['EO工艺由用户提供','鞋跟结构由用户提供'],durationSeconds:30,sourceEvidence:{transcript:{text:'参考资料'}},
+  creativeInstructions:{system:'后台要求',user:'我的创作设置'},productImageFingerprint:'image-1'}};
+const draft=()=>({title:'可编辑稿',creativeConcept:'场景表达',adaptationNotes:'按要求创作',publishCopy:'',claimWarnings:['工艺由用户提供，未独立核实'],
+  shots:[{durationSeconds:5,visual:'缓慢平移，静止展示',videoPrompt:'杯身',voiceover:'这是一段很长的口播'.repeat(50),sellingPoint:'用户必写工艺',factIds:[1]}]});
+function fake(calls:AiGenerateInput[], script:unknown=draft()):AiProvider {return {name:'fixture',capabilities:{taskTypes:[]},generate:async request=>{
+  calls.push(request);
+  return {status:'succeeded',costAmountNumber:1,costCurrency:'CNY',providerRequestId:'r'+calls.length,outputReferences:{structured:request.taskType==='creative-screening'
+    ?{prompt:'完整综合提示词，保留EO工艺和鞋跟结构',advisoryNotes:['原文卖点未核实；30秒不能充分展示全部要求']}:script}};
+}};}
+
+test('one integration and one script, no audit or content rewrite, and draft is delivered despite editorial issues',async()=>{
+  const calls:AiGenerateInput[]=[];let audits=0;let saved:unknown;
+  const result=await generateOriginalPlans(fake(calls),input,1,[],undefined,undefined,async()=>{audits++;throw new Error('must not audit');},undefined,undefined,{save:async value=>{saved=value;}});
+  assert.equal(result.status,'succeeded');assert.equal(calls.length,2);assert.equal(audits,0);
+  assert.equal(result.costAmountNumber,2);assert.ok(saved);
+  const output=result.outputReferences!.structured as any;
+  assert.equal(output.draftFirstVersion,1);assert.equal(output.variants[0].shots[0].voiceover,draft().shots[0].voiceover);
+  assert.ok(output.variants[0].claimWarnings.includes('工艺由用户提供，未独立核实'));
+  const integration=JSON.parse(String(calls[0].parameters.userPrompt));
+  assert.deepEqual(integration.requiredFacts,input.parameters.requiredFacts);assert.deepEqual(integration.creativeInstructions,input.parameters.creativeInstructions);
+  assert.equal(integration.sourceEvidence.transcript.text,'参考资料');assert.equal(integration.productBrief.name,brief.name);
+  assert.match(String(calls[1].parameters.userPrompt),/完整综合提示词/);
+  assert.equal(result.metadata!.automaticAuditCount,0);
+});
+
+test('same saved prompt is reused across explicit regeneration and user edits without another integration call',async()=>{
+  const calls:AiGenerateInput[]=[];const fingerprint=comprehensiveFingerprint(input);
+  const edited={version:1,fingerprint,prompt:'用户编辑后的综合提示词',advisoryNotes:[]};
+  const result=await generateOriginalPlans(fake(calls),{...input,parameters:{...input.parameters,cachedComprehensiveBrief:edited}},1);
+  assert.equal(result.status,'succeeded');assert.equal(calls.length,1);assert.equal(calls[0].taskType,'storyboard');
+  assert.match(String(calls[0].parameters.userPrompt),/用户编辑后的综合提示词/);
+});
+
+test('multiple variants share exactly one integration, with one script request each',async()=>{
+  const calls:AiGenerateInput[]=[];const result=await generateOriginalPlans(fake(calls),input,3);
+  assert.equal(result.status,'succeeded');assert.equal(calls.filter(c=>c.taskType==='creative-screening').length,1);
+  assert.equal(calls.filter(c=>c.taskType==='storyboard').length,3);
+});
+
+test('checkpoint cache is stable across JSON object ordering and excludes task identity',()=>{
+  const reordered={...input,taskId:'new-task',parameters:{...input.parameters,productBrief:Object.fromEntries(Object.entries(brief).reverse())}};
+  assert.equal(comprehensiveFingerprint(input),comprehensiveFingerprint(reordered));
+  for(const patch of [{requiredFacts:['改变卖点']},{productImageFingerprint:'image-2'},{durationSeconds:60},{comprehensivePromptRevision:1},
+    {creativeInstructions:{system:'新后台提示词'}},{recreationOptions:{language:'en-US'}},{creativeModelFingerprint:'new-config'}])
+    assert.notEqual(comprehensiveFingerprint(input),comprehensiveFingerprint({...input,parameters:{...input.parameters,...patch}}));
+});
+
+test('stale prompt cache triggers fresh integration and never silently uses edited old prompt',async()=>{
+  const calls:AiGenerateInput[]=[];
+  await generateOriginalPlans(fake(calls),{...input,parameters:{...input.parameters,cachedComprehensiveBrief:{version:1,fingerprint:'old',prompt:'旧提示词',advisoryNotes:[]}}},1);
+  assert.equal(calls.length,2);assert.doesNotMatch(String(calls[1].parameters.userPrompt),/旧提示词/);
+});
+
+test('malformed result and unknown execution never trigger another script request',async()=>{
+  const calls:AiGenerateInput[]=[];
+  await assert.rejects(generateOriginalPlans(fake(calls,{title:'missing shots'}),input,1));assert.equal(calls.length,2);
+  const requests:AiGenerateInput[]=[];
+  const provider=fake(requests);const original=provider.generate;
+  provider.generate=async r=>{if(r.taskType==='storyboard'){requests.push(r);throw new Error('unknown execution');}return original(r);};
+  await assert.rejects(generateOriginalPlans(provider,input,1),/unknown execution/);assert.equal(requests.length,2);
+});
+
+test('schema-invalid but parseable model work is delivered as a draft without another paid call',async()=>{
+  const calls:AiGenerateInput[]=[];const provider=fake(calls);const generate=provider.generate;
+  provider.generate=async r=>{const result=await generate(r);return r.taskType==='storyboard'?{...result,status:'failed',metadata:{errorCode:'AI_OUTPUT_SCHEMA_INVALID'}}:result;};
+  assert.equal((await generateOriginalPlans(provider,input,1)).status,'succeeded');assert.equal(calls.length,2);
+});
+
+test('draft retains malformed execution data for editing rather than rejecting or silently replacing it',()=>{
+  const value={...draft(),shots:[{...draft().shots[0],shotPlan:{version:1},durationSeconds:0}]};
+  const output=validateStoryboardDraft(value,brief);
+  assert.deepEqual(output.shots[0].shotPlan,{version:1});assert.equal(output.shots[0].durationSeconds,0);
+  assert.ok(output.claimWarnings!.some(s=>s.includes('执行计划待完善')));
+  assert.equal(value.shots[0].voiceover,output.shots[0].voiceover);
+});
+
+test('new policy has no audit budget or automatic rewrite budget, legacy limits stay unchanged',()=>{
+  assert.deepEqual(creativeRequestLimitsFor(input.parameters),{concept:1,script:1,audit:0});
+  assert.deepEqual(creativeRequestLimitsFor({}),{concept:1,script:3,audit:3});
+});
+
+test('confirmed complete scripts used by video generation never trigger integration or new scripts',async()=>{
+  const calls:AiGenerateInput[]=[];
+  const existing=[validateStoryboardDraft(draft(),brief)];
+  const result=await generateOriginalPlans(fake(calls),{...input,taskType:'batch-fission'},1,existing);
+  assert.equal(result.status,'succeeded');assert.equal(calls.length,0);
+});
+
+test('missing editorial coverage is not a video execution gate, but broken timing remains a gate',()=>{
+  const value=JSON.parse(originalPrompt('storyboard',{...input.parameters,durationSeconds:5}).userPrompt).requiredOutput;
+  value.storyTimeline.sellingPointCoverage=[];value.adaptation={};value.referenceAdaptation={};
+  assert.doesNotThrow(()=>validateStoryboardExecution(value,brief,'',[],5));
+  const broken=structuredClone(value);broken.shots[0].durationSeconds=0;
+  assert.throws(()=>validateStoryboardExecution(broken,brief,'',[],5));
+});
+
+test('incomplete auxiliary metadata cannot crash a draft summary and original data is retained',()=>{
+  const value={...draft(),adaptation:{},creativeBible:{},storyTimeline:{},productionTips:[null],performanceDirection:{invalid:true}};
+  const output=validateStoryboardDraft(value,brief) as any;
+  assert.ok(Array.isArray(output.adaptation?.selectedFactIds)||output.adaptation===undefined);
+  assert.equal(output.storyTimeline,undefined);assert.deepEqual(output.uncompiledMetadata.storyTimeline,{});
+  assert.equal(output.productionTips,undefined);assert.deepEqual(output.uncompiledMetadata.productionTips,[null]);
+});
+
+test('draft-first transport never retries after timeout or unknown upstream result even without efficiency flag',()=>{
+  for(const type of ['creative-screening','storyboard','batch-fission'])assert.equal(analysisRequestPolicy(type,{draftFirstVersion:1})?.maxRetries,0);
+});

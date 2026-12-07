@@ -3,6 +3,14 @@ import { Lightbulb } from 'lucide-react';
 import type { LogicStep, ProductionTip, ScriptRow } from './script-presentation';
 import { scriptTimestamp } from './script-presentation';
 import './fission-script.css';
+import { parseCaptionContent } from '../../../../../packages/contracts/caption-content.mjs';
+
+function CaptionContent({ value }: { value: string }) {
+  const { cues, notes } = parseCaptionContent(value);
+  return <>{cues.length>0&&<div className="fission-script-subtitle"><b>花字 / 字幕：</b>{cues.map((cue,index)=><p key={index}>
+    {cue.startSeconds!==undefined&&<time className="fission-caption-time">{cue.startSeconds} - {cue.endSeconds} 秒</time>}<span>{cue.text}</span>
+  </p>)}</div>}{notes.length>0&&<details className="fission-caption-notes"><summary>制作备注（不上屏）</summary>{notes.map((note,index)=><p key={index}>{note}</p>)}</details>}</>;
+}
 
 export function LogicBreakdown({ title, steps }: { title: string; steps: LogicStep[] }) {
   return <section className="fission-logic" aria-label={title}><h4>{title}</h4>
@@ -25,7 +33,7 @@ export function FissionScriptTable({ rows, original = false, showAnalysis=true, 
         <td><span className="fission-script-index">{String(index + 1).padStart(2, '0')}</span>{renderTiming ? renderTiming(row) : <time>{row.timeRange || (row.start !== undefined && row.end !== undefined ? `${scriptTimestamp(row.start)} - ${scriptTimestamp(row.end)}` : '时长待补充')}</time>}{row.logicStage && <strong className="fission-script-stage">{row.logicStage}</strong>}</td>
         {showAnalysis&&<td>{row.analysis && <p>{row.analysis}</p>}{row.sellingPoint && <p><b>卖点：</b>{row.sellingPoint}</p>}{!row.analysis && !row.sellingPoint && <span className="fission-script-empty">{original ? '该时段分析待匹配' : '分析待补充'}</span>}</td>}
         <td>{row.frame?.url && <figure><img src={row.frame.url} loading="lazy" alt={`原片采样帧 ${row.frame.timestampSeconds.toFixed(1)} 秒`} /><figcaption>采样帧 {row.frame.timestampSeconds.toFixed(1)} 秒</figcaption></figure>}<p>{row.visual || (original ? '该时段画面未采样确认' : '画面待补充')}</p>{row.camera && <p><b>运镜：</b>{row.camera}</p>}{row.transition && <p><b>转场：</b>{row.transition}</p>}{row.soundEffect && <p><b>音效：</b>{row.soundEffect}</p>}{renderExtra?.(row)}</td>
-        <td>{renderVoiceover ? renderVoiceover(row) : <><p className="fission-script-voice">{row.voiceover || (original ? '该时段无已确认转录' : '口播待补充')}</p>{row.subtitle && <p className="fission-script-subtitle"><b>花字 / 字幕：</b>{row.subtitle}</p>}</>}</td>
+        <td>{renderVoiceover ? renderVoiceover(row) : <><p className="fission-script-voice">{row.voiceover || (original ? '该时段无已确认转录' : '口播待补充')}</p>{row.subtitle && <CaptionContent value={row.subtitle} />}</>}</td>
       </tr>)}</tbody>
     </table>{!rows.length && <p className="fission-script-empty">{original ? '待完成口播转写与镜头匹配' : '暂无分镜内容'}</p>}
   </div>;

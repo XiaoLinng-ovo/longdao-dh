@@ -1,8 +1,32 @@
-import { chromium } from 'playwright';
+import { chromium, type Page } from 'playwright';
 import { downloadBuyinPythonMedia } from '../infrastructure/buyin-python-media.js';
 import { mediaFromDetail, videoIdFromUrl } from '../infrastructure/douyin-player-media.js';
 
 export class VideoBrowserInteractionRequired extends Error {}
+
+// Runs in the page for both polling and failure classification; verification takes precedence over a player.
+function videoPageState(): false | 'interaction' | 'video' {
+  if (location.hostname === 'passport.douyin.com' || location.hostname === 'sso.douyin.com'
+    || location.hostname === 'verify.snssdk.com' || /\/(?:login|signin)(?:[/?#]|$)/i.test(location.pathname)
+    || /请先登录|登录已失效|登录后免费畅享|请完成.{0,8}验证|拖动滑块|验证后继续访问|访问过于频繁|安全验证/.test(document.body?.innerText ?? '')) {
+    return 'interaction';
+  }
+  for (const element of document.querySelectorAll('#captcha_container, #captcha-verify-container, iframe[src*="verify.snssdk.com/"]')) {
+    if (element.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return 'interaction';
+  }
+  return document.querySelector('video') ? 'video' : false;
+}
+
+async function assertVideoAccess(page: Page) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const state = await Promise.race([
+      page.evaluate(videoPageState),
+      new Promise<never>((_resolve, reject) => {timer = setTimeout(() => reject(new Error('Video page state check timed out')), 1000);}),
+    ]);
+    if (state === 'interaction') throw new VideoBrowserInteractionRequired('需要在网页完成登录或验证');
+  } finally {clearTimeout(timer);}
+}
 
 export async function downloadBuyinVideo(endpoint: string, sourceUrl: string, download = downloadBuyinPythonMedia): Promise<Buffer> {
   const url = new URL(sourceUrl);
@@ -11,18 +35,17 @@ export async function downloadBuyinVideo(endpoint: string, sourceUrl: string, do
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint)) throw new Error('浏览器连接地址不受支持');
   // This is a connection to the private login manager, not an owned browser.
   const browser = await chromium.connectOverCDP(endpoint, {timeout: 10000});
-  let page;
+  let page: Page | undefined;
   try {
     const context = browser.contexts()[0];
     if (!context) throw new Error('登录浏览器不可用');
     page = await context.newPage();
     await page.goto(`https://www.douyin.com/video/${expectedId}`, {waitUntil: 'domcontentloaded', timeout: 45000});
-    const text = await page.locator('body').innerText({timeout: 10000});
-    if (/passport\.douyin\.com|\/(?:login|signin)(?:[/?#]|$)/i.test(page.url())
-      || /请先登录|登录已失效|登录后免费畅享|请完成.{0,8}验证|拖动滑块|验证后继续访问|访问过于频繁|安全验证/.test(text)) {
-      throw new VideoBrowserInteractionRequired('需要在网页完成登录或验证');
-    }
-    await page.locator('video').first().waitFor({state: 'attached', timeout: 15000});
+    const state = await page.waitForFunction(videoPageState, undefined, {polling: 300, timeout: 15000});
+    try {
+      if (await state.jsonValue() === 'interaction') throw new VideoBrowserInteractionRequired('需要在网页完成登录或验证');
+    } finally {await state.dispose().catch(() => undefined);}
+    await assertVideoAccess(page);
     if (videoIdFromUrl(page.url()) !== expectedId) throw new Error('视频页面编号不匹配，拒绝下载推荐视频');
     const ssr = await page.evaluate(() => (window as any).SSR_RENDER_DATA?.app?.videoDetail ?? null);
     let mediaUrl = mediaFromDetail(ssr, expectedId);
@@ -41,7 +64,16 @@ export async function downloadBuyinVideo(endpoint: string, sourceUrl: string, do
     }
     if (!mediaUrl) throw new Error('视频不可访问或未返回编号匹配的完整媒体文件');
     const agent = await page.evaluate(() => navigator.userAgent);
+    await assertVideoAccess(page);
     return await download(mediaUrl, page.url(), agent);
+  } catch (error) {
+    if (!(error instanceof VideoBrowserInteractionRequired) && page && !page.isClosed() && browser.isConnected()) {
+      try {await assertVideoAccess(page);} catch (checkError) {
+        if (checkError instanceof VideoBrowserInteractionRequired) throw checkError;
+        // An unavailable page must not hide the original download or disconnection error.
+      }
+    }
+    throw error;
   } finally {
     await page?.close().catch(() => undefined);
     // For connectOverCDP, close disconnects this client; the Python driver owns Chrome.

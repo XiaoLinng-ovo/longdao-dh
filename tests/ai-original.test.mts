@@ -14,7 +14,7 @@ test('original plan validates source cuts and facts, while similarity is a revie
   assert.throws(() => validateCreativeMethod({ ...method, hookPattern: '' }), /拆解/);
   assert.throws(() => validateOriginalPlan({ ...plan, shots: [{ ...shot, sourceStartSeconds: 0 }] }, saved), /不能包含/);
   assert.throws(() => validateOriginalPlan({ ...plan, shots: [{ ...shot, factIds: [2] }] }, saved), /真实卖点/);
-  assert.throws(() => validateOriginalPlan({ ...plan, shots: [{ ...shot, durationSeconds: 13 }] }, saved), /时长/);
+  assert.throws(() => validateOriginalPlan({ ...plan, shots: [{ ...shot, durationSeconds: 31 }] }, saved), /时长/);
   const copied = '这段特别独特的原版口播不能照着念出来';
   assert.match(validateOriginalPlan({ ...plan, shots: [{ ...shot, voiceover: copied }] }, saved, copied).claimWarnings!.join(''), /相似/);
   assert.match(validateOriginalPlan({ ...plan, shots: [{ ...shot, voiceover: copied.slice(0, 10) }, { ...shot, voiceover: copied.slice(10) }] }, saved, copied).claimWarnings!.join(''), /相似/);
@@ -50,9 +50,9 @@ test('original plan normalizes only integer strings and reports precise shot fie
   const parsed = validateOriginalPlan({ ...plan, shots: [{ ...shot, durationSeconds: ' 5 ', factIds: ['1', 1] }] }, saved, '', [], 5);
   assert.equal(parsed.shots[0].durationSeconds, 5);
   assert.deepEqual(parsed.shots[0].factIds, [1]);
-  for (const durationSeconds of [true, null, '', '5秒', '5.0', '1e1', 4.5, 0, 13]) {
+  for (const durationSeconds of [true, null, '', '5秒', '5.0', '1e1', 4.5, 0, 31]) {
     assert.throws(() => validateOriginalPlan({ ...plan, shots: [shot, { ...shot, durationSeconds }] }, saved), {
-      name: 'OriginalPlanValidationError', message: /第 2 个镜头.*durationSeconds.*1 至 12/,
+      name: 'OriginalPlanValidationError', message: /第 2 个镜头.*durationSeconds.*1 至 30/,
     });
   }
   assert.deepEqual(validateOriginalPlan({ ...plan, shots: [{ ...shot, sellingPoint:'', factIds:[] }] }, saved).shots[0].factIds, []);
@@ -79,7 +79,7 @@ test('original plan normalizes only integer strings and reports precise shot fie
 test('five-second creative prompt uses matching example duration and explicit field contracts', () => {
   const prompt = JSON.parse(originalPrompt('storyboard', { productBrief: brief, creativeMethod: method, durationSeconds: 5 }).userPrompt);
   assert.equal(prompt.targetDurationSeconds, 5);
-  assert.deepEqual(prompt.requiredOutput.shots.map((shot: { durationSeconds: number }) => shot.durationSeconds), [3, 2]);
+  assert.deepEqual(prompt.requiredOutput.shots.map((shot: { durationSeconds: number }) => shot.durationSeconds), [5]);
   assert.match(prompt.instructions, /JSON整数/);
   assert.match(prompt.instructions, /factIds.*只能引用/);
   assert.match(prompt.instructions, /contentBudget\.textHardUnitsPerSecond/);

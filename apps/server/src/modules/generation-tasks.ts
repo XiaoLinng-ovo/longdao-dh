@@ -21,6 +21,7 @@ import { assertOriginalVideoResume } from './original-shot-service.js';
 import { videoConfig } from './fission-original.js';
 import { isLegacyRejectedVideoSubmission } from '../infrastructure/ai-providers/video-submission.js';
 import { planOriginalShotRetry, applyOriginalShotRetry } from './original-shot-retry.js';
+import { assertCreativeRetryAllowed, registerCreativeRecoveryRoutes } from './creative-request-recovery.js';
 
 type ListQuery = { page: number; pageSize: number; status?: string; statuses?: string; type?: string };
 const taskNames = `(SELECT p.title FROM products p WHERE p.id=generation_tasks.product_id AND p.workspace_id=generation_tasks.workspace_id) AS "productName",
@@ -53,6 +54,7 @@ const roleFor = (command: TaskCommand): string[] =>
   command === 'cancel' || command === 'retry' ? writerRoles : workerRoles;
 
 export async function registerGenerationTaskRoutes(app: FastifyInstance) {
+  await registerCreativeRecoveryRoutes(app);
   await registerNativeSpeechReviewRoutes(app);
   app.post<{Params:{id:string}}>('/api/v1/generation-tasks/:id/retry-plan', {schema:{params:idParams}}, async request=>{
     const user=await workspaceUser(request,writerRoles);
@@ -236,6 +238,7 @@ export async function registerGenerationTaskRoutes(app: FastifyInstance) {
         const found = await client.query(`SELECT ${fields} FROM generation_tasks WHERE id=$1 AND workspace_id=$2 FOR UPDATE`, [request.params.id, user.workspaceId]);
         const current = found.rows[0];
         if (!current) throw new HttpError(404, 'TASK_NOT_FOUND');
+        if(command==='retry')await assertCreativeRetryAllowed(client,user.workspaceId,current.id);
         const retryOperation=command==='retry'&&typeof body.retryOperationId==='string'?(await client.query('SELECT * FROM original_shot_retry_plans WHERE id=$1 AND task_id=$2 AND workspace_id=$3 AND created_by=$4 FOR UPDATE',[body.retryOperationId,current.id,user.workspaceId,user.id])).rows[0]:null;
         if(retryOperation?.committed)return current;
         if (['start','retry','cancel'].includes(command) && (await client.query('SELECT 1 FROM fission_batch_tasks WHERE task_id=$1',[current.id])).rowCount) {

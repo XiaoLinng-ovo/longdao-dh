@@ -50,6 +50,9 @@ export function describeAiNetworkFailure(
     ? `请求超时（${options.timeoutMs / 1_000} 秒）`
     : networkCode ? reasons.get(networkCode) : options.phase === 'response' ? '读取响应时连接中断' : '无法连接';
   const label = gateway ? `AI 模型网关 ${gateway}` : 'AI 模型网关';
-  const message = `${label}：${reason}${networkCode ? `（${networkCode}）` : ''}。请联系管理员检查模型网关及服务器网络。`;
+  const advice = networkCode === 'UND_ERR_HEADERS_TIMEOUT'
+    ? '请求等待模型响应头超时，上游执行结果未知；连接测试通过不代表完整脚本能在等待时限内返回，不能据此认定连接配置错误。'
+    : '请联系管理员检查模型网关及服务器网络。';
+  const message = `${label}：${reason}${networkCode ? `（${networkCode}）` : ''}。${advice}`;
   return { gateway, networkCode, phase: options.phase, message, retryable: !networkCode || [...codes].some(code => !nonRetryable.has(code)) };
 }

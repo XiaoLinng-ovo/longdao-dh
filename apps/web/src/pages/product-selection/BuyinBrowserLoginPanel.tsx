@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { LogIn, LogOut, RefreshCw, Send, X } from 'lucide-react';
 import type { BuyinBrowserLogin, BuyinBrowserLoginCommand } from '../../features/workspace/types';
 import { apiClient } from '../../services/api-client';
+import { createPointerRelay, remotePoint } from './remote-pointer';
 import './buyin-browser-login.css';
 
 export type BrowserLoginApi = {
@@ -12,8 +13,8 @@ export type BrowserLoginApi = {
   cancel(id: string): Promise<BuyinBrowserLogin>;
 };
 
-function LoginDialog({ login, busy, error, onClose, command, kind = 'buyin' }: {
-  login?: BuyinBrowserLogin; busy: boolean; error: string; onClose(): void;
+function LoginDialog({ login, busy, error, onClose, onRetry, command, kind = 'buyin' }: {
+  login?: BuyinBrowserLogin; busy: boolean; error: string; onClose(): void; onRetry(): void;
   kind?: 'buyin' | 'video';
   command(value: BuyinBrowserLoginCommand): Promise<void>;
 }) {
@@ -21,7 +22,15 @@ function LoginDialog({ login, busy, error, onClose, command, kind = 'buyin' }: {
   const label = kind === 'video' ? '原视频' : '百应';
   const screen = useRef<HTMLDivElement>(null);
   const [text, setText] = useState('');
-  const pointer = useRef<{ x: number; y: number } | undefined>(undefined);
+  const pointer = useRef<number | undefined>(undefined);
+  const send = useRef(command);
+  send.current = command;
+  const [relay] = useState(() => createPointerRelay(value => send.current(value)));
+  useEffect(() => {
+    const release = () => { pointer.current = undefined; relay.cancel(); };
+    window.addEventListener('blur', release);
+    return () => { window.removeEventListener('blur', release); release(); };
+  }, [relay]);
   useEffect(() => {
     const node = dialog.current;
     if (node?.showModal) node.showModal(); else node?.setAttribute('open', '');
@@ -45,26 +54,34 @@ function LoginDialog({ login, busy, error, onClose, command, kind = 'buyin' }: {
       {login?.status === 'ready' ? <p role="status">{kind === 'video' ? '原视频账号已连接，后台将继续入库' : '百应已登录，可关闭此窗口并开始采集'}</p>
         : login?.image ? <img src={login.image} alt={`${label}登录页面`} draggable={false} onLoad={event => {
           const parent = event.currentTarget.parentElement;
-          if (parent) parent.scrollLeft = parent.scrollWidth - parent.clientWidth;
+          if (parent && !parent.dataset.aligned) {
+            parent.scrollLeft = parent.scrollWidth - parent.clientWidth;
+            parent.dataset.aligned = 'true';
+          }
         }} onPointerDown={event => {
-          const box = event.currentTarget.getBoundingClientRect();
-          pointer.current = { x: (event.clientX - box.left) / box.width * (login.width ?? 1440), y: (event.clientY - box.top) / box.height * (login.height ?? 900) };
+          if (busy || event.button !== 0 || pointer.current !== undefined) return;
+          const point = remotePoint(event.currentTarget.getBoundingClientRect(), login.width ?? 1440, login.height ?? 900, event.clientX, event.clientY);
+          if (!point) return;
+          event.preventDefault();
+          pointer.current = event.pointerId;
           event.currentTarget.setPointerCapture?.(event.pointerId);
-        }} onPointerCancel={() => { pointer.current = undefined; }} onPointerUp={event => {
-          if (busy) return;
-          const box = event.currentTarget.getBoundingClientRect();
-          const width = login.width ?? 1440, height = login.height ?? 900;
-          const x = Math.min(width - 1, Math.max(0, (event.clientX - box.left) / box.width * width));
-          const y = Math.min(height - 1, Math.max(0, (event.clientY - box.top) / box.height * height));
-          const start = pointer.current;
+          relay.input('down', point);
+        }} onPointerMove={event => {
+          if (pointer.current !== event.pointerId) return;
+          const point = remotePoint(event.currentTarget.getBoundingClientRect(), login.width ?? 1440, login.height ?? 900, event.clientX, event.clientY, true);
+          if (point) relay.input('move', point);
+        }} onPointerCancel={() => { pointer.current = undefined; relay.cancel(); }}
+        onLostPointerCapture={() => { pointer.current = undefined; relay.cancel(); }} onPointerUp={event => {
+          if (pointer.current !== event.pointerId) return;
+          const point = remotePoint(event.currentTarget.getBoundingClientRect(), login.width ?? 1440, login.height ?? 900, event.clientX, event.clientY, true);
           pointer.current = undefined;
-          void command(start && Math.hypot(x - start.x, y - start.y) > 5
-            ? { type: 'drag', x: start.x, y: start.y, endX: x, endY: y }
-            : { type: 'click', x, y });
+          if (point) relay.input('up', point); else relay.cancel();
+          if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
         }} /> : <p role="status">{login?.status === 'failed' ? '登录会话不可用' : `正在打开${label}登录页…`}</p>}
     </div>
     {(error || login?.error) && <p className="error" role="alert">{error || login?.error}</p>}
     <footer>
+      {(login?.status === 'failed' || login?.status === 'disconnected') && <button type="button" className="btn outline" disabled={busy} onClick={onRetry}><RefreshCw size={16} />重新连接</button>}
       {login?.status === 'waiting' && <><button type="button" className="btn outline" disabled={busy} onClick={() => void command({ type: 'refresh' })}><RefreshCw size={16} />刷新二维码</button>
         <form onSubmit={event => { event.preventDefault(); if (text.trim() && !busy) { void command({ type: 'text', text }).then(() => setText('')); } }}>
           <input aria-label="登录页输入内容" placeholder="验证码 / 输入内容" maxLength={128} value={text} onChange={event => setText(event.target.value)} autoComplete="off" />
@@ -95,12 +112,15 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
       if (pending || actionPending.current) return;
       pending = true;
       const attempt = sequence.current;
-      try { const value = await api.get(); if (alive.current && attempt === sequence.current) { setLogin(value); setError(''); } }
+      try { const value = await api.get(); if (alive.current && attempt === sequence.current) {
+        setLogin(value);
+        setError(current => current === `${label}登录状态读取失败，请重试` ? '' : current);
+      } }
       catch { if (alive.current && attempt === sequence.current) setError(`${label}登录状态读取失败，请重试`); }
       finally { pending = false; }
     };
     void load();
-    const timer = setInterval(() => void load(), open ? 2000 : 15000);
+    const timer = setInterval(() => void load(), open ? 400 : 15000);
     return () => { alive.current = false; sequence.current++; clearInterval(timer); };
   }, [allowed, api, open, label]);
   if (!allowed || !api) return null;
@@ -112,6 +132,17 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
   };
   const command = async (value: BuyinBrowserLoginCommand) => {
     if (!login) return;
+    if (value.type === 'pointer') {
+      try {
+        const result = await api.command(login.id, value);
+        if (!result.accepted) throw new Error('远程操作未被接收，请重试');
+        if (alive.current && (value.phase === 'down' || value.phase === 'move')) setError('');
+      } catch (cause) {
+        if (alive.current) setError(cause instanceof Error ? cause.message : '远程操作失败，请重试');
+        throw cause;
+      }
+      return;
+    }
     await perform(async () => { await api.command(login.id, value); });
   };
   const ready = login?.status === 'ready';
@@ -123,6 +154,6 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
     }}><LogIn size={16} />{ready ? `查看${kind === 'video' ? '原视频' : ''}登录` : `登录${label}`}</button>
     {login?.id && <button className="icon-btn" type="button" title={`退出${label}登录`} aria-label={`退出${label}登录`} disabled={busy || login.busy} onClick={() => void perform(() => api.cancel(login.id))}><LogOut size={16} /></button>}
     {error && !open && <span className="error" role="alert">{error}</span>}
-    {open && <LoginDialog kind={kind} login={login} busy={busy} error={error} command={command} onClose={() => setOpen(false)} />}
+    {open && <LoginDialog key={login?.id || 'starting'} kind={kind} login={login} busy={busy} error={error} command={command} onClose={() => setOpen(false)} onRetry={() => void perform(() => api.start())} />}
   </section>;
 }

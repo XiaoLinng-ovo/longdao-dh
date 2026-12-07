@@ -23,14 +23,15 @@ function repaired(source: OriginalPlan): OriginalPlan {
   return validateOriginalPlan({ ...source, shots }, brief, '', [], 15);
 }
 
-test('Seedance plan requests legal durations while retaining multiple timed beats in each clip', () => {
+test('Seedance plan requests legal durations without mandating internal cuts', () => {
   const draft = JSON.parse(originalPrompt('storyboard', parameters).userPrompt).requiredOutput;
   delete draft.adaptation;
   const plan = validateOriginalPlan(draft, brief, '', [], 15), execution = compileVideoGenerationPlan([plan], 'seedance-2.0');
   assert.deepEqual(execution.variants[0].clips.map(clip => clip.requestedDurationSeconds), [15]);
   assert.equal(execution.requestCount, 1); assert.equal(execution.totalRequestedSeconds, 15);
-  assert.ok(execution.variants[0].clips.every(clip => clip.beats.length >= 2));
-  assert.ok(plan.storyTimeline!.beats.every(beat => beat.range.endSeconds - beat.range.startSeconds <= 3));
+  assert.ok(execution.variants[0].clips.every(clip => clip.beats.length >= 1));
+  assert.equal(plan.storyTimeline!.beats.length, 1);
+  assert.deepEqual(plan.storyTimeline!.beats[0].range, { startSeconds: 0, endSeconds: 15 });
   assert.equal(execution.quoteStatus, 'not-requested');
   assert.doesNotThrow(() => assertVideoGenerationPlan(JSON.parse(JSON.stringify(execution)), [plan], 'seedance-2.0'));
   assert.throws(() => assertVideoGenerationPlan(execution, [plan], 'seedance-2.5'), /确认后已变化/);

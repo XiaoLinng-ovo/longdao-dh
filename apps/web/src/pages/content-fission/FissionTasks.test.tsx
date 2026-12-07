@@ -9,6 +9,42 @@ import { BillingRequestError } from '../../services/billing-api';
 const base = { aiOriginal: true, storyboard: true, targetCount: 2, storyboardDetail: { title: '已保存的脚本', shots: [] }, onCountChange: vi.fn(), onStoryboard: vi.fn() };
 
 describe('分镜区裂变数量', () => {
+  it('草稿优先模式的文本预算提示不禁用人工确认，也不触发审核或自动改写',async()=>{
+    const confirm=vi.fn(),save=vi.fn();
+    const validation:StoryboardValidation={issues:[{variantIndex:0,shotIndex:0,field:'voiceover',code:'SHOT_TEXT_OVER_BUDGET',message:'口播过长'}],constraints:[]};
+    render(<FissionTasks {...base} targetCount={1} operatorMode validation={validation} onStoryboardConfirm={confirm} onStoryboardSave={save}
+      storyboardDetail={{draftFirstVersion:1,title:'可编辑草稿',shots:[{durationSeconds:5,voiceover:'这是很长的口播'.repeat(20),visual:'静止展示'}]}}/>);
+    fireEvent.click(screen.getByRole('button',{name:'确认分镜'}));expect(confirm).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button',{name:'编辑脚本'}));
+    fireEvent.click(screen.getByRole('button',{name:'保存草稿'}));
+    await waitFor(()=>expect(save).toHaveBeenCalledOnce());
+    expect(confirm).toHaveBeenCalledOnce();
+  });
+  it('不完整导演数据可以打开编辑和保存，不会因表单渲染异常丢失草稿',async()=>{
+    const save=vi.fn();
+    render(<FissionTasks {...base} targetCount={1} onStoryboardSave={save}
+      storyboardDetail={{draftFirstVersion:1,title:'待完善草稿',shots:[{visual:'杯子',voiceover:'杯子',shotPlan:{version:1} as any}]}}/>);
+    fireEvent.click(screen.getByRole('button',{name:'编辑脚本'}));
+    expect(screen.getByText('待完善的执行计划')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'保存草稿'}));
+    await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({shots:[expect.objectContaining({shotPlan:{version:1}})]})));
+  });
+  it('参考适配展示取舍与部分证据状态，编辑后保留完整适配数据', async () => {
+    const save = vi.fn();
+    const referenceAdaptation = { version: 1, evidence: { status: 'partial', limitations: ['只取得部分画面'] }, mechanisms: [{ id: 'm1', function: '局部揭示' }],
+      selected: { angle: '杯盖悬念', whyItFitsProduct: '用结构展示承接悬念', mappings: [{ mechanismId: 'm1', decision: 'replace', reason: '替换成当前商品', expression: '先杯盖后杯身' }] },
+      timelineTrace: [{ beatId: 'b1', mechanismIds: ['m1'] }], review: { checks: [{ dimension: 'progression', passed: false, reason: '整体揭示还可加强' }] } };
+    render(<FissionTasks {...base} storyboardDetail={{ title: '杯子', shots: [], referenceAdaptation }} onStoryboardSave={save} />);
+    const result = screen.getByLabelText('参考适配结果');
+    expect(result).toHaveTextContent('部分证据');
+    expect(result).toHaveTextContent('局部揭示 · 替换');
+    expect(result).toHaveTextContent('先杯盖后杯身');
+    expect(result).toHaveTextContent('整体揭示还可加强');
+    fireEvent.click(screen.getByRole('button', { name: '编辑脚本' }));
+    expect(screen.queryByLabelText('参考适配结果')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ referenceAdaptation })));
+  });
   it('缺失的非关键衔接字段可以留空编辑，不丢失已有字段',async()=>{
     const save=vi.fn();const contract={id:'boundary',incomingState:{product:{usageState:'已打开'}}};
     render(<FissionTasks {...base} onStoryboardSave={save} storyboardDetail={{title:'杯盖',shots:[],continuityContracts:[contract]}}/>);

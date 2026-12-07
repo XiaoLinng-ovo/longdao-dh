@@ -3,7 +3,7 @@ import { referenceSubtitleContext } from './reference-subtitle-evidence.js';
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 // Explicit allowlist: never forward frame data URLs, provider diagnostics or credentials.
-const fields = new Set(['scene', 'product', 'hook', 'direction', 'sellingPoints', 'logicSteps', 'productionTips',
+const fields = new Set(['scene', 'person', 'mood', 'product', 'hook', 'direction', 'sellingPoints', 'logicSteps', 'productionTips',
   'musicSuggestion', 'performanceDirection', 'shots', 'title', 'timeRange', 'description', 'category', 'detail',
   'index', 'start', 'end', 'text', 'sourceStartSeconds', 'sourceEndSeconds', 'visual', 'sellingPoint', 'voiceover',
   'logicStage', 'analysis', 'subtitle', 'camera', 'action', 'performance', 'observedSubtitle', 'evidenceTimestamps',

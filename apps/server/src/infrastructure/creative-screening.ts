@@ -1,7 +1,8 @@
 import { HttpError } from './http.js';
 import { isRecordLike } from '../workers/generation-output.js';
+import { readExpressionPlan, type ExpressionPlan } from './copywriting-policy.js';
 export const creativePolicyVersion=1;
-export type CreativeConcept={id:number;angle:string;hook:string;demonstration:string;payoff:string;factIds:number[];scores:{hook:number;evidence:number;naturalness:number;feasibility:number;distinctness:number}};
+export type CreativeConcept={id:number;angle:string;hook:string;demonstration:string;payoff:string;factIds:number[];expressionPlan?:ExpressionPlan;scores:{hook:number;evidence:number;naturalness:number;feasibility:number;distinctness:number}};
 export function selectCreativeConcept(value:unknown,factCount:number) {
   if(!isRecordLike(value)||!Array.isArray(value.concepts)||value.concepts.length!==3)
     throw new HttpError(409,'CREATIVE_CONCEPTS_INVALID','须返回三个简短创意，不以缺失结果继续扩写');
@@ -17,7 +18,8 @@ export function selectCreativeConcept(value:unknown,factCount:number) {
     if(seen.has(identity))throw new HttpError(409,'CREATIVE_CONCEPTS_DUPLICATED','创意开头重复');
     seen.add(identity);
     return{id:index+1,angle:String(item.angle),hook:String(item.hook),demonstration:String(item.demonstration),payoff:String(item.payoff),
-      factIds:[...new Set(item.factIds)] as number[],scores:scores as CreativeConcept['scores']};
+      factIds:[...new Set(item.factIds)] as number[],scores:scores as CreativeConcept['scores'],
+      ...(readExpressionPlan(item.expressionPlan) ? { expressionPlan: readExpressionPlan(item.expressionPlan) } : {})};
   });
   const eligible=concepts.filter(c=>c.scores.evidence>=4&&c.scores.feasibility>=4&&c.scores.naturalness>=3&&c.scores.hook>=3);
   const ranked=eligible.length?eligible:[...concepts];

@@ -22,6 +22,7 @@ export type BatchTask = { id:string; stage:string; variant:number; status:string
   outputQuality?:{policyVersion:1;candidates:number;qualified:number;insufficient:number;reviewCompleted:number;reviewUnknown:number;reviewMaxCalls:number|null};
   referenceAnalysis?:{status:string;basis:string;warnings:string[]} };
 export type FissionBatchItem = { id:string; sourceVideoId:string; productId:string | null; position:number; count:number; revision:number;
+  draftFirstVersion?:number; draftRecoveryAvailable?:boolean;
   draft:PersistedFission; state:string; completed:number; readiness:string; storyboardToken:string|null; storyboardConfirmed:boolean;
   adaptationSummary?:AdaptationSummary;
   storyboardValidation?:StoryboardValidation;
@@ -38,7 +39,7 @@ export type BatchPlan = { operationId:string; stage:BatchStage; total:number; du
   specs:Array<{itemId:string;stage:string;variant:number;shotRetry?:ShotRetryPlan;body?:{parameters?:{recreationPolicy?:RecreationPolicy;recreationOptions?:RecreationOptions;durationSeconds?:number;size?:string;
     storyboardRepairSource?:unknown; mediaTimingPolicyVersion?:1|2;
     videoGenerationPlan?:VideoGenerationPlanSummary
-  }}}>; skipped:Array<{itemId:string;reason:string}> };
+  }}}>; skipped:Array<{itemId:string;reason:string;recoveryStage?:'create'}> };
 const path=(id:string)=>'fission-batches/'+encodeURIComponent(id);
 export function createFissionBatchClient(identity?:RequestIdentity){
   const request:typeof billingRequest=(path,body,method,options)=>{

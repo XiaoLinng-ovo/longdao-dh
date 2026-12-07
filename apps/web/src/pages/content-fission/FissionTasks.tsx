@@ -9,7 +9,7 @@ import { FissionCountInput } from './FissionCountInput';
 import { DirectorShotEditor } from './DirectorShotEditor';
 import { StoryBeatEditor, type EditableStoryTimeline } from './StoryBeatEditor';
 import { ContinuityStateEditor, type EditableContinuityContract } from './ContinuityStateEditor';
-import { compileEditedStoryboard,type EditableDirectorPlan } from './director-shot-editor';
+import { compileEditedStoryboard, compileEditableDraft, canProjectDirectorPlan, type EditableDirectorPlan } from './director-shot-editor';
 import { FissionScriptTable, LogicBreakdown, ProductionTips } from './FissionScriptTable';
 import type { LogicStep, ProductionTip, ScriptRow, ShotPresentation } from './script-presentation';
 
@@ -30,7 +30,18 @@ export type StoryboardShot = ShotPresentation & {
   sellingPoint?: string;
 };
 
+export type ReferenceAdaptationDetail = Record<string, unknown> & {
+  version: number;
+  evidence: Record<string, unknown> & { status: string; limitations: string[] };
+  mechanisms: { id: string; function: string }[];
+  selected: Record<string, unknown> & { angle: string; whyItFitsProduct: string; mappings: { mechanismId: string; decision: string; reason: string; expression: string }[] };
+  review?: { checks: { dimension: string; passed: boolean; reason: string }[] };
+};
 export type StoryboardDetail = {
+  uncompiledMetadata?:Record<string,unknown>;
+  draftFirstVersion?:number;
+  comprehensiveBrief?:{ version:1; fingerprint:string; prompt:string; advisoryNotes:string[] };
+  referenceAdaptation?: ReferenceAdaptationDetail;
   storyTimeline?: EditableStoryTimeline;
   continuityContracts?: EditableContinuityContract[];
   claimWarnings?:string[];
@@ -96,7 +107,8 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
   const snapshot = JSON.stringify(editedBundle);
   const dirty = editing && savedSnapshot !== snapshot;
   const issues = validateStoryboardText(editedBundle, validation);
-  const confirmationReason = issues.length ? `${issues.length} 处内容待调整` : confirmationDisabledReason;
+  const draftFirst=storyboardBundle?.draftFirstVersion===1;
+  const confirmationReason = !draftFirst&&issues.length ? `${issues.length} 处内容待调整` : confirmationDisabledReason;
   useEffect(() => { if (!editing) setDraftDetail(storyboardDetail??null); }, [storyboardDetail, editing]);
   useEffect(()=>{onEditingChange?.(editing);},[editing,onEditingChange]);
   useEffect(()=>{onDirtyChange?.(dirty||saving);},[dirty,saving,onDirtyChange]);
@@ -122,9 +134,9 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
     if (!onStoryboardSave || !editedBundle || savingRef.current) return;
     savingRef.current=true;setSaving(true);setSaveError('');setSaveStatus('');
     try {
-      const result=await onStoryboardSave(compileEditedStoryboard(editedBundle));
+      const result=await onStoryboardSave(draftFirst?compileEditableDraft(editedBundle):compileEditedStoryboard(editedBundle));
       const remaining=result?.validation?.issues??issues;
-      const needsAdjustment=remaining.length>0||Boolean(result?.readiness);
+      const needsAdjustment=(!draftFirst&&remaining.length>0)||Boolean(result?.readiness);
       setSavedSnapshot(snapshot);
       setSaveStatus(needsAdjustment?'已保存 · 待调整':'已保存 · 待确认');
       onNotify?.(remaining.length?`草稿已保存，${remaining.length} 处内容待调整`:result?.readiness?`草稿已保存，待调整：${result.readiness}`:'草稿已保存');
@@ -171,9 +183,21 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
               {storyboardDetail.title ?? '商品专属分镜脚本'}
               {storyboardDetail.durationSeconds ? ` · ${storyboardDetail.durationSeconds}s` : ''}
             </p>
+            {!editing && storyboardDetail.referenceAdaptation && <details aria-label="参考适配结果">
+              <summary>参考适配 · {storyboardDetail.referenceAdaptation.evidence.status === 'partial' ? '部分证据' : '证据可用'} · {storyboardDetail.referenceAdaptation.review ? (storyboardDetail.referenceAdaptation.review.checks.every(check => check.passed) ? '已审核' : '有优化建议') : storyboardConfirmed ? '已确认' : '待复核'}</summary>
+              <p><b>适配方向：</b>{storyboardDetail.referenceAdaptation.selected.angle}</p>
+              <p>{storyboardDetail.referenceAdaptation.selected.whyItFitsProduct}</p>
+              <dl>{storyboardDetail.referenceAdaptation.selected.mappings.map(mapping => <div key={mapping.mechanismId}>
+                <dt>{storyboardDetail.referenceAdaptation?.mechanisms.find(mechanism => mechanism.id === mapping.mechanismId)?.function} · {({ retain: '保留', replace: '替换', omit: '舍弃' } as Record<string, string>)[mapping.decision] ?? mapping.decision}</dt>
+                <dd>{mapping.expression}（{mapping.reason}）</dd>
+              </div>)}</dl>
+              {storyboardDetail.referenceAdaptation.evidence.limitations.map((limitation, index) => <p key={index}>{limitation}</p>)}
+              {storyboardDetail.referenceAdaptation.review?.checks.filter(check => !check.passed).map(check => <p key={check.dimension}>{check.reason}</p>)}
+            </details>}
             {storyboardDetail.creativeConcept && <p><b>新创意：</b>{storyboardDetail.creativeConcept}</p>}
             {!operatorMode&&storyboardDetail.adaptationNotes && <p><b>改编说明：</b>{storyboardDetail.adaptationNotes}</p>}
             {storyboardDetail.performanceDirection && <p><b>配音情绪：</b>{storyboardDetail.performanceDirection}</p>}
+            {storyboardDetail.uncompiledMetadata&&<details><summary>待完善的辅助资料原文</summary><pre>{JSON.stringify(storyboardDetail.uncompiledMetadata,null,2)}</pre></details>}
             {!operatorMode&&!!storyboardDetail.logicSteps?.length && <LogicBreakdown title="仿写脚本逻辑拆解" steps={storyboardDetail.logicSteps} />}
             {operatorMode&&<section className="creative-voiceover" aria-label="完整新口播"><h4>完整新口播</h4><p>{shots.map(s=>s.voiceover).filter(Boolean).join('\n')}</p></section>}
             <FissionScriptTable rows={rows} showAnalysis={!operatorMode} testId="content.storyboard.table" renderExtra={row => {
@@ -190,7 +214,7 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
               {!operatorMode&&<label>改编说明<textarea value={draftDetail.adaptationNotes ?? ''} onChange={e => updateDraft({ adaptationNotes: e.target.value })} /></label>}
               {(draftDetail.shots ?? []).map((shot, index) => <fieldset key={index}><legend>镜头 {index + 1}{shot.durationSeconds?` · ${shot.durationSeconds} 秒`:''}</legend>
                 {!operatorMode&&<label>镜头分析<textarea value={shot.analysis ?? ''} onChange={e => updateDraftShot(index, { analysis: e.target.value })} /></label>}
-                {shot.shotPlan?<DirectorShotEditor plan={shot.shotPlan} onChange={plan=>updateDraftShot(index,{shotPlan:plan})}/>:<label>画面<textarea value={shot.visual ?? ''} onChange={e => updateDraftShot(index, { visual: e.target.value })} /></label>}
+                {canProjectDirectorPlan(shot.shotPlan)?<DirectorShotEditor plan={shot.shotPlan} onChange={plan=>updateDraftShot(index,{shotPlan:plan})}/>:<><label>画面<textarea value={shot.visual ?? ''} onChange={e => updateDraftShot(index, { visual: e.target.value })} /></label>{shot.shotPlan&&<details><summary>待完善的执行计划</summary><pre>{JSON.stringify(shot.shotPlan,null,2)}</pre></details>}</>}
                 {!shot.shotPlan && draftDetail.storyTimeline && <StoryBeatEditor
                   timeline={draftDetail.storyTimeline}
                   start={(draftDetail.shots??[]).slice(0,index).reduce((sum,s)=>sum+(s.durationSeconds??0),0)}
@@ -209,7 +233,7 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
           </div>
         ) : null}
         {operatorMode && storyboard && storyboardDetail && <p className="storyboard-confirmation-state" role="status" aria-label="分镜确认状态">
-          {saving?'保存中':dirty?'脚本有未保存修改':storyboardConfirming?'正在审核并确认分镜…':confirmationReason || (variants.length !== targetCount ? '版本数量与目标不一致，需补齐或重新创作后确认' : storyboardConfirmed ? `本条素材的 ${variants.length} 版分镜已确认` : confirmationError?'分镜确认失败，尚未确认':'分镜待确认；修改资料或脚本后需重新确认')}
+          {saving?'保存中':dirty?'脚本有未保存修改':storyboardConfirming?(draftFirst?'正在保存分镜确认…':'正在审核并确认分镜…'):confirmationReason || (variants.length !== targetCount ? '版本数量与目标不一致，需补齐或重新创作后确认' : storyboardConfirmed ? `本条素材的 ${variants.length} 版分镜已确认` : confirmationError?'分镜确认失败，尚未确认':'分镜待确认；修改资料或脚本后需重新确认')}
         </p>}
         {storyboard&&!editing&&claimReminders.length>0&&<details key={currentIndex} className="storyboard-claim-warnings" aria-label="营销表达提醒" open>
           <summary>表达提醒 · {claimReminders.length} 项（不影响确认）</summary>
@@ -221,7 +245,7 @@ export function FissionTasks({ storyboard, operatorMode=false, onEditingChange, 
         {confirmationError&&!storyboardConfirming&&!storyboardConfirmed&&<div className="storyboard-save-error" role="alert" aria-label="分镜确认失败原因">{confirmationError}</div>}
         {storyboard && storyboardDetail && (onStoryboardSave || onStoryboardConfirm) && <div className="storyboard-actions">
           {onStoryboardSave && (editing ? <><button type="button" className="btn outline" disabled={saving||storyboardBusy || disabled} onClick={() => { setEditing(false); setDraftDetail(storyboardDetail);setSaveError(''); }}>{savedSnapshot===snapshot?'结束编辑':'取消编辑'}</button><button type="button" className="btn primary" disabled={saving||storyboardBusy || disabled} onClick={() => void saveDraft()}>{saving?<RefreshCw size={16} className="storyboard-saving-icon" aria-hidden="true"/>:<Save size={16} aria-hidden="true"/>}{saving?'保存中…':saveError?'重试保存':'保存草稿'}</button></> : <button type="button" className="btn outline" disabled={storyboardBusy || disabled} onClick={() => {setSavedSnapshot(undefined);setSaveStatus('');setSaveError('');setEditing(true);}}>编辑脚本</button>)}
-          {onStoryboardConfirm && <button type="button" className="btn primary" aria-busy={storyboardConfirming} disabled={editing || storyboardBusy || disabled || storyboardConfirmed || Boolean(confirmationReason) || (operatorMode && variants.length !== targetCount)} onClick={onStoryboardConfirm}>{storyboardConfirming&&<RefreshCw size={16} className="storyboard-saving-icon" aria-hidden="true"/>}{storyboardConfirming?'审核确认中…':storyboardConfirmed ? '该条分镜已确认' : confirmationError?'重试确认分镜':'确认分镜'}</button>}
+          {onStoryboardConfirm && <button type="button" className="btn primary" aria-busy={storyboardConfirming} disabled={editing || storyboardBusy || disabled || storyboardConfirmed || Boolean(confirmationReason) || (operatorMode && variants.length !== targetCount)} onClick={onStoryboardConfirm}>{storyboardConfirming&&<RefreshCw size={16} className="storyboard-saving-icon" aria-hidden="true"/>}{storyboardConfirming?(draftFirst?'确认中…':'审核确认中…'):storyboardConfirmed ? '该条分镜已确认' : confirmationError?'重试确认分镜':'确认分镜'}</button>}
         </div>}
         <button className="btn outline" disabled={disabled || storyboardBusy || editing} onClick={() => {
           if (storyboardDisabledReason) {

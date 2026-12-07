@@ -143,6 +143,21 @@ test('mock native workflow: edited two-shot render and fail-closed checks', asyn
       }
     });
 
+    await t.test('legacy global caption schedules render as separate cues without changing native audio',async()=>{
+      const mock=harness();
+      const shots=plan.shots.map((shot,index)=>({...shot,subtitle:index===0
+        ?'0—2秒：第一条字幕\n2—4秒：第二条字幕\n来源标签：用户提供的商品卖点'
+        :'4—6秒：第三条字幕\n6—8秒：第四条字幕\n4—8秒两条均标：用户提供的商品卖点'}));
+      const output=await renderOriginalScenes({...mock.input,shots});
+      assert.deepEqual(output.timeline.map(item=>item.savedCaptions?.map(c=>[c.outputStartSeconds,c.outputEndSeconds,c.voiceover])),[
+        [[0,2,'第一条字幕'],[2,4,'第二条字幕']],[[0,2,'第三条字幕'],[2,4,'第四条字幕']],
+      ]);
+      assert.equal(output.audioSource,'model-native');
+      assert.equal(output.audioIntegrity.status,'verified');
+      assert.ok(output.buffer.length>1000);
+      assert.deepEqual(shots.map(s=>s.voiceover),plan.shots.map(s=>s.voiceover));
+    });
+
     for (const failure of ['ocr', 'asr'] as const) await t.test(failure+' warning still renders both shots with saved captions', async () => {
       const mock=harness(failure),output=await renderOriginalScenes(mock.input);
       assert.equal(output.timeline.length,2);

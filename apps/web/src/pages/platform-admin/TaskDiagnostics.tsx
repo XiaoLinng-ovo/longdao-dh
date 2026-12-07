@@ -66,6 +66,16 @@ function DiagnosticContent({data,options,onSaved}:{data:DiagnosticDetail;options
     <dl><div><dt>执行状态</dt><dd>{taskStatusLabels[data.status]??'未知状态'}</dd></div><div><dt>诊断状态</dt><dd>{diagnosticStatuses[data.handling]}</dd></div><div><dt>服务商请求号</dt><dd>{data.providerRequestId||'未记录'}</dd></div><div><dt>重试次数</dt><dd>{data.retryCount}</dd></div><div><dt>接续模式</dt><dd>{data.transitionMode==='tail-reference'?'尾帧参考接续':data.transitionMode==='cut'?'普通切镜':'未知模式，需核查'}</dd></div></dl>
     <section><h3>故障与恢复边界</h3><p>{data.errorCode}</p><p>{data.errorMessage||'未记录错误'}</p><p className="diagnostic-warning">{data.recovery}</p><dl>{Object.entries(attemptLabels).map(([key,label])=>{const value=data.attempt[key];return value!==undefined&&value!==''?<div key={key}><dt>{label}</dt><dd>{value}</dd></div>:null;})}</dl></section>
     <section><h3>片段与接续来源</h3>{!data.shots.length&&<p>暂无片段断点</p>}{data.shots.map(s=><details key={s.variant+':'+s.shot}><summary>第 {s.variant} 版 · 镜头 {s.shot} · {s.assetId&&s.assetStatus==='ready'&&!s.deleted?'已保存':s.providerJobId?'已有服务商任务':'提交结果待核对'}</summary><dl><div><dt>服务商任务号</dt><dd>{s.providerJobId||'未记录'}</dd></div><div><dt>资产 ID</dt><dd>{s.assetId||'未保存'}</dd></div></dl>{s.bindingInvalid?<p>接续记录无效，禁止直接复用</p>:s.binding?<><p>版本：{s.binding.version}</p>{s.binding.predecessor?<dl>{Object.entries(s.binding.predecessor).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>:<p>首段：商品参考图</p>}</>:<p>普通切镜或历史未记录</p>}</details>)}</section>
+    {data.structuredGeneration && <section><h3>脚本生成与恢复</h3>
+      <p>{data.structuredGeneration.pendingScript ? '待审核脚本已保留' : '暂无待审核脚本检查点'} · 已保存审核稿 {data.structuredGeneration.completedScripts} 版</p>
+      {data.structuredGeneration.lastAuditRecovery && <p>最近一次格式恢复：第 {data.structuredGeneration.lastAuditRecovery.variant} 版，第 {data.structuredGeneration.lastAuditRecovery.attempt} 次审核</p>}
+      {data.structuredGeneration.stages.map(stage => <div key={`${stage.variant}:${stage.stage}`}>
+        <h4>第 {stage.variant} 版 · {({concept:'创意方案',script:'脚本创作',audit:'成稿审核'} as Record<string,string>)[stage.stage] ?? '未知阶段'}</h4>
+        <p>调用预算 {stage.used}/{stage.limit} · 失败响应 {stage.failed} · 格式异常 {stage.formatFailures}</p>
+        {stage.uncertain > 0 ? <p className="diagnostic-warning">存在执行结果待核对的请求，已停止自动重发</p> : stage.used >= stage.limit ? <p>本阶段调用额度已用完，刷新或重试不会追加额度</p> : null}
+        {stage.paths.length > 0 && <p>结构异常位置：{stage.paths.map(path => <code key={path}>{path || '/'}</code>)}</p>}
+      </div>)}
+    </section>}
     <section><h3>关联申诉</h3>{data.appeals.length?data.appeals.map(a=><p key={a.id}><Link to={'/admin/appeals/'+a.id}>{appealStatuses[a.status]??a.status} · 查看工单</Link></p>):<p>暂无关联申诉</p>}</section>
     <details><summary>Token 用量与执行历史</summary><p>{Object.entries(data.usage).map(([k,v])=>`${k}: ${v}`).join(' · ')||'未记录 Token 用量'}</p>{data.events.map((e,i)=><p key={i}>{time(e.createdAt)} · {e.action} · {e.fromStatus} → {e.toStatus}</p>)}</details>
     <section><h3>处理记录</h3>{!data.history.length&&<p>暂无处理记录</p>}{data.history.map(e=><article key={e.id}><strong>{diagnosticStatuses[e.status]} · {e.actor}</strong><time>{time(e.createdAt)}</time><p>{e.note}</p></article>)}</section>

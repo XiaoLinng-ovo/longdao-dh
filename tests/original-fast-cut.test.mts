@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { originalPrompt, validateOriginalPlan } from '../apps/server/src/infrastructure/original-plan.ts';
 import { originalPacingBeats, originalPacingPolicy } from '../apps/server/src/infrastructure/original-staging.ts';
+import { buildPromptParameters } from '../apps/server/src/infrastructure/ai-providers/prompt-builder.ts';
 import { generateOriginalPlans } from '../apps/server/src/workers/original-plans.ts';
 import { validateDirectorShotPlan } from '../apps/server/src/infrastructure/director-shot-plan.ts';
 import { generateOriginalClip } from '../apps/server/src/infrastructure/ai-providers/video.ts';
@@ -13,12 +14,13 @@ const brief = { name: 'Cup', facts: ['500ml'], appearance: 'White cup', prohibit
 const method = { hookPattern: 'Question', pacing: 'Quick', demonstration: 'Details', conversion: 'Show', reusableTechniques: ['Details'], avoidCopying: ['Identity'] };
 const parameters = { productBrief: brief, creativeMethod: method, durationSeconds: 8, videoGenerationModel: 'gateway/custom-video' };
 
-test('fast-cut instructions reach actual creation requests without forcing one request per cut', async () => {
+test('flexible pacing reaches creation without forcing cuts or motion', async () => {
   const prompt = originalPrompt('storyboard', parameters), data = JSON.parse(prompt.userPrompt);
-  assert.ok(prompt.systemPrompt.includes('短视频不能站桩，禁止慢动作，必须使用干脆利落的连贯动作，每2-3秒必须有景别变化（特写/中景/全景交替）'));
+  assert.ok(prompt.systemPrompt.includes(originalPacingPolicy));
+  assert.doesNotMatch(prompt.systemPrompt, /每2-3秒必须|禁止慢动作|严禁出现纯静态/);
   assert.equal(data.pacingInstruction, originalPacingPolicy);
   assert.deepEqual(data.requiredOutput.shots.map(shot => shot.durationSeconds), [8]);
-  assert.deepEqual(data.requiredOutput.storyTimeline.beats.map(beat => beat.range.endSeconds - beat.range.startSeconds), [3, 3, 2]);
+  assert.deepEqual(data.requiredOutput.storyTimeline.beats.map(beat => beat.range.endSeconds - beat.range.startSeconds), [8]);
   assert.doesNotMatch(data.instructions, /5秒成片须使用一个5秒镜头/);
   assert.doesNotMatch(data.adaptationInstruction, /一个连续主要动作/);
   let requests = 0;
@@ -33,22 +35,40 @@ test('fast-cut instructions reach actual creation requests without forcing one r
   assert.equal(requests, 1);
 });
 
-test('an eight-second minimum-slot clip has three executable beats instead of a slow single action', () => {
+test('a minimum-slot clip can contain one continuous beat without mandated framing changes', () => {
   const prompt = originalPrompt('storyboard', { ...parameters, videoGenerationModel: 'minimax-h3-max', directorPlanVersion: 1 });
   const data = JSON.parse(prompt.userPrompt), shot = data.requiredOutput.shots[0];
   assert.deepEqual(data.requiredOutput.shots.map(item => item.durationSeconds), [8]);
-  assert.deepEqual(shot.shotPlan.actionBeats.map(beat => [beat.start, beat.end]), [[0, 3], [3, 6], [6, 8]]);
-  assert.deepEqual(shot.shotPlan.actionBeats.map(beat => beat.action.slice(0, 2)), ['特写', '中景', '全景']);
-  assert.equal(shot.shotPlan.cameraPlan.speed, 'moderate');
+  assert.deepEqual(shot.shotPlan.actionBeats.map(beat => [beat.start, beat.end]), [[0, 8]]);
+  assert.equal(shot.shotPlan.actionBeats.length, 1);
+  assert.equal(shot.shotPlan.cameraPlan.speed, 'static');
   assert.doesNotThrow(() => validateDirectorShotPlan(shot.shotPlan, 1));
   for (let seconds = 1; seconds <= 12; seconds++) {
     const beats = originalPacingBeats(seconds);
-    assert.ok(beats.length <= 4);assert.equal(beats[0].start, 0);assert.equal(beats.at(-1)!.end, seconds);
+    assert.equal(beats.length, 1);assert.equal(beats[0].start, 0);assert.equal(beats.at(-1)!.end, seconds);
     for (const [index, beat] of beats.entries()) {
-      assert.ok(beat.end - beat.start <= 3);
+      assert.ok(beat.end > beat.start);
       assert.equal(beat.start, index ? beats[index - 1].end : 0);
     }
   }
+});
+
+test('custom creative prompts survive prompt rebuilding, screening, and retries', async () => {
+  const custom = { system: '电影感，棚拍冷光', user: '固定机位，长镜头，缓慢展示，不要快剪' };
+  const params = { ...parameters, renderMode: 'ai-original', creativePolicyVersion: 1, systemPrompt: custom.system, userPrompt: custom.user };
+  const built = buildPromptParameters({ taskType: 'storyboard', parameters: params }, params);
+  assert.deepEqual(built.creativeInstructions, custom);
+  let calls = 0;
+  const result = await generateOriginalPlans({ name: 'fixture', capabilities: { taskTypes: ['storyboard'] }, async generate(request) {
+    const data = JSON.parse(String(request.parameters.userPrompt));
+    assert.deepEqual(data.creativeInstructions, custom);
+    calls++;
+    if (request.taskType === 'creative-screening') return { status: 'succeeded', outputReferences: { structured: {} } };
+    if (calls === 2) return { status: 'succeeded', outputReferences: { structured: {} } };
+    return { status: 'succeeded', outputReferences: { structured: data.requiredOutput } };
+  } }, { workspaceId: 'w', taskId: 't', taskType: 'storyboard', provider: 'fixture', model: 'fixture', inputReferences: {}, parameters: built }, 1);
+  assert.equal(result.status, 'succeeded');
+  assert.equal(calls, 3);
 });
 
 test('two- and three-second clips submit exact seconds to a compatible gateway', async () => {

@@ -1,12 +1,14 @@
 import type { AiProvider, AiGenerateInput, AiGenerateResult } from './types.js';
 import { describeAiNetworkFailure } from './network-failure.js';
-import { RequestTimeoutError, withRequestDeadline } from '../request-deadline.js';
+import { RequestTimeoutError } from '../request-deadline.js';
+import { withChatRequestDeadline } from './chat-transport.js';
 import { analysisRequestPolicy } from './analysis-policy.js';
 import type { AiSourceIdentity } from './platform-config.js';
 import { observeChatUsage, safeChatRequestId } from './chat-usage-observation.js';
 import { validateReferenceVideoPolicy, type ReferenceVideoPolicy } from '../reference-video-policy.js';
 import { validateReferenceVideoClip } from '../reference-video-media.js';
 import { HttpError } from '../http.js';
+import { decodeStructuredOutput, validateOutput, type OutputContract, type StructuredOutputMode } from '../structured-output.js';
 
 export type OpenAiCompatibleConfig = {
   baseUrl: string;
@@ -17,6 +19,7 @@ export type OpenAiCompatibleConfig = {
   beforeRequest?: () => Promise<void>;
   identity?: AiSourceIdentity;
   nativeVideoPolicy?: ReferenceVideoPolicy;
+  structuredOutputMode?: StructuredOutputMode;
 };
 
 type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } }
@@ -111,31 +114,8 @@ function buildMessages(input: AiGenerateInput,config:OpenAiCompatibleConfig): Ch
 
 /** 清理模型常见的 Markdown JSON 代码块，并提取其中的 JSON 对象。 */
 export function extractStructuredContent(content: string): { parsed?: unknown; text: string } {
-  const text = content.trim();
-  if (!text) return { text: '' };
-
-  const withoutFence = text
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '')
-    .trim();
-
-  const candidates = [withoutFence];
-  const objectStart = withoutFence.indexOf('{');
-  const objectEnd = withoutFence.lastIndexOf('}');
-  if (objectStart >= 0 && objectEnd > objectStart) {
-    candidates.push(withoutFence.slice(objectStart, objectEnd + 1));
-  }
-
-  for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate);
-      if (parsed && typeof parsed === 'object') return { parsed, text };
-    } catch {
-      // Try the next candidate.
-    }
-  }
-
-  return { text };
+  const { parsed, text } = decodeStructuredOutput(content);
+  return parsed === undefined ? { text } : { parsed, text };
 }
 
 function extractErrorMessage(json: Record<string, unknown>, fallback: string): string {
@@ -166,6 +146,18 @@ export class OpenAiCompatibleProvider implements AiProvider {
   async generate(input: AiGenerateInput): Promise<AiGenerateResult> {
     const url = chatCompletionsEndpoint(this.config.baseUrl);
     const messages = buildMessages(input,this.config);
+    const contract = input.parameters.outputContract as OutputContract | undefined;
+    if (contract) {
+      try { validateOutput(undefined, contract); }
+      catch { return { status: 'failed', metadata: { errorCode: 'AI_OUTPUT_CONTRACT_INVALID', errorMessage: '服务端输出契约无效，未提交模型请求', outputStage: 'contract', dispatchState: 'not-dispatched' } }; }
+    }
+    const structured = input.parameters.structuredOutputVersion === 1 || contract !== undefined;
+    const outputMode = this.config.structuredOutputMode ?? 'text';
+    const responseFormat = input.parameters.expectJson && outputMode !== 'text'
+      ? outputMode === 'json_schema' && contract
+        ? { type: 'json_schema', json_schema: { name: contract.name, strict: true, schema: contract.schema } }
+        : { type: 'json_object' }
+      : undefined;
     const policy = analysisRequestPolicy(input.taskType, input.parameters);
     const maxRetries = Math.max(0, Math.min(this.config.maxRetries ?? 2, policy?.maxRetries ?? 5));
     const timeoutMs = Math.max(5_000, Math.min(this.config.timeoutMs ?? policy?.timeoutMs ?? 120_000, policy?.timeoutMs ?? Infinity));
@@ -178,8 +170,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
       let headerDurationMs: number | undefined;
       let headerRequestId: string | undefined;
       try {
-        const { response, text } = await withRequestDeadline(timeoutMs, async signal => {
+        const { response, text } = await withChatRequestDeadline(timeoutMs, async (signal, transport) => {
           const response = await fetch(url, {
+            ...transport,
             method: 'POST',
             redirect: 'error',
             headers: {
@@ -190,6 +183,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
               model: this.config.model,
               messages,
               temperature: 0.7,
+              ...(responseFormat ? { response_format: responseFormat } : {}),
             }),
             signal,
           });
@@ -244,6 +238,15 @@ export class OpenAiCompatibleProvider implements AiProvider {
         const message = isRecord(first.message) ? first.message : {};
         const content = asString(message.content).trim();
 
+        const responseFailure = typeof message.refusal === 'string' && message.refusal.trim() || first.finish_reason === 'content_filter'
+          ? { code: 'AI_OUTPUT_REFUSED', message: '模型拒绝了本次输出，未自动重发' }
+          : first.finish_reason === 'length' ? { code: 'AI_OUTPUT_TRUNCATED', message: '模型输出被截断，已保留响应，未将残缺JSON作为成稿' } : undefined;
+        if (responseFailure) return {
+          status: 'failed', providerRequestId, rawResponse: json, outputReferences: { text: content },
+          metadata: { errorCode: responseFailure.code, errorMessage: responseFailure.message, provider: this.name, model: this.config.model,
+            attempts: attempt + 1, usageObservation, outputStage: 'response', responseComplete: responseFailure.code !== 'AI_OUTPUT_TRUNCATED' },
+        };
+
         if (!content) {
           if (attempt < maxRetries) {
             await sleep(Math.min(1_000 * 2 ** attempt, 8_000));
@@ -265,15 +268,25 @@ export class OpenAiCompatibleProvider implements AiProvider {
           };
         }
 
-        const structured = extractStructuredContent(content);
+        const decoded = decodeStructuredOutput(content);
+        const issues = contract && decoded.parsed !== undefined ? validateOutput(decoded.parsed, contract) : [];
+        if (structured && (decoded.parsed === undefined || issues.length)) return {
+          status: 'failed', providerRequestId, rawResponse: json,
+          outputReferences: { text: content, ...(decoded.parsed === undefined ? {} : { structured: decoded.parsed }) },
+          metadata: { provider: this.name, model: this.config.model, attempts: attempt + 1, usageObservation,
+            errorCode: decoded.parsed === undefined ? 'AI_OUTPUT_JSON_INVALID' : 'AI_OUTPUT_SCHEMA_INVALID',
+            errorMessage: decoded.parsed === undefined ? '模型未返回无歧义的合法JSON，已保留原始响应' : '模型输出不符合结构契约，已保留原始响应',
+            outputStage: decoded.parsed === undefined ? 'parse' : 'schema', outputIssues: issues,
+            outputContract: contract ? { name: contract.name, version: contract.version } : undefined, normalization: decoded.normalization },
+        };
         const outputReferences: Record<string, unknown> = {
           text: content,
           content,
-          structured: structured.parsed ?? null,
+          structured: decoded.parsed ?? null,
         };
 
-        if (isRecord(structured.parsed)) {
-          for (const [key, value] of Object.entries(structured.parsed)) {
+        if (isRecord(decoded.parsed)) {
+          for (const [key, value] of Object.entries(decoded.parsed)) {
             if (!(key in outputReferences)) outputReferences[key] = value;
           }
         }
@@ -285,7 +298,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
             provider: this.name,
             model: this.config.model,
             attempts: attempt + 1,
-            structured: Boolean(structured.parsed),
+            structured: Boolean(decoded.parsed),
+            ...(structured ? { outputStage: 'schema', outputContract: contract ? { name: contract.name, version: contract.version } : undefined,
+              normalization: decoded.normalization, structuredOutputMode: outputMode } : {}),
             contentLength: content.length,
             durationMs: Date.now() - startedAt,
             headerDurationMs, timeoutMs,
@@ -307,7 +322,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
             provider: this.name,
             model: this.config.model,
             errorCode: timedOut ? 'AI_PROVIDER_TIMEOUT' : 'AI_PROVIDER_NETWORK_ERROR',
-            errorMessage: timedOut && input.parameters.productionDraftVersion === 1
+            errorMessage: timedOut && (input.parameters.productionDraftVersion === 1 || input.parameters.creativeRequestJournalVersion === 1)
               ? `脚本模型 ${this.config.model} 在 ${timeoutMs / 1000} 秒内未返回完整结果；上游执行结果未知，未自动重复提交。请核对网关请求记录后再决定是否重试。`
               : failure.message,
             gateway: failure.gateway,

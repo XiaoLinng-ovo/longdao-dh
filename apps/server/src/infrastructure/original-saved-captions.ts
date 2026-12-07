@@ -1,13 +1,21 @@
 import type { TranscriptSegment } from './ai-providers/speech.js';
+import { parseCaptionContent, resolveCaptionContent } from '../../../../packages/contracts/caption-content.mjs';
 
 export type SavedNativeCaption = {
-  voiceover: string; outputStartSeconds: number; outputEndSeconds: number; timeBasis: 'asr-segment' | 'shot';
+  voiceover: string; outputStartSeconds: number; outputEndSeconds: number; timeBasis: 'asr-segment' | 'shot' | 'saved-caption';
 };
 const count=(text:string)=>Array.from(text.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase()).length;
 
 export function savedNativeCaptions(shot:{voiceover:string;subtitle?:string},duration:number,
-  transcript?:{text:string;segments:TranscriptSegment[]}):SavedNativeCaption[] {
-  const text=shot.subtitle?.trim()?shot.subtitle:shot.voiceover;
+  transcript?:{text:string;segments:TranscriptSegment[]},shotStart=0):SavedNativeCaption[] {
+  const parsed=parseCaptionContent(shot.subtitle);
+  if(parsed.notes.length||parsed.cues.some(cue=>cue.startSeconds!==undefined)) {
+    const resolved=resolveCaptionContent(shot.subtitle,duration,shotStart);
+    if(!resolved.unresolvedTiming)return resolved.cues.map(cue=>({voiceover:cue.text,outputStartSeconds:cue.startSeconds,outputEndSeconds:cue.endSeconds,timeBasis:'saved-caption' as const}));
+    // Ambiguous timing must not be printed as text or silently guessed.
+    return savedNativeCaptions({voiceover:shot.voiceover},duration,transcript);
+  }
+  const text=shot.subtitle?.trim()?parsed.cues.map(cue=>cue.text).join('\n'):shot.voiceover;
   const normalize=(value:string)=>value.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
   // Recognition may supply timing, but can never veto or rewrite saved captions.
   if(transcript&&(!transcript.segments.length||normalize(transcript.text)!==normalize(shot.voiceover)||

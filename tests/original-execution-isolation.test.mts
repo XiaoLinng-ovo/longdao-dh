@@ -17,6 +17,18 @@ test('new execution policy isolates scene, delivery and dialogue to the current 
   assert.match(JSON.parse(prompt).instruction, /No subtitles/);
 });
 
+test('delivery switches override audio suggestions without rewriting confirmed actions or dialogue', () => {
+  const shot={...first,soundEffect:'布料摩擦声',music:'轻音乐'};
+  const before=structuredClone(shot);
+  const prompt=JSON.parse(originalShotPrompt(shot,brief,false,nativeAudioDirection(plan,{language:'zh-CN',voiceover:false,soundEffects:false},COMPILED_ORIGINAL_EXECUTION_POLICY)));
+  assert.equal(prompt.audio.spokenScript,'');
+  assert.equal(prompt.audio.soundEffect,'');
+  assert.equal(prompt.audio.musicSuggestion,'');
+  assert.equal(prompt.visual,shot.visual);
+  assert.match(prompt.audio.background,/No music, sound effects or ambience/);
+  assert.deepEqual(shot,before);
+});
+
 test('new native tail reference allows an editorial staging change instead of demanding instant dressing', () => {
   const prompt = JSON.parse(originalShotPrompt(second, brief, true, nativeAudioDirection(plan)));
   assert.equal(prompt.scene, second.visual);

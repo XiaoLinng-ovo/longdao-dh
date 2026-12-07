@@ -12,6 +12,13 @@
 .creative-voiceover p { white-space:pre-wrap; line-height:1.8; overflow-wrap:anywhere; }
 .creative-output-actions { display:flex; flex-wrap:wrap; gap:8px; padding:16px 0; }
 .creative-output-actions button { display:inline-flex; align-items:center; gap:6px; }
+.creative-required-fact-editor { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; }
+.creative-workspace .creative-required-fact-editor textarea { box-sizing:border-box; width:100%; min-width:0; max-width:100%; min-height:86px; padding:10px 12px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; overflow-y:hidden; resize:vertical; }
+.creative-required-fact-editor > button { justify-self:start; }
+.creative-required-facts { margin:12px 0 0; padding:0; list-style:none; }
+.creative-required-facts li { display:flex; align-items:flex-start; gap:8px; min-width:0; margin-top:8px; }
+.creative-required-facts li > span { flex:1; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.creative-required-facts li > button { flex-shrink:0; }
 .creative-workspace .form-error small { display:block; overflow-wrap:anywhere; }
 @media(max-width:640px) { .creative-reference-media { gap:12px; } .creative-reference-media video, .creative-reference-media img { width:100px; height:150px; } }
 .batch-heading, .batch-toolbar, .batch-current, .batch-current-nav, .batch-selection, .batch-totals { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -168,3 +175,8 @@
 .product-fact-sources dd { margin: 0; overflow-wrap: anywhere; }
 .product-fact-sources .product-facts-actions { flex-wrap: wrap; }
 @media (max-width: 600px) { .product-facts-form { grid-template-columns: minmax(0, 1fr); } }
+.comprehensive-prompt-panel { margin: 16px 0; border-top: 1px solid #d8dde3; padding-top: 12px; }
+.comprehensive-prompt-panel summary { cursor: pointer; font-weight: 600; }
+.comprehensive-prompt-panel label { display: grid; gap: 8px; margin-top: 12px; }
+.comprehensive-prompt-panel textarea { width: 100%; min-width: 0; box-sizing: border-box; resize: vertical; line-height: 1.6; }
+.storyboard-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; max-height: 320px; overflow: auto; }

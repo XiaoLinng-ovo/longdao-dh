@@ -10,6 +10,19 @@ function api(): BrowserLoginApi {
     command: vi.fn().mockResolvedValue({ accepted: true }), cancel: vi.fn().mockResolvedValue(disconnected) };
 }
 
+it('reconnects a failed session inside the open dialog', async () => {
+  const client = api();
+  client.get = vi.fn().mockResolvedValue(waiting);
+  render(<BuyinBrowserLoginPanel role="platform_admin" kind="video" api={client} />);
+  await waitFor(() => expect(client.get).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: /^登录原视频$/ }));
+  expect(await screen.findByAltText('原视频登录页面')).toBeInTheDocument();
+  client.get = vi.fn().mockResolvedValue({ id: 'session-1', status: 'failed', busy: false, error: 'Browser closed' });
+  fireEvent.click(await screen.findByRole('button', { name: '重新连接' }));
+  await waitFor(() => expect(client.start).toHaveBeenCalledOnce());
+  expect(await screen.findByAltText('原视频登录页面')).toBeInTheDocument();
+});
+
 it.each(['tenant_admin', 'brand_operator', 'agency_operator'])('hides browser login and makes no request for %s', role => {
   const client = api();
   const { container } = render(<BuyinBrowserLoginPanel role={role} api={client} />);
@@ -42,4 +55,18 @@ it('removes the login screenshot and dialog on role demotion, including late sta
   await act(async () => { finish(waiting); });
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(screen.queryByAltText('百应登录页面')).not.toBeInTheDocument();
+});
+
+it('keeps an operation error visible across successful screenshot polls', async () => {
+  const client = api();
+  client.get = vi.fn().mockResolvedValue(waiting);
+  client.command = vi.fn().mockRejectedValue(new Error('Input rejected'));
+  render(<BuyinBrowserLoginPanel role="platform_admin" api={client} />);
+  await waitFor(() => expect(client.get).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: '登录百应' }));
+  fireEvent.click(await screen.findByRole('button', { name: '刷新二维码' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Input rejected');
+  const polls = vi.mocked(client.get).mock.calls.length;
+  await waitFor(() => expect(vi.mocked(client.get).mock.calls.length).toBeGreaterThan(polls));
+  expect(screen.getByRole('alert')).toHaveTextContent('Input rejected');
 });

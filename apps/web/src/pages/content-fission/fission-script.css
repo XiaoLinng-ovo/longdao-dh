@@ -80,3 +80,5 @@
   .app .fission-script-table table { min-width: 740px; }
   .app .fission-script-table td { padding: 10px; }
 }
+.app .fission-caption-time { display:block; font-size:12px; color:#65727b; font-variant-numeric:tabular-nums; }
+.app .fission-caption-notes { margin-top:8px; color:#65727b; overflow-wrap:anywhere; }

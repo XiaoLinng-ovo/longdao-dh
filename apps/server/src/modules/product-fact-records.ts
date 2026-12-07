@@ -30,7 +30,7 @@ export async function assertTaskProductFactsCurrent(client:PoolClient,workspaceI
   if(typeof fingerprint!=='string'||!task.product_id||!pack||pack.version!==1||pack.workspaceId!==workspaceId||pack.productId!==task.product_id||pack.fingerprint!==fingerprint||!snapshot.brief)
     throw new HttpError(409,'PRODUCT_FACT_SNAPSHOT_INVALID','商品事实快照不完整，已停止新镜头提交');
   const current=await loadProductFactPack(workspaceId,task.product_id,snapshot.brief,pack.skuKey,client);
-  requireProductFactPack(current);
+  if(task.parameters?.draftFirstVersion!==1)requireProductFactPack(current);
   if(current.fingerprint!==fingerprint)throw new HttpError(409,'PRODUCT_FACT_CHANGED','商品事实已变化，已停止新镜头提交；已付费镜头仍可取回');
 }
 

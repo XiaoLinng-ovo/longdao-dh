@@ -1361,4 +1361,4 @@ export type BuyinBrowserLogin = {
   error?: string;
 };
 
-export type BuyinBrowserLoginCommand = { type: 'refresh' } | { type: 'click'; x: number; y: number } | { type: 'drag'; x: number; y: number; endX: number; endY: number } | { type: 'text'; text: string };
+export type BuyinBrowserLoginCommand = { type: 'refresh' } | { type: 'pointer'; phase: 'down' | 'move' | 'up' | 'cancel'; x: number; y: number } | { type: 'click'; x: number; y: number } | { type: 'drag'; x: number; y: number; endX: number; endY: number } | { type: 'text'; text: string };

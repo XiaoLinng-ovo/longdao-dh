@@ -37,7 +37,7 @@ export function FissionStageActivity({ stage, state, loading = false, submitting
   const progress = measured.value;
   const label = phase === 'running' ? name + '中' : phase === 'queued' ? (state?.paused ? '已暂停，等待恢复派发' : '已排队，等待处理') :
     phase === 'submitting' ? '正在提交' + name : phase === 'failed' ? (durationReview ? '时长待核对，已有生成记录已保留' : processingOnly ? '镜头已生成，后期处理待完成' : completed ? '部分完成，存在失败任务' : name + '失败') :
-    phase === 'succeeded' ? degraded ? '参考资料不足，已按商品资料继续创作' : name + '已完成' : phase === 'awaiting-confirmation' ? '待确认必写卖点' : phase === 'blocked' ? name + '未执行' : '已停止';
+    phase === 'succeeded' ? degraded ? '参考资料不足，已按商品资料继续创作' : name + '已完成' : phase === 'awaiting-confirmation' ? '本次要求已保留，可继续创作' : phase === 'blocked' ? name + '未执行' : '已停止';
   const Icon = phase === 'running' || phase === 'submitting' ? LoaderCircle : phase === 'succeeded' ? CheckCircle2 : phase === 'failed' ? XCircle : Clock3;
   const showProgress = running || queued || done || phase === 'submitting' || progress !== null;
   const animating = !stale && (running || phase === 'submitting' || (queued && !state?.paused));

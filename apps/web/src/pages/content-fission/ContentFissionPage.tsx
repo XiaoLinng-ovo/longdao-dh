@@ -1,3 +1,4 @@
+import { normalizeReferenceAdaptation } from './reference-adaptation';
 import { useFailureState } from '../../app/useFailureFeedback';
 import { useOperationFeedback } from '../../components/useOperationFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
@@ -126,9 +127,12 @@ function normalizeStoryboard(value: unknown): StoryboardDetail | null {
       sellingPoint: asText(item.sellingPoint),
       durationSeconds: typeof item.durationSeconds === 'number' ? item.durationSeconds : undefined,
       videoPrompt: asText(item.videoPrompt),
+      ...(asRecord(item.shotPlan) ? { shotPlan: item.shotPlan as StoryboardShot['shotPlan'] } : {}),
       factIds: Array.isArray(item.factIds) ? item.factIds.filter((id): id is number => typeof id === 'number') : [],
     }));
   const detail: StoryboardDetail = {
+    ...(normalizeReferenceAdaptation(raw.referenceAdaptation) ? raw : {}),
+    referenceAdaptation: normalizeReferenceAdaptation(raw.referenceAdaptation),
     adaptation:asRecord(raw.adaptation)??undefined,
     title: asText(raw.title),
     creativeConcept: asText(raw.creativeConcept),

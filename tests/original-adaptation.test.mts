@@ -15,7 +15,7 @@ const method={hookPattern:'问题开头',pacing:'快速',demonstration:'特写',
 test('38s to 5s carries explicit budget and trusted duration, without forcing a long-form structure',()=>{
   const prompt=JSON.parse(originalPrompt('storyboard',{productBrief:brief,creativeMethod:method,durationSeconds:5,sourceDurationSeconds:38}).userPrompt);
   assert.equal(prompt.sourceDurationSeconds,38);assert.equal(prompt.contentBudget.maxShots,45);assert.equal(prompt.contentBudget.maxCoreObjectives,1);
-  assert.equal(prompt.contentBudget.speechSoftLimit,20);assert.match(prompt.adaptationInstruction,/一个核心表达/);
+  assert.equal(prompt.contentBudget.speechSoftLimit,20);assert.match(prompt.adaptationInstruction,/按用户意图聚焦核心表达/);
   const plan=validateOriginalPlan(raw,brief,'',[],5);requireContentAdaptation(plan,1,38);
   assert.deepEqual(plan.adaptation?.selectedFactIds,[1]);
 });

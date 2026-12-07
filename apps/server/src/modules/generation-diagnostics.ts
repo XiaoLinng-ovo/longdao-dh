@@ -5,6 +5,7 @@ import { ok } from '../types.js';
 import { appealSafeText as safe } from './generation-appeals.js';
 import { continuationBinding } from '../infrastructure/original-continuation.js';
 import { generationTaskTypes, taskStatuses } from './generation-state.js';
+import { structuredGenerationDiagnostics } from './structured-generation-diagnostics.js';
 
 const handlingStatuses = ['pending', 'processing', 'resolved', 'deferred'];
 const taskRevision = "md5(t.updated_at::text || ':' || t.status || ':' || t.retry_count::text)";
@@ -75,8 +76,24 @@ export async function registerGenerationDiagnosticRoutes(app: FastifyInstance) {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const row = (await client.query(`SELECT ${fields},t.retry_count AS "retryCount",t.provider_request_id AS "providerRequestId",
         t.parameters->>'transitionMode' AS "transitionMode",t.parameters->>'durationSeconds' AS "durationSeconds",
-        t.provider_result->'rawResponse'->'usage' AS usage ${joins} WHERE t.id=$1`, [request.params.id])).rows[0];
+        t.parameters->'creativeEfficiencyVersion' AS "creativeEfficiencyVersion",
+        t.parameters->'draftFirstVersion' AS "draftFirstVersion",
+        t.provider_result->'rawResponse'->'usage' AS usage,
+        jsonb_typeof(t.provider_result->'metadata'->'pendingStoryboard'->'plan')='object' AS "pendingScript",
+        t.provider_result->'metadata'->'auditFormatRecovery' AS "auditRecovery",
+        CASE WHEN jsonb_typeof(t.provider_result->'metadata'->'storyboardCheckpoint'->'variants')='array'
+          THEN jsonb_array_length(t.provider_result->'metadata'->'storyboardCheckpoint'->'variants') ELSE 0 END AS "completedScripts"
+        ${joins} WHERE t.id=$1`, [request.params.id])).rows[0];
       if (!row) throw new HttpError(404, 'TASK_NOT_FOUND');
+      const creativeReceipts = (await client.query(`SELECT variant_index AS variant,stage,status,error_code AS "errorCode",
+        result->'metadata'->'outputIssues' AS issues FROM generation_creative_requests
+        WHERE task_id=$1 AND workspace_id=$2 ORDER BY variant_index,stage,started_at,id`, [row.id,row.workspaceId])).rows;
+      const structuredGeneration = structuredGenerationDiagnostics(creativeReceipts, row.pendingScript === true, row.completedScripts, row.auditRecovery, { creativeEfficiencyVersion: row.creativeEfficiencyVersion, draftFirstVersion: row.draftFirstVersion });
+      delete row.pendingScript;
+      delete row.completedScripts;
+      delete row.auditRecovery;
+      delete row.creativeEfficiencyVersion;
+      delete row.draftFirstVersion;
       const shots = (await client.query(`SELECT s.variant_index AS variant,s.shot_index AS shot,s.provider_job_id AS "providerJobId",
         s.asset_id AS "assetId",a.status AS "assetStatus",a.deleted_at IS NOT NULL AS deleted,s.continuation_binding AS binding
         FROM fission_original_shots s LEFT JOIN assets a ON a.id=s.asset_id AND a.workspace_id=s.workspace_id
@@ -91,7 +108,7 @@ export async function registerGenerationDiagnosticRoutes(app: FastifyInstance) {
       const appeals = (await client.query('SELECT id,status FROM generation_appeals WHERE task_id=$1 ORDER BY updated_at DESC', [row.id])).rows;
       const usage = Object.fromEntries(['prompt_tokens','completion_tokens','total_tokens'].flatMap(key =>
         Number.isSafeInteger(row.usage?.[key]) && row.usage[key] >= 0 ? [[key, row.usage[key]]] : []));
-      return { ...present(row), usage,
+      return { ...present(row), usage, structuredGeneration,
         transitionMode: row.transitionMode === null ? 'cut' : ['tail-reference','cut'].includes(row.transitionMode) ? row.transitionMode : null,
         durationSeconds: Number.isFinite(Number(row.durationSeconds)) && Number(row.durationSeconds) > 0 ? Number(row.durationSeconds) : null,
         providerRequestId: safe(row.providerRequestId, 200), shots, events, appeals,

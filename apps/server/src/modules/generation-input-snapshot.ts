@@ -13,6 +13,7 @@ import { creationProductBrief, creationItemDraftSql } from './creation-product-b
 import { captureOutputQualityPolicy, type OutputQualityPolicy } from './output-quality-policy.js';
 import { originalPlanValues } from '../infrastructure/original-plan.js';
 import { isDeepStrictEqual } from 'node:util';
+import { validateStoryboardExecution } from '../infrastructure/storyboard-draft.js';
 
 type InputSnapshot = {
   version: 1;
@@ -60,7 +61,7 @@ export async function captureGenerationInput(client: PoolClient, workspaceId: st
   let productFactPack: InputSnapshot['productFactPack'];
   if(p.productFactPackFingerprint!==undefined&&input.productId) {
     const pack=await loadProductFactPack(workspaceId,input.productId,brief,typeof p.productSkuKey==='string'?p.productSkuKey:undefined,client);
-    requireProductFactPack(pack);
+    if(p.draftFirstVersion!==1)requireProductFactPack(pack);
     if(pack.fingerprint!==p.productFactPackFingerprint)throw new HttpError(409,'PRODUCT_FACT_CHANGED','商品事实已变化，未预留新的生成费用');
     productFactPack=pack;
   }
@@ -80,7 +81,7 @@ export async function captureGenerationInput(client: PoolClient, workspaceId: st
   }
   let outputQualityPolicy:OutputQualityPolicy|undefined;
   if (p.videoGenerationPlan !== undefined) {
-    const plans = originalPlanValues(p.confirmedStoryboard).map(value => validateOriginalPlan(value, brief, '', [], Number(p.durationSeconds), p.recreationOptions));
+    const plans = originalPlanValues(p.confirmedStoryboard).map(value => (p.draftFirstVersion===1?validateStoryboardExecution:validateOriginalPlan)(value, brief, '', [], Number(p.durationSeconds), p.recreationOptions));
     assertVideoGenerationPlan(p.videoGenerationPlan, plans, await storyboardVideoModel(workspaceId, client));
   }
   if(p.outputQualityPolicyVersion===1) {

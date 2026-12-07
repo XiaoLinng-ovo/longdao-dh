@@ -19,7 +19,6 @@ import { useOptionalAuthSession } from '../../features/auth/auth-session';
 import { useGlobalStore } from '../../app/providers/global-store';
 import './snapshot-review.css';
 import { watchSnapshotArchive } from '../../app/useSnapshotArchiveNotifications';
-import { BuyinConnectionPanel } from './BuyinConnectionPanel';
 import { BuyinBrowserLoginPanel } from './BuyinBrowserLoginPanel';
 import { BuyinVideoArchivePanel } from './BuyinVideoArchivePanel';
 import { BuyinCollectionToolbar, BuyinCollectionNotice } from './BuyinCollectionToolbar';
@@ -513,7 +512,6 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
       <button type="button" className={`product-selection-mode-button${selectionMode === 'creator' ? ' active' : ''}`} aria-pressed={selectionMode === 'creator'} data-testid="product.mode.creator" onClick={() => changeSelectionMode('creator')}>达人</button>
       <button type="button" className={`product-selection-mode-button${selectionMode === 'merchant' ? ' active' : ''}`} aria-pressed={selectionMode === 'merchant'} data-testid="product.mode.merchant" onClick={() => changeSelectionMode('merchant')}>商家</button>
     </div></div></div>
-      {auth?.status === 'authenticated' && ['platform_admin', 'tenant_admin'].includes(auth.session?.role ?? '') && <details className="buyin-official-connection"><summary>百应官方授权</summary><BuyinConnectionPanel key={scope} role={auth.session?.role} /></details>}
     </div>
     {canViewCollectionState && <BuyinCollectionToolbar status={collectionLabel} tone={collectionOverview?.latestRun?.status === 'failed' ? 'red' : collectionOverview?.latestRun?.status === 'partial' || collectionPaused ? 'yellow' : 'green'} progress={collectionOverview?.enabled && collectionOverview.canManage ? collectionProgressLabel(collectionOverview) : undefined}>
       <BuyinBrowserLoginPanel key={`browser-${scope}`} role={auth?.status === 'authenticated' ? auth.session?.role : null} />

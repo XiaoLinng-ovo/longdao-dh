@@ -1,16 +1,99 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { auditFissionFacts, fissionImageEvidence } from '../apps/server/src/infrastructure/fission-facts.ts';
+import { auditFissionFacts, fissionImageEvidence, requiredFactsContext, requiredFactsInstruction } from '../apps/server/src/infrastructure/fission-facts.ts';
 import type { AiGenerateInput, AiProvider } from '../apps/server/src/infrastructure/ai-providers/types.ts';
 import type { OriginalPlan } from '../apps/server/src/infrastructure/original-plan.ts';
 import { originalPrompt, validateOriginalPlan } from '../apps/server/src/infrastructure/original-plan.ts';
 import { marketingClaimPolicy } from '../apps/server/src/infrastructure/marketing-claims.ts';
+import { storyboardDeliveryReview, storyboardDeliveryPolicy } from '../apps/server/src/infrastructure/storyboard-delivery-review.ts';
+import { defaultRecreationOptions } from '../apps/server/src/infrastructure/recreation-options.ts';
 
 const evidence = fissionImageEvidence([{ bytes: Buffer.from('test image'), mimeType: 'image/jpeg' }]);
 const input = {taskId:'t',workspaceId:'w',taskType:'storyboard',provider:'fixture',model:'fixture',inputReferences:{}};
 const brief = {name:'条纹毛衣',appearance:'条纹撞色圆领',facts:['绵羊毛'],imageAssetIds:[],prohibitedClaims:''};
 const plan = {shots:[{visual:'固定镜头',videoPrompt:'粉色与深棕色条纹，在窗前展示',voiceover:'绵羊毛'}]} as OriginalPlan;
 const ok = {approved:true,issues:[]};
+
+test('disabled effects are resolved for audit without changing the saved script or hiding factual claims', async () => {
+  const settings = defaultRecreationOptions({durationSeconds:5,size:'720x1280'});
+  const candidate = {...plan, musicSuggestion:'舒缓音乐', claimWarnings:['旧音效设置不一致'], shots:[{...plan.shots[0],
+    soundEffect:'展开放下被角时轻微布料摩擦声', music:'轻音乐',
+    shotPlan:{soundDesign:{music:'轻音乐',effects:['布料摩擦声']},voiceover:'绵羊毛'} as any}]};
+  const before = structuredClone(candidate), requests: AiGenerateInput[] = [];
+  const reviewed = await auditFissionFacts(provider([ok],requests),input,brief,candidate,[],evidence,{deliverySettings:settings});
+  const payload = JSON.parse(String(requests[0].parameters.userPrompt));
+  assert.equal(payload.deliverySettings.soundEffects,false,'confirmation-only audits must receive settings too');
+  assert.equal(payload.deliveryExecution.soundEffectsEnabled,false);
+  assert.equal(payload.plan.shots[0].soundEffect,'无');
+  assert.deepEqual(payload.plan.shots[0].shotPlan.soundDesign,{music:'',effects:[]});
+  assert.equal(payload.plan.musicSuggestion,'');
+  assert.equal(payload.plan.claimWarnings,undefined,'historical review suggestions are not evidence for a fresh review');
+  assert.equal(payload.plan.shots[0].voiceover,candidate.shots[0].voiceover);
+  assert.equal(payload.plan.shots[0].visual,candidate.shots[0].visual);
+  assert.ok(String(requests[0].parameters.systemPrompt).includes(storyboardDeliveryPolicy));
+  assert.deepEqual(candidate,before);
+  assert.deepEqual(reviewed.shots,candidate.shots);
+  assert.equal(reviewed.claimWarnings,undefined,'fresh approval clears historical reminders');
+});
+
+test('enabled effects and legacy scripts retain their original audit content', () => {
+  const candidate = {...plan,shots:[{...plan.shots[0],soundEffect:'摩擦声'}]};
+  const settings = {...defaultRecreationOptions({durationSeconds:5,size:'720x1280'}),soundEffects:true};
+  assert.deepEqual(storyboardDeliveryReview(candidate,settings).plan,candidate);
+  assert.deepEqual(storyboardDeliveryReview(candidate).plan,candidate);
+});
+
+test('disabled voiceover does not erase unsupported claims from fact review', async () => {
+  const settings = {...defaultRecreationOptions({durationSeconds:5,size:'720x1280'}),voiceover:false};
+  const candidate = {...plan,shots:[{...plan.shots[0],voiceover:'保证瘦十斤',subtitle:'保证瘦十斤'}]};
+  const requests: AiGenerateInput[] = [];
+  await assert.rejects(auditFissionFacts(provider([{approved:false,issues:['无依据的效果保证']}],requests),input,brief,candidate,[],evidence,{deliverySettings:settings}),{code:'FISSION_FACT_CHECK_FAILED'});
+  const payload=JSON.parse(String(requests[0].parameters.userPrompt));
+  assert.equal(payload.deliveryExecution.voiceoverEnabled,false);
+  assert.equal(payload.plan.shots[0].subtitle,'保证瘦十斤');
+  assert.equal(payload.plan.shots[0].voiceover,'保证瘦十斤');
+});
+
+test('storyboard generation receives execution settings before it writes audio suggestions', () => {
+  const settings=defaultRecreationOptions({durationSeconds:5,size:'720x1280'});
+  const method={hookPattern:'展示',pacing:'慢',demonstration:'细节',conversion:'展示',reusableTechniques:['特写'],avoidCopying:['身份']};
+  const prompt=originalPrompt('storyboard',{productBrief:brief,creativeMethod:method,durationSeconds:5,recreationOptions:settings});
+  const payload=JSON.parse(prompt.userPrompt);
+  assert.equal(payload.videoGeneration.deliveryExecution.soundEffectsEnabled,false);
+  assert.equal(payload.videoGeneration.deliveryExecution.policy,storyboardDeliveryPolicy);
+});
+
+test('raw user requirements are carried separately from verified facts in generation and audit', async () => {
+  const method={hookPattern:'问题',pacing:'快',demonstration:'细节',conversion:'展示',reusableTechniques:['特写'],avoidCopying:['身份']};
+  for (const required of [['防臭、舒适、透气、不掉跟'],['防臭','舒适','透气','不掉跟'],['穿着舒适，手部演示后展示上身'],['Comfortable / breathable'],['价格9.9元，容量500ml']]) {
+    const original=structuredClone(brief);
+    const prompt=originalPrompt('storyboard',{productBrief:brief,creativeMethod:method,durationSeconds:5,requiredFacts:required});
+    const context=requiredFactsContext(required);
+    const data=JSON.parse(prompt.userPrompt);
+    assert.deepEqual(data.requiredFacts,required);
+    assert.deepEqual(data.generationRequirements,context);
+    assert.deepEqual(data.product.facts,brief.facts.map((fact,index)=>({id:index+1,fact})));
+    const requests:AiGenerateInput[]=[];
+    await auditFissionFacts(provider([ok],requests),input,brief,plan,required,evidence);
+    const audit=JSON.parse(String(requests[0].parameters.userPrompt));
+    assert.deepEqual(audit.generationRequirements,context);
+    assert.deepEqual(audit.facts,brief.facts);
+    assert.equal(context.verifiedProductFacts,false);
+    assert.ok(String(requests[0].parameters.systemPrompt).includes(requiredFactsInstruction));
+    assert.deepEqual(brief,original);
+  }
+});
+
+test('required ordinary benefits remain reminders but missing, conflicting and unsupported objective requirements still reject', async () => {
+  const required=['防臭、舒适、透气、不掉跟'];
+  const warning='第1镜头口播“防臭”可补充商品说明核实';
+  const reviewed=await auditFissionFacts(provider([{...ok,warnings:[warning]}]),input,brief,plan,required,evidence);
+  assert.ok(reviewed.claimWarnings?.includes(warning));
+  assert.ok(reviewed.claimWarnings?.some(text=>text.startsWith('卖点核对提示')));
+  for (const issue of ['遗漏用户要求“不掉跟”','100%羊毛与已确认材质冲突','价格9.9元无已确认依据','违反用户禁止表述']) {
+    await assert.rejects(()=>auditFissionFacts(provider([{approved:false,issues:[issue]}]),input,brief,plan,required,evidence),{code:'FISSION_FACT_CHECK_FAILED'});
+  }
+});
 const provider = (responses: unknown[], received: AiGenerateInput[] = []): AiProvider => ({
   name:'fixture',capabilities:{taskTypes:['storyboard']},async generate(request){
     received.push(request);
@@ -29,8 +112,33 @@ test('creative audit requires per-dimension conclusions grounded in actual scrip
   for(const bad of [undefined,{...creativeReview,hook:{passed:true,reason:'合格',evidence:['不存在的原句']}}]) {
     await assert.rejects(()=>auditFissionFacts(provider([{...ok,creativeReview:bad}]),input,brief,plan,[],evidence,{creativeReview:true}),{code:'FISSION_FACT_CHECK_UNAVAILABLE'});
   }
-  await assert.rejects(()=>auditFissionFacts(provider([{...ok,creativeReview:{...creativeReview,spokenNaturalness:{passed:false,reason:'口语机械需具体改写',evidence:['绵羊毛']}}}]),
-    input,brief,plan,[],evidence,{creativeReview:true}),{code:'FISSION_FACT_CHECK_FAILED'});
+  const suggested = await auditFissionFacts(provider([{...ok,creativeReview:{...creativeReview,spokenNaturalness:{passed:false,reason:'口语机械需具体改写',evidence:['绵羊毛']}}}]),
+    input,brief,plan,[],evidence,{creativeReview:true});
+  assert.deepEqual(suggested.claimWarnings, ['创意建议：口语机械需具体改写']);
+  assert.deepEqual(suggested.shots, plan.shots);
+});
+
+test('creative audit accepts decoded script quotes without another model request or rewriting', async () => {
+  const dimensions=['hook','benefitConnection','demonstration','spokenNaturalness','rhythm','platformFit','distinctness'];
+  for (const voiceover of ['床一铺好，卧室氛围就来了。\n这一整套，越看越喜欢。', '他说"这一套好看"', 'first\tsecond', 'C:\\clips\\new', 'first\r\nsecond']) {
+    const candidate={...plan,shots:[{...plan.shots[0],voiceover}]};
+    const before=structuredClone(candidate), requests:AiGenerateInput[]=[];
+    const creativeReview=Object.fromEntries(dimensions.map(key=>[key,{passed:true,reason:'原文证据',evidence:[voiceover.replace(/\r\n/g,'\n')]}]));
+    const reviewed=await auditFissionFacts(provider([{...ok,creativeReview}],requests),input,brief,candidate,[],evidence,{creativeReview:true});
+    assert.deepEqual(reviewed,candidate);
+    assert.deepEqual(candidate,before);
+    assert.equal(requests.length,1);
+  }
+});
+
+test('creative audit rejects malformed dimensions, metadata and cross-field evidence', async () => {
+  const dimensions=['hook','benefitConnection','demonstration','spokenNaturalness','rhythm','platformFit','distinctness'];
+  const creativeReview=Object.fromEntries(dimensions.map(key=>[key,{passed:true,reason:'原文证据',evidence:['绵羊毛']}]));
+  const candidate={...plan,claimWarnings:['旧审核自述'],referenceAdaptation:{review:{reason:'审核自引'}}} as unknown as OriginalPlan;
+  for(const bad of [undefined, {passed:'true',reason:'结论无效',evidence:['绵羊毛']}, {passed:true,reason:'',evidence:['绵羊毛']},
+    ...[[], [''], ['不存在'], ['旧审核自述'], ['审核自引'], ['voiceover'], ['固定镜头粉色与深棕色条纹'], Array(6).fill('绵羊毛')].map(evidence=>({passed:true,reason:'证据无效',evidence}))]) {
+    await assert.rejects(auditFissionFacts(provider([{...ok,creativeReview:{...creativeReview,hook:bad}}]),input,brief,candidate,[],evidence,{creativeReview:true}),{code:'FISSION_FACT_CHECK_UNAVAILABLE'});
+  }
 });
 
 test('low impact uncertain visual phrasing is changed locally and must pass another image-based audit', async () => {
@@ -43,6 +151,20 @@ test('low impact uncertain visual phrasing is changed locally and must pass anot
   assert.equal(requests.length,2);
   assert.ok(requests.every(request=>request.parameters.visualFrames===evidence.visualFrames));
   await assert.rejects(() => auditFissionFacts(provider([adjustment,{approved:false,issues:['材质未经确认']}]),input,brief,plan,[],evidence,{allowVisualAdjustment:true}),{code:'FISSION_FACT_CHECK_FAILED'});
+});
+
+test('audit and appearance re-audit retain creative instructions without turning style into a hard gate', async () => {
+  const requests: AiGenerateInput[] = [];
+  const creativeInstructions = { system: '电影感棚拍', user: '固定机位，慢动作，不要快剪' };
+  const adjustment = { approved: false, issues: [], visualAdjustments: [{ shotIndex: 1, field: 'videoPrompt', phrase: '粉色与深棕色条纹' }] };
+  await auditFissionFacts(provider([adjustment, ok], requests), input, brief, plan, [], evidence, { allowVisualAdjustment: true, creativeInstructions });
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    assert.deepEqual(JSON.parse(String(request.parameters.userPrompt)).creativeInstructions, creativeInstructions);
+    assert.doesNotMatch(String(request.parameters.systemPrompt), /禁止慢动作|每2-3秒必须/);
+    assert.match(String(request.parameters.systemPrompt), /不能因用户明确选择静态展示、固定机位、慢节奏/);
+    assert.match(String(request.parameters.systemPrompt), /默认新创作仍须满足表现力规则/);
+  }
 });
 
 test('claims are blocked and audit cannot silently revise voiceover or manual edits', async () => {

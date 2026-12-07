@@ -25,6 +25,8 @@ test(process.env.FISSION_INTAKE_BROWSER==='1'?'first MP4 upload at '+(process.en
   skip:!process.env.DATABASE_URL,timeout:300000,
 },async t=>{
   const dispose=await billingTestDatabase(),redis=process.env.REDIS_URL;delete process.env.REDIS_URL;
+  // This fixture covers saved legacy scripts, not reference-adaptation responses.
+  const adaptation=process.env.REFERENCE_ADAPTATION_ENABLED;process.env.REFERENCE_ADAPTATION_ENABLED='false';
   const storage=getObjectStorage(),saved={createUploadUrl:storage.createUploadUrl,inspectObject:storage.inspectObject,putObject:storage.putObject,readObject:storage.readObject,openObject:storage.openObject,checkObject:storage.checkObject,headObject:storage.headObject,isConfigured:storage.isConfigured,ensureBucket:storage.ensureBucket,deleteObject:storage.deleteObject};
   const objects=new Map<string,Buffer>();
   storage.checkObject=async(_bucket,key)=>objects.has(key);
@@ -229,10 +231,14 @@ test(process.env.FISSION_INTAKE_BROWSER==='1'?'first MP4 upload at '+(process.en
     const other=batch.items[1];
     await call('PUT',path+'/items/'+other.id+'/product-brief',{...other.draft.productBrief,expectedRevision:other.draft.productBrief.revision});
     batch=await call('GET',path);assert.ok(batch.items.every((i:any)=>!i.storyboardToken));
+    const userRequirements=['防臭、舒适、透气、不掉跟','穿着舒适，手部演示后展示上身'];
+    batch=await call('PATCH',path+'/items/'+batch.items[0].id,{revision:batch.items[0].revision,draft:{requiredFacts:userRequirements}});
+    await query("UPDATE generation_tasks SET status='failed',error_code='FISSION_REQUIRED_FACT_MISSING',error_message='legacy exact match failure' WHERE id=(SELECT task_id FROM fission_batch_tasks WHERE item_id=$1 AND stage='storyboard' ORDER BY revision DESC LIMIT 1)",[batch.items[0].id]);
     const refreshed=await call('POST',path+'/plan',{stage:'create',itemIds:batch.items.map((i:any)=>i.id),requestKey:randomUUID()});
     assert.equal(refreshed.specs.length,2);
     await call('POST',path+'/commit',{operationId:refreshed.operationId});batch=await drain();
     assert.equal(chats,6);assert.ok(batch.items.every((i:any)=>i.storyboardToken),'revised facts create fresh valid scripts, not stale appends');
+    assert.deepEqual(batch.items[0].draft.requiredFacts,userRequirements);
     await t.test('saved visual edits cannot execute stale beats and explicit beat edits resolve the draft without provider calls',async()=>{
       const item=batch.items[0],output=structuredClone(item.draft.storyboardOutput),initialCreates=creates,initialChats=chats;
       const plan=output.variants?.[0]??output;plan.shots[0].visual='Close the cup lid';
@@ -377,5 +383,6 @@ test(process.env.FISSION_INTAKE_BROWSER==='1'?'first MP4 upload at '+(process.en
   }finally{
     globalThis.fetch=originalFetch;await app.close();mock.closeAllConnections();await new Promise<void>(r=>mock.close(()=>r()));Object.assign(storage,saved);await dispose();rmSync(fixtureDir,{recursive:true,force:true});
     if(redis===undefined)delete process.env.REDIS_URL;else process.env.REDIS_URL=redis;
+    if(adaptation===undefined)delete process.env.REFERENCE_ADAPTATION_ENABLED;else process.env.REFERENCE_ADAPTATION_ENABLED=adaptation;
   }
 });

@@ -10,30 +10,35 @@ import { buyinRuntimePath } from '../infrastructure/project-root.js';
 import { ok } from '../types.js';
 
 type LoginState = 'starting' | 'waiting' | 'ready' | 'failed';
-type Command = { type: 'refresh' } | { type: 'challenge'; videoId: string } | { type: 'click'; x: number; y: number } | { type: 'drag'; x: number; y: number; endX: number; endY: number } | { type: 'text'; text: string };
-type Message = { type: string; endpoint?: string; status?: string; image?: string; width?: number; height?: number };
-type Driver = { send(command: Command | { type: 'close' }): void; close(): Promise<void> };
+type Command = { type: 'pointer'; phase: 'down' | 'move' | 'up' | 'cancel'; x: number; y: number } | { type: 'refresh' } | { type: 'challenge'; videoId: string } | { type: 'click'; x: number; y: number } | { type: 'drag'; x: number; y: number; endX: number; endY: number } | { type: 'text'; text: string };
+type Message = { type: string; code?: string; requestId?: string; endpoint?: string; status?: string; image?: string; width?: number; height?: number };
+type Driver = { send(command: Command | { type: 'close' }): void | Promise<void>; close(): Promise<void> };
 export type BrowserLoginView = { id: string; status: LoginState | 'disconnected'; busy: boolean; expiresAt?: string; image?: string; width?: number; height?: number; error?: string };
 type Session = {
   id: string; workspaceId: string; actorId: string; state: LoginState; endpoint?: string;
   image?: string; width?: number; height?: number; busy: boolean; expires: number;
-  driver?: Driver; opening?: Promise<void>; error?: string; lastCommand: number;
+  driver?: Driver; opening?: Promise<void>; error?: string; lastCommand: number; pointerDown?: boolean; lastMove?: number; pointerStarts?: number[];
 };
 
-async function startDriver(onMessage: (message: Message) => void, onExit: () => void, site: 'buyin' | 'douyin' = 'buyin'): Promise<Driver> {
+export async function startDriver(onMessage: (message: Message) => void, onExit: () => void, site: 'buyin' | 'douyin' = 'buyin', scriptPath = join(buyinRuntimePath(), 'scripts', 'buyin-browser-login.py')): Promise<Driver> {
   const profile = await mkdtemp(join(tmpdir(), 'longdao-buyin-login-'));
   let child: ChildProcessWithoutNullStreams;
   try {
     child = spawn(process.env.BUYIN_COLLECTOR_PYTHON?.trim() || (process.platform === 'win32' ? 'py' : 'python3'),
-      [join(buyinRuntimePath(), 'scripts', 'buyin-browser-login.py'), '--profile', profile, '--site', site],
+      [scriptPath, '--profile', profile, '--site', site],
       { windowsHide: true, shell: false, detached: process.platform !== 'win32', env: { ...process.env, PYTHONUTF8: '1' } });
   } catch (error) {
     await rm(profile, { recursive: true, force: true });
     throw error;
   }
   let settled = false;
+  const pending = new Map<string, { finish(error?: Error): void }>();
   const closed = new Promise<void>(resolve => {
-    const finish = () => { if (!settled) { settled = true; onExit(); resolve(); } };
+    const finish = () => { if (!settled) {
+      settled = true;
+      for (const request of pending.values()) request.finish(new Error('远程浏览器已关闭，请重新打开登录会话'));
+      onExit(); resolve();
+    } };
     child.once('error', finish);
     child.once('close', finish);
   });
@@ -48,10 +53,34 @@ async function startDriver(onMessage: (message: Message) => void, onExit: () => 
     }
   });
   const lines = createInterface({ input: child.stdout });
-  lines.on('line', line => { try { onMessage(JSON.parse(line)); } catch { child.kill(); } });
+  lines.on('line', line => { try {
+    const message: Message = JSON.parse(line);
+    if (message.requestId && /^(interaction_ok|interaction_error)$/.test(message.type)) {
+      pending.get(message.requestId)?.finish(message.type === 'interaction_error'
+        ? new Error('远程浏览器未执行操作，请重试或重新打开登录会话') : undefined);
+    } else onMessage(message);
+  } catch { child.kill(); } });
   let closing: Promise<void> | undefined;
-  return {
-    send(command) { if (!settled) child.stdin.write(JSON.stringify(command) + '\n'); },
+  const driver: Driver = {
+    send(command) {
+      if (settled || closing) throw new Error('远程浏览器已关闭，请重新打开登录会话');
+      if (command.type !== 'pointer') { child.stdin.write(JSON.stringify(command) + '\n'); return; }
+      const requestId = randomUUID();
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.get(requestId)?.finish(new Error('远程浏览器响应较慢，已取消本次操作，请稍后重试'));
+          // Preserve verification progress; release queued input once the driver resumes.
+          if (!settled && !closing) child.stdin.write(JSON.stringify({ type: 'pointer', phase: 'cancel', x: 0, y: 0 }) + '\n');
+        }, 4000);
+        pending.set(requestId, { finish(error) {
+          clearTimeout(timer); pending.delete(requestId);
+          if (error) reject(error); else resolve();
+        } });
+        child.stdin.write(JSON.stringify({ ...command, requestId, expiresAt: Date.now() + 4000 }) + '\n', error => {
+          if (error) pending.get(requestId)?.finish(new Error('远程浏览器输入连接已断开'));
+        });
+      });
+    },
     close() {
       return closing ??= (async () => {
         if (!settled) child.stdin.end(JSON.stringify({ type: 'close' }) + '\n');
@@ -72,6 +101,7 @@ async function startDriver(onMessage: (message: Message) => void, onExit: () => 
       })();
     },
   };
+  return driver;
 }
 
 export class BuyinBrowserLogins {
@@ -128,9 +158,22 @@ export class BuyinBrowserLogins {
       if (message.type === 'state' && message.status === 'ready' && session.endpoint) {
         session.state = 'ready'; session.image = undefined; session.expires = this.now() + 60 * 60_000;
       }
-      if (message.type === 'error') { session.state = 'failed'; session.image = undefined; session.error = '登录浏览器不可用，请重试；若持续失败，请联系运维检查 Chrome 和采集环境'; }
+      if (message.type === 'error') {
+        const reasons: Record<string, string> = {
+          BUYIN_LOGIN_PAGE_UNAVAILABLE: '抖音或百应登录页加载失败，请重新连接',
+          BUYIN_LOGIN_HOST_UNSUPPORTED: '登录页跳转到了尚未支持的地址，请联系运维检查登录跳转',
+          BUYIN_LOGIN_BROWSER_CLOSED: '登录浏览器窗口已关闭，请重新连接',
+        };
+        session.state = 'failed'; session.image = undefined;
+        session.error = reasons[message.code ?? ''] ?? '登录浏览器不可用，请重新连接；若持续失败，请联系运维检查 Chrome 和采集环境';
+      }
+      if (message.type === 'interaction_error') {
+        session.pointerDown = false;
+        session.error = '远程操作执行失败，请重新操作；若持续失败，请重新打开登录会话';
+      }
+      if (message.type === 'interaction_ok') session.error = undefined;
     }, () => {
-      if (this.sessions.get(key) === session) { session.state = 'failed'; session.image = undefined; session.error = '登录会话已关闭，请重新扫码'; }
+      if (this.sessions.get(key) === session) { session.state = 'failed'; session.image = undefined; session.error ??= '登录会话已关闭，请重新连接'; }
     }).then(driver => { session.driver = driver; }).catch(() => {
       session.state = 'failed'; session.error = '无法启动登录浏览器，请检查服务器浏览器环境';
     });
@@ -140,7 +183,49 @@ export class BuyinBrowserLogins {
     await this.sweep();
     const session = this.sessions.get(this.key(workspaceId, actorId));
     if (!session || session.id !== id) throw new HttpError(409, 'BUYIN_LOGIN_CHANGED', '登录会话已变化，请重新打开');
+    if (!session.driver) throw new HttpError(409, 'BUYIN_LOGIN_NOT_WAITING', '登录浏览器尚未就绪');
+    const sendPointer = async (value: Extract<Command, { type: 'pointer' }>) => {
+      try {
+        await session.driver!.send(value);
+        session.error = undefined;
+      } catch (error) {
+        session.pointerDown = false;
+        session.error = error instanceof Error ? error.message : '远程操作执行失败';
+        throw new HttpError(503, 'BUYIN_LOGIN_INPUT_FAILED', session.error);
+      }
+    };
+    // Releasing input must remain possible even after a state transition.
+    if (command.type === 'pointer' && (command.phase === 'up' || command.phase === 'cancel')) {
+      session.pointerDown = false;
+      await sendPointer(command);
+      return { accepted: true };
+    }
     if (session.busy || session.state !== 'waiting') throw new HttpError(409, 'BUYIN_LOGIN_NOT_WAITING', '当前登录会话不可操作');
+    if (command.type === 'pointer') {
+      if (command.phase === 'move') {
+        if (!session.pointerDown) throw new HttpError(409, 'BUYIN_LOGIN_POINTER_RELEASED', '远程拖动已结束，请重新按下');
+        // Drop excess intermediate moves without cancelling the held gesture.
+        // The unthrottled up command always supplies the final coordinates.
+        if (this.now() - (session.lastMove ?? -Infinity) < 20) return { accepted: true };
+        session.lastMove = this.now();
+      } else {
+        const now = this.now();
+        session.pointerStarts = (session.pointerStarts ?? []).filter(start => now - start < 1000);
+        if (session.pointerStarts.length >= 20) throw new HttpError(429, 'BUYIN_LOGIN_RATE_LIMIT', '操作过快，请稍后重试');
+        session.pointerStarts.push(now);
+        // A lost browser pointer-up must not permanently lock the next gesture.
+        if (session.pointerDown) {
+          session.pointerDown = false;
+          await sendPointer({ type: 'pointer', phase: 'cancel', x: 0, y: 0 });
+        }
+        session.lastCommand = now;
+        session.lastMove = undefined;
+        session.pointerDown = true;
+      }
+      await sendPointer(command);
+      return { accepted: true };
+    }
+    if (session.pointerDown) throw new HttpError(409, 'BUYIN_LOGIN_POINTER_ACTIVE', '请先结束当前拖动');
     if (this.now() - session.lastCommand < 250) throw new HttpError(429, 'BUYIN_LOGIN_RATE_LIMIT', '操作过快，请稍后重试');
     session.lastCommand = this.now();
     session.driver?.send(command);
@@ -200,11 +285,14 @@ export async function registerBuyinBrowserLoginRoutes(app: FastifyInstance, mana
     return ok(request, await manager.start(user.workspaceId, user.id));
   });
   app.post<{ Body: Command & { id: string } }>(`${prefix}/command`, {
+    // Fastify removes additional properties while trying each oneOf branch.
+    // propertyNames rejects unknown fields without deleting another branch's input.
     schema: { body: { oneOf: [
-      { type: 'object', additionalProperties: false, required: ['id', 'type'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'refresh' } } },
-      { type: 'object', additionalProperties: false, required: ['id', 'type', 'x', 'y'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'click' }, x: { type: 'number', minimum: 0, exclusiveMaximum: 1440 }, y: { type: 'number', minimum: 0, exclusiveMaximum: 900 } } },
-      { type: 'object', additionalProperties: false, required: ['id', 'type', 'text'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'text' }, text: { type: 'string', minLength: 1, maxLength: 128 } } },
-      { type: 'object', additionalProperties: false, required: ['id', 'type', 'x', 'y', 'endX', 'endY'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'drag' }, x: { type: 'number', minimum: 0, exclusiveMaximum: 1440 }, y: { type: 'number', minimum: 0, exclusiveMaximum: 900 }, endX: { type: 'number', minimum: 0, exclusiveMaximum: 1440 }, endY: { type: 'number', minimum: 0, exclusiveMaximum: 900 } } },
+      { type: 'object', propertyNames: { enum: ['id', 'type', 'phase', 'x', 'y'] }, required: ['id', 'type', 'phase', 'x', 'y'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'pointer' }, phase: { enum: ['down', 'move', 'up', 'cancel'] }, x: { type: 'number', minimum: 0, exclusiveMaximum: 1440 }, y: { type: 'number', minimum: 0, exclusiveMaximum: 900 } } },
+      { type: 'object', propertyNames: { enum: ['id', 'type'] }, required: ['id', 'type'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'refresh' } } },
+      { type: 'object', propertyNames: { enum: ['id', 'type', 'x', 'y'] }, required: ['id', 'type', 'x', 'y'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'click' }, x: { type: 'number', minimum: 0, exclusiveMaximum: 1440 }, y: { type: 'number', minimum: 0, exclusiveMaximum: 900 } } },
+      { type: 'object', propertyNames: { enum: ['id', 'type', 'text'] }, required: ['id', 'type', 'text'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'text' }, text: { type: 'string', minLength: 1, maxLength: 128 } } },
+      { type: 'object', propertyNames: { enum: ['id', 'type', 'x', 'y', 'endX', 'endY'] }, required: ['id', 'type', 'x', 'y', 'endX', 'endY'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'drag' }, x: { type: 'number', minimum: 0, exclusiveMaximum: 1440 }, y: { type: 'number', minimum: 0, exclusiveMaximum: 900 }, endX: { type: 'number', minimum: 0, exclusiveMaximum: 1440 }, endY: { type: 'number', minimum: 0, exclusiveMaximum: 900 } } },
     ] } },
   }, async (request, reply) => {
     const user = await workspaceUser(request, ['platform_admin']);

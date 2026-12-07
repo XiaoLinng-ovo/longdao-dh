@@ -140,8 +140,10 @@ export async function renderOriginalScenes(input:{shots:OriginalShot[];mediaTimi
       const videoFrames=timing.frameTiming.endFrame-timing.frameTiming.startFrame,duration=videoFrames/ORIGINAL_FRAME_RATE;
       const audioFilter=timing.speechTiming.tempo>1?`atempo=${timing.speechTiming.tempo},apad`:'apad';
       await input.onStage?.(`镜头 ${index+1}/${input.shots.length}：${voiced?'合成配音与字幕':'合成无配音字幕'}`);
-      const savedCaptions=input.nativeAudio?savedNativeCaptions(shot,duration,nativeWarnings.some(w=>w.stage==='transcription')?undefined:nativeTranscript):undefined;
-      const captions=savedCaptions??[{voiceover:shot.subtitle||shot.voiceover,outputStartSeconds:0,outputEndSeconds:voiced?duration-timing.speechTiming.trailingPaddingSeconds:duration}];
+      const savedCaptions=savedNativeCaptions(shot,input.nativeAudio?duration:voiced?duration-timing.speechTiming.trailingPaddingSeconds:duration,
+        input.nativeAudio&&!nativeWarnings.some(w=>w.stage==='transcription')?nativeTranscript:undefined,
+        input.shots.slice(0,index).reduce((sum,item)=>sum+item.durationSeconds,0));
+      const captions=savedCaptions;
       await writeFile(join(dir,`captions-${index}.ass`),remixSubtitles(captions,options?{width:w,height:h,shortVideo:options.targetPlatform!=='general'&&options.targetPlatform!=='youtube'}:undefined),'utf8');
       const nativePadding=nativeTiming?`,tpad=start_mode=clone:start_duration=${nativeTiming.leadingVideoSeconds}:stop_mode=clone:stop_duration=${nativeTiming.trailingVideoSeconds+1/ORIGINAL_FRAME_RATE}`:'';
       const fit=`setpts=${input.nativeAudio?'PTS-STARTPTS':String(duration/media!.duration)+'*(PTS-STARTPTS)'}${nativePadding},scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24`;

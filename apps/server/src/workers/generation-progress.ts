@@ -59,3 +59,10 @@ export function referenceAnalysisProgress(stage: 'reading' | 'transcribing' | 'p
   const completed = { reading: 0, transcribing: 1, proofreading: 2, matching: 3, analyzing: transcribeAudio ? 3 : 1, saving: transcribeAudio ? 4 : 2 };
   return { kind: 'units', stage: names[stage], completed: completed[stage], total: transcribeAudio ? 5 : 3, unit: '步' };
 }
+
+export function storyboardProgress(variant: number, count: number, phase: 'concept' | 'script' | 'audit' | 'checked', stage?: string): MeasuredProgress {
+  if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(variant) || variant < 1 || variant > count) throw new Error('Invalid storyboard progress counters');
+  const offsets = { concept: 0, script: 1, audit: 2, checked: 3 };
+  const names = { concept: '正在构思创意方案', script: '正在生成完整脚本', audit: '正在核对成稿商品事实', checked: '已完成脚本核对' };
+  return { kind: 'units', stage: stage ?? `第 ${variant}/${count} 版：${names[phase]}`, completed: (variant - 1) * 3 + offsets[phase], total: count * 3 + 1, unit: '步' };
+}

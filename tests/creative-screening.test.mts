@@ -39,12 +39,18 @@ test('new creative policy generates three short ideas once then expands only the
   const input={workspaceId:'workspace',taskId:'task',taskType:'storyboard',provider:'fixture',model:'fixture',inputReferences:{},parameters};
   let ideas=0,scripts=0,saved:unknown;
   const provider={name:'fixture',capabilities:{taskTypes:['storyboard','creative-screening']},generate:async request=>{
+    const data=JSON.parse(request.parameters.userPrompt);
+    assert.deepEqual(data.generationRequirements.requirements,['防臭、舒适、透气、不掉跟']);
+    assert.equal(data.generationRequirements.verifiedProductFacts,false);
+    assert.deepEqual(data.product.facts,[{id:1,fact:'500ml'}]);
+    if(request.taskType==='creative-screening')assert.match(request.parameters.systemPrompt,/不按字面相等/);
     if(request.taskType==='creative-screening'){ideas++;return{status:'succeeded' as const,outputReferences:{structured:{concepts}}};}
     scripts++;assert.equal(JSON.parse(request.parameters.userPrompt).selectedConcept.id,3);
     return{status:'succeeded' as const,outputReferences:{structured:storyboard(parameters)}};
   }};
-  await generateOriginalPlans(provider,input,1,[],undefined,undefined,undefined,undefined,undefined,{save:async value=>{saved=value;}});
+  const requiredInput={...input,parameters:{...parameters,requiredFacts:['防臭、舒适、透气、不掉跟']}};
+  await generateOriginalPlans(provider,requiredInput,1,[],undefined,undefined,undefined,undefined,undefined,{save:async value=>{saved=value;}});
   assert.equal(ideas,1);assert.equal(scripts,1);
-  await generateOriginalPlans(provider,input,1,[],undefined,undefined,undefined,undefined,undefined,{saved,save:async()=>assert.fail('must reuse')});
+  await generateOriginalPlans(provider,requiredInput,1,[],undefined,undefined,undefined,undefined,undefined,{saved,save:async()=>assert.fail('must reuse')});
   assert.equal(ideas,1);assert.equal(scripts,2);
 });

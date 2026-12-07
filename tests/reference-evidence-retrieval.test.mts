@@ -28,6 +28,15 @@ test('dense 600 second context retains full indices and both ends, retrieving de
   assert.ok(JSON.stringify(context).length<98000);assert.ok(!JSON.stringify(context).includes('SECRET_SENTINEL'));assert.ok(!JSON.stringify(context).includes('DATA_SENTINEL'));
   assert.equal(assessReferenceQuality(value).status,'passed');assert.equal(value.shotMatches.length,160);assert.ok(value.shotMatches[0].visual.length>400);
 });
+test('dense retrieval retains bounded style analysis rather than losing costume and setting',()=>{
+  const value=evidence();
+  Object.assign(value.referenceUnderstanding,{scene:'古装室内场景',person:'红金服饰人物',mood:'轻喜剧'});
+  const context=referenceCreativeContext(value,'防漏演示');
+  assert.equal(context.mode,'hierarchical-evidence-retrieval');
+  assert.equal(context.understanding.scene,'古装室内场景');
+  assert.equal(context.understanding.person,'红金服饰人物');
+  assert.equal(context.understanding.mood,'轻喜剧');
+});
 test('creative prompt uses target facts for retrieval and preserves the source/product boundary',()=>{
   const value=evidence();
   const user=JSON.parse(originalPrompt('storyboard',{sourceEvidence:value,creativeMethod:value.referenceUnderstanding.narrativeUnderstanding.creativeMethod,productBrief:{name:'杯子',facts:['防漏演示'],appearance:'白色杯子',prohibitedClaims:'',imageAssetIds:[]},durationSeconds:5}).userPrompt);

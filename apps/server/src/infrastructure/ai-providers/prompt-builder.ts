@@ -246,6 +246,7 @@ export function buildPromptParameters(
 
   return {
     ...parameters,
+    ...(parameters.renderMode === 'ai-original' ? { creativeInstructions: { system: customSystemPrompt ?? '', user: customUserPrompt ?? '' } } : {}),
     systemPrompt: customSystemPrompt ? `${prompt.systemPrompt}\n\n额外要求：\n${customSystemPrompt}` : prompt.systemPrompt,
     userPrompt: customUserPrompt ? `${prompt.userPrompt}\n\n额外要求：\n${customUserPrompt}` : prompt.userPrompt,
     expectJson: parameters.expectJson ?? prompt.expectJson,

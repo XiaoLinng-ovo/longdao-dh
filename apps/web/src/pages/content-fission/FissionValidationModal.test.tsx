@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { FissionValidationModal } from './FissionValidationModal';
 
@@ -41,5 +41,18 @@ describe('FissionValidationModal', () => {
   it('does not render for empty messages', () => {
     render(<FissionValidationModal message=" " onClose={vi.fn()} />);
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+  it('supports a recovery action that returns focus to the relevant form', () => {
+    function Harness() {
+      const target=useRef<HTMLDivElement>(null),[message,setMessage]=useState('');
+      return <><div ref={target} tabIndex={-1} aria-label="商品资料区"/><button onClick={()=>setMessage('请先确认并保存商品资料')}>生成分镜</button>
+        <FissionValidationModal message={message} onClose={()=>setMessage('')} closeLabel="去保存确认商品资料" returnFocusRef={target}/></>;
+    }
+    render(<Harness/>);
+    fireEvent.click(screen.getByRole('button',{name:'生成分镜'}));
+    expect(screen.getByRole('button',{name:'去保存确认商品资料'})).toHaveFocus();
+    fireEvent.click(screen.getByRole('button',{name:'去保存确认商品资料'}));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('商品资料区')).toHaveFocus();
   });
 });

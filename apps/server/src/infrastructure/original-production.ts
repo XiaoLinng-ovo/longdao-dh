@@ -3,16 +3,16 @@ import type { OriginalShot, ProductBrief } from './original-plan.js';
 
 export const originalProductionPolicy =
   '必须先输出creativeBible（CreativeBible）和storyTimeline（StoryTimeline），再输出shots和continuityContracts。'
-  + '必须定义全局视觉锚点（如：统一木桌、左窗自然光、右下角键盘），后续所有镜头必须复用此锚点。'
-  + '禁止使用缓慢、微微、静止等词汇。所有动作必须干脆利落，每个卖点必须绑定具体的动作（如撕开、倒水），不得暗示未经证实的功效。'
-  + '每2-3秒必须安排动作或景别变化，严禁出现纯静态的商品展示。节拍不等于生成请求：shots的durationSeconds必须来自模型allowedShotDurations；不得把2-3秒节拍直接当作不受模型支持的独立片段。'
+  + '必须定义全局视觉锚点，描述按用户创作要求设计的视觉关系；可定义多个场景，不强制木桌、自然光或手机实拍风格。'
+  + '动作、景别、光线、节奏与展示方式按用户意图和商品特点设计；未指定风格时采用高动态、快节奏、多动作衔接，不采用站桩展示，禁止超过3秒的静止或缓慢平移；用户明确要求静态、慢节奏或长镜头时尊重其选择。动态展示不得暗示未经证实的功效。'
+  + '节拍按语义需要划分，默认相邻节拍实际景别切换至少ceil(总秒数/3)次，不靠重复标签凑数；用户明确指定的风格优先。节拍不等于生成请求：shots的durationSeconds必须来自模型allowedShotDurations。'
   + 'creativeBible定义环境layout、lightSources及固定props；按商品创作，不照搬木桌示例。人物出镜须定义characters的id、identityDescription、wardrobe及必要外观，无人则为空。'
   + 'beats用绝对秒数连续覆盖全片；写visual、action、openingState、endingState、camera及有效环境/人物编号。位置、持物和动作状态衔接，互动写interaction(actorCharacterId,target,action,visibleResult)。'
   + 'factIds仅用商品事实；sellingPointCoverage逐项绑定节拍、演示动作和可见证据。先完整叙事再按合法时长分段；节拍不等于请求次数，同一生成片段不混用环境，换场换人须提前定义。'
   + '精简输出：仅creativeBible/storyTimeline的版本、快照、引用、授权及审核默认值由服务端补齐；若requiredOutput要求shotPlan，须保留version=1和整数durationSeconds，否则不输出shotPlan。共享设定只定义一次。'
   + 'continuityContracts按相邻片段顺序，仅补充超出设定及节拍状态的必要差异；无差异写空对象，由服务端补齐。不得省略关键衔接、互动或必写卖点，不承诺模型必然执行成功。';
 
-export const productionVideoSuffix = '(画面为手机实拍感，动作迅速连贯，不要慢动作，自然光，背景必须保持一致)';
+export const productionVideoSuffix = '(遵循已确认分镜中的风格、动作节奏、光线和场景设定，不额外添加运镜、动作或风格要求)';
 export interface ShotProductionContext {
   creativeBible: Pick<CreativeBible, 'globalVisualAnchor' | 'environments' | 'characters'>;
   environmentId: string;
@@ -59,7 +59,7 @@ export function requireOriginalProduction(value: unknown): void {
     fail('新分镜必须先输出creativeBible和storyTimeline，不得仅输出独立shots；请按requiredOutput重写');
 }
 
-export function normalizeOriginalProduction(value: Record<string, unknown>, brief: ProductBrief, shots: OriginalShot[]) {
+export function normalizeOriginalProduction(value: Record<string, unknown>, brief: ProductBrief, shots: OriginalShot[], options?:{advisoryCoverage?:boolean}) {
   // Old saved storyboards remain readable; new generation calls require both documents.
   if (value.creativeBible === undefined && value.storyTimeline === undefined) return undefined;
   requireOriginalProduction(value);
@@ -81,8 +81,8 @@ export function normalizeOriginalProduction(value: Record<string, unknown>, brie
     globalVisualAnchor: anchor, environments, characters,
     // Asset authorization stays with the existing server-side asset checks, never model approval.
     referenceAssets: [],
-    visualStyle: { aspectRatio: str(style.aspectRatio, '9:16'), realism: str(style.realism, '手机实拍感'), colorTreatment: str(style.colorTreatment, '自然色彩'),
-      framingStyle: str(style.framingStyle, '特写、中景、全景交替'), cameraMovementStyle: str(style.cameraMovementStyle, '干脆利落'), editingRhythm: str(style.editingRhythm, '每2-3秒动作或景别变化') },
+    visualStyle: { aspectRatio: str(style.aspectRatio, '9:16'), realism: str(style.realism, '遵循当前创作设定'), colorTreatment: str(style.colorTreatment, '遵循当前光线与色彩设定'),
+      framingStyle: str(style.framingStyle, '按当前分镜构图'), cameraMovementStyle: str(style.cameraMovementStyle, '按当前镜头设计'), editingRhythm: str(style.editingRhythm, '按内容与用户创作要求') },
     creativeAtmosphere: strings(b.creativeAtmosphere), prohibitedVisuals: strings(b.prohibitedVisuals),
     prohibitedClaims: [...new Set([brief.prohibitedClaims, ...strings(b.prohibitedClaims)].filter(Boolean))] };
   const duration = shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
@@ -93,8 +93,6 @@ export function normalizeOriginalProduction(value: Record<string, unknown>, brie
       || Math.abs(range.startSeconds - cursor) > .001 || range.endSeconds <= range.startSeconds || range.endSeconds > duration + .001)
       return fail('storyTimeline.beats必须按全片绝对秒数连续覆盖，不得重叠、缺口或超时');
     if (!str(v.action) || !str(v.visual)) return fail('storyTimeline每个节拍必须提供具体action和visual');
-    if (range.endSeconds - range.startSeconds > 3.001 || /缓慢|微微|静止|慢动作/.test(str(v.action)))
-      return fail('节拍须每2-3秒推进动作或景别，动作不得包含缓慢、微微、静止、慢动作');
     const startSeconds = cursor;
     cursor = Math.min(range.endSeconds, duration);
     const environmentId = str(v.environmentId, environments[0].id), characterIds = strings(v.characterIds);
@@ -106,20 +104,22 @@ export function normalizeOriginalProduction(value: Record<string, unknown>, brie
       ...(characterIds.includes(str(interaction.actorCharacterId)) ? { interaction: { actorCharacterId: str(interaction.actorCharacterId), target: str(interaction.target), action: str(interaction.action), visibleResult: str(interaction.visibleResult) } } : {}),
       camera: { framing: choose(camera.framing, ['wide', 'medium', 'close-up', 'macro'], 'medium'),
         movement: choose(camera.movement, ['static', 'push-in', 'pull-out', 'pan-left', 'pan-right', 'tilt-up', 'tilt-down', 'orbit', 'track'], 'track'),
-        speed: camera.movement === 'static' ? 'static' : choose(camera.speed, ['moderate', 'fast'], 'moderate'), target: str(camera.target, brief.name) },
+        speed: camera.movement === 'static' ? 'static' : choose(camera.speed, ['slow', 'moderate', 'fast'], 'moderate'), target: str(camera.target, brief.name) },
       openingState: str(v.openingState, str(v.visual)), endingState: str(v.endingState, str(v.action)), factIds: ids(v.factIds ?? [], brief.facts.length),
       narrationCueIds: strings(v.narrationCueIds), captionCueIds: strings(v.captionCueIds) };
   });
   if (!beats.length || Math.abs(cursor - duration) > .001 || new Set(beats.map(beat => beat.id)).size !== beats.length) return fail('storyTimeline节拍必须唯一且覆盖全片时长');
-  const coverage: StoryTimeline['sellingPointCoverage'] = list(t.sellingPointCoverage).map(item => {
+  const coverage: StoryTimeline['sellingPointCoverage'] = list(t.sellingPointCoverage).flatMap(item => {
+    try {
     const v = obj(item), factId = ids([v.factId], brief.facts.length)[0], beatIds = strings(v.beatIds);
     if (!beatIds.length || beatIds.some(id => !beats.some(beat => beat.id === id && beat.factIds.includes(factId))) || !str(v.demonstrationAction) || !str(v.expectedVisibleEvidence))
       return fail('每个卖点必须关联实际节拍、具体动作和可见证据');
-    return { factId, required: bible.product.requiredFactIds.includes(factId), beatIds, demonstrationAction: str(v.demonstrationAction), expectedVisibleEvidence: str(v.expectedVisibleEvidence), narrationCueIds: strings(v.narrationCueIds) };
+    return [{ factId, required: bible.product.requiredFactIds.includes(factId), beatIds, demonstrationAction: str(v.demonstrationAction), expectedVisibleEvidence: str(v.expectedVisibleEvidence), narrationCueIds: strings(v.narrationCueIds) }];
+    } catch(error) { if(options?.advisoryCoverage)return [];throw error; }
   });
-  if ([...new Set([...usedFacts, ...bible.product.requiredFactIds])].some(id => !coverage.some(c => c.factId === id))) return fail('所有使用或必写卖点必须绑定展示动作和画面证据');
+  if (!options?.advisoryCoverage && [...new Set([...usedFacts, ...bible.product.requiredFactIds])].some(id => !coverage.some(c => c.factId === id))) return fail('所有使用或必写卖点必须绑定展示动作和画面证据');
   const timeline: StoryTimeline = { version: 1, id: str(t.id, 'story-timeline'), revision: 1, creativeBible: ref(bible.id), durationSeconds: duration,
-    framesPerSecond: 24, beats, sellingPointCoverage: coverage, pacing: { targetChangeIntervalSeconds: { min: 2, max: 3 }, allowedChangeKinds: ['action', 'framing', 'focus'], exceptions: [] } };
+    framesPerSecond: 24, beats, sellingPointCoverage: coverage, pacing: { targetChangeIntervalSeconds: { min: Math.min(...beats.map(beat => beat.range.endSeconds - beat.range.startSeconds)), max: Math.max(...beats.map(beat => beat.range.endSeconds - beat.range.startSeconds)) }, allowedChangeKinds: ['action', 'framing', 'focus'], exceptions: [] } };
   let start = 0;
   const enriched = shots.map(shot => {
     const end = start + shot.durationSeconds, within = beats.filter(beat => beat.range.startSeconds < end - .001 && beat.range.endSeconds > start + .001);

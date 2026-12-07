@@ -3,16 +3,20 @@ import argparse
 import asyncio
 import base64
 import json
+import re
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from playwright.async_api import async_playwright
+from playwright.async_api import Error as PlaywrightError, async_playwright
 
 LOGIN_URL = "https://buyin.jinritemai.com/mpa/account/login?type=24"
 VERIFY_URL = "https://buyin.jinritemai.com/dashboard/inspiration-center/hot-video?category_id=4&level=3&time_range_id=3&sort_options=2"
+DOUYIN_LOGIN_URL = "https://www.douyin.com/"
 WIDTH, HEIGHT = 1440, 900
 LOGIN_HOSTS = {"buyin.jinritemai.com", "sso.douyin.com", "passport.douyin.com", "sso.jinritemai.com", "www.douyin.com", "open.douyin.com", "verify.snssdk.com"}
+VERIFICATION_TEXT = ('请完成验证', '请完成下列验证', '拖动滑块', '验证后继续访问', '访问过于频繁', '安全验证')
 
 
 def emit(value):
@@ -26,12 +30,92 @@ def authenticated_url(url):
     )
 
 
+async def douyin_authenticated(page, context, challenge=False):
+    try:
+        body = await page.locator('body').inner_text(timeout=3000)
+        # Cookies remain private. A transient navigation is not a login failure.
+        cookies = await context.cookies(DOUYIN_LOGIN_URL)
+        logged_in = any(c['name'] in ('sessionid', 'sessionid_ss') and c['value'] for c in cookies)
+        blocked = any(text in body for text in VERIFICATION_TEXT)
+        playable = not challenge or await page.locator('video').evaluate_all(
+            'videos => videos.some(v => v.readyState > 0 && v.currentSrc)')
+        return urlparse(page.url).hostname == urlparse(DOUYIN_LOGIN_URL).hostname and logged_in and not blocked and playable
+    except PlaywrightError:
+        if page.is_closed():
+            raise
+        # Navigation can destroy the execution context between the above awaits.
+        # Keep the browser and its verification progress; retry the next probe.
+        return False
+
+
+async def open_douyin_login(page):
+    """Open the site's visible login entry, never interact with verification."""
+    if urlparse(page.url).hostname != urlparse(DOUYIN_LOGIN_URL).hostname:
+        return False
+    try:
+        body = await page.locator('body').inner_text(timeout=800)
+        if any(text in body for text in VERIFICATION_TEXT):
+            return False
+        for marker in ('扫码登录', '验证码登录', '密码登录'):
+            if await page.get_by_text(marker, exact=True).first.is_visible():
+                return False
+        name = re.compile(r'^\s*登录\s*$')
+        for locator in (page.get_by_role('button', name=name), page.get_by_role('link', name=name),
+                        page.get_by_text(name, exact=True)):
+            for index in range(min(await locator.count(), 5)):
+                entry = locator.nth(index)
+                if await entry.is_visible():
+                    await entry.click(timeout=800, no_wait_after=True)
+                    return True
+    except PlaywrightError:
+        if page.is_closed():
+            raise
+    return False
+
+
+class RemotePointer:
+    def __init__(self, page):
+        self.page = page
+        self.pressed = False
+        self.updated = 0
+
+    async def release(self):
+        if self.pressed:
+            try:
+                await self.page.mouse.up()
+            finally:
+                self.pressed = False
+
+    async def handle(self, command):
+        phase = command.get('phase')
+        if phase == 'cancel':
+            await self.release()
+            return
+        x, y = command.get('x'), command.get('y')
+        if not all(isinstance(v, (int, float)) for v in (x, y)) or not (0 <= x < WIDTH and 0 <= y < HEIGHT):
+            raise ValueError('Invalid pointer coordinates')
+        if phase == 'down':
+            await self.release()
+            await self.page.mouse.move(x, y)
+            self.pressed = True
+            await self.page.mouse.down()
+        elif phase == 'move' and self.pressed:
+            await self.page.mouse.move(x, y)
+        elif phase == 'up':
+            try:
+                if self.pressed:
+                    await self.page.mouse.move(x, y)
+            finally:
+                await self.release()
+        self.updated = time.monotonic()
+
+
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", required=True)
     parser.add_argument("--site", choices=("buyin", "douyin"), default="buyin")
     args = parser.parse_args()
-    login_url = LOGIN_URL if args.site == "buyin" else "https://www.douyin.com/"
+    login_url = LOGIN_URL if args.site == "buyin" else DOUYIN_LOGIN_URL
     queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
 
@@ -57,6 +141,7 @@ async def main():
             port = int(port_file.read_text().splitlines()[0])
             emit({"type": "endpoint", "endpoint": f"http://127.0.0.1:{port}"})
             page = context.pages[0] if context.pages else await context.new_page()
+            pointer = RemotePointer(page)
             page.on("dialog", lambda dialog: dialog.dismiss())
             try:
                 await page.goto(login_url, wait_until="domcontentloaded", timeout=60000)
@@ -66,22 +151,46 @@ async def main():
             authenticated = False
             verifying = False
             challenge = False
+            next_check = 0
+            next_login_entry = 0
+            unsupported_since = None
+            async def stream_frames():
+                while True:
+                    if not authenticated and urlparse(page.url).hostname in LOGIN_HOSTS:
+                        try:
+                            image = await page.screenshot(type='jpeg', quality=65, timeout=1500)
+                            if not authenticated:
+                                emit({'type': 'state', 'status': 'waiting', 'image': base64.b64encode(image).decode(),
+                                      'width': WIDTH, 'height': HEIGHT})
+                        except Exception:
+                            # Slow rendering must not block input or terminate a gesture.
+                            pass
+                    await asyncio.sleep(0.3)
+
+            frame_task = asyncio.create_task(stream_frames())
+
+            def acknowledge(command, success):
+                emit({'type': 'interaction_ok' if success else 'interaction_error',
+                      'requestId': command.get('requestId')})
+
             while True:
                 if page.is_closed():
                     emit({"type": "error", "code": "BUYIN_LOGIN_BROWSER_CLOSED"})
                     return
-                if not authenticated:
+                now = time.monotonic()
+                if pointer.pressed and now - pointer.updated > 5:
+                    await pointer.release()
+                    emit({'type': 'interaction_error'})
+                # Pending input takes priority over screenshots and login probes.
+                if not authenticated and not pointer.pressed and queue.empty() and now >= next_check:
+                    next_check = now + 1
                     # Do not infer login from a dashboard-shaped URL alone: require
                     # the protected page to survive navigation and render content.
                     if args.site == "douyin":
-                        body = await page.locator("body").inner_text(timeout=3000)
-                        # Cookies stay in the private browser. Their presence alone
-                        # does not attest media access; the downloader validates it.
-                        cookies = await context.cookies("https://www.douyin.com/")
-                        logged_in = any(c["name"] in ("sessionid", "sessionid_ss") and c["value"] for c in cookies)
-                        blocked = any(text in body for text in ("请完成验证", "拖动滑块", "验证后继续访问", "访问过于频繁", "安全验证"))
-                        playable = await page.locator("video").evaluate_all("videos => videos.some(v => v.readyState > 0 && v.currentSrc)")
-                        authenticated = urlparse(page.url).hostname == "www.douyin.com" and logged_in and not blocked and (not challenge or playable)
+                        authenticated = await douyin_authenticated(page, context, challenge)
+                        if not authenticated and queue.empty() and time.monotonic() >= next_login_entry:
+                            next_login_entry = time.monotonic() + 5
+                            await open_douyin_login(page)
                     elif authenticated_url(page.url):
                         try:
                             if not verifying:
@@ -101,17 +210,35 @@ async def main():
                     else:
                         host = urlparse(page.url).hostname
                         if host not in LOGIN_HOSTS:
-                            emit({"type": "error", "code": "BUYIN_LOGIN_HOST_UNSUPPORTED"})
-                            return
-                        image = await page.screenshot(type="jpeg", quality=75, timeout=10000)
-                        emit({"type": "state", "status": "waiting", "image": base64.b64encode(image).decode(),
-                              "width": WIDTH, "height": HEIGHT})
+                            # Redirects may briefly expose a blank/intermediate URL.
+                            # Never send input there, but allow navigation to settle.
+                            if unsupported_since is None:
+                                unsupported_since = time.monotonic()
+                            elif time.monotonic() - unsupported_since > 10:
+                                emit({"type": "error", "code": "BUYIN_LOGIN_HOST_UNSUPPORTED"})
+                                return
+                        else:
+                            unsupported_since = None
                 try:
-                    command = await asyncio.wait_for(queue.get(), timeout=3)
+                    command = await asyncio.wait_for(queue.get(), timeout=0.05)
                 except asyncio.TimeoutError:
                     continue
                 if command.get("type") == "close":
+                    await pointer.release()
                     return
+                if command.get('type') == 'pointer' and command.get('expiresAt', float('inf')) < time.time() * 1000:
+                    await pointer.release()
+                    acknowledge(command, False)
+                    continue
+                if command.get('type') == 'pointer' and command.get('phase') in ('up', 'cancel'):
+                    try:
+                        await pointer.handle(command)
+                        acknowledge(command, True)
+                    except Exception:
+                        await pointer.release()
+                        acknowledge(command, False)
+                    next_check = 0
+                    continue
                 if command.get("type") == "challenge" and args.site == "douyin":
                     video_id = command.get("videoId", "")
                     if isinstance(video_id, str) and video_id.isdigit() and len(video_id) <= 25:
@@ -121,11 +248,15 @@ async def main():
                         await page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
                     continue
                 if authenticated:
+                    acknowledge(command, False)
                     continue
                 if urlparse(page.url).hostname not in LOGIN_HOSTS:
+                    acknowledge(command, False)
                     continue
                 try:
-                    if command.get("type") == "refresh":
+                    if command.get('type') == 'pointer':
+                        await pointer.handle(command)
+                    elif command.get("type") == "refresh":
                         await page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
                     elif command.get("type") == "click":
                         x, y = command.get("x"), command.get("y")
@@ -146,9 +277,23 @@ async def main():
                                     await page.mouse.move(end_x, end_y, steps=24)
                                 finally:
                                     await page.mouse.up()
+                    acknowledge(command, True)
+                    next_check = 0
                 except Exception:
-                    emit({"type": "interaction_error"})
+                    await pointer.release()
+                    acknowledge(command, False)
         finally:
+            if 'frame_task' in locals():
+                frame_task.cancel()
+                try:
+                    await frame_task
+                except asyncio.CancelledError:
+                    pass
+            if 'pointer' in locals():
+                try:
+                    await pointer.release()
+                except Exception:
+                    pass
             await context.close()
 
 

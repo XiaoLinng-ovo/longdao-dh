@@ -4,6 +4,19 @@ import { query } from '../infrastructure/postgres.js';
 import { referenceAnalysisPolicy } from '../infrastructure/reference-analysis-policy.js';
 import { readReferenceVideoSnapshot } from './reference-video-settings.js';
 
+// Creative rollout is independent of the optional native/reference-analysis pipeline.
+// Only task creation captures this snapshot; existing task parameters are never upgraded.
+export function referenceCreativeSnapshot(): Record<string, unknown> {
+  return process.env.REFERENCE_ADAPTATION_ENABLED === 'false' ? {} : { referenceAdaptationVersion: 1, creativePolicyVersion: 1, directorPlanVersion: 1, scriptExpressivenessVersion: 1,
+    ...(process.env.DRAFT_FIRST_ENABLED === 'false' ? {} : { draftFirstVersion: 1 }),
+    ...(process.env.STRUCTURED_GENERATION_ENABLED === 'false' ? {} : { structuredOutputVersion: 1,
+      ...(process.env.STRUCTURED_GENERATION_CONTRACTS_ENABLED === 'false' ? {} : { generationContractVersion: 1 }),
+      ...(process.env.STRUCTURED_GENERATION_EVIDENCE_ENABLED === 'false' ? {} : { evidenceReferenceVersion: 1,
+        ...(process.env.CREATIVE_EFFICIENCY_ENABLED === 'false' ? {} : { creativeEfficiencyVersion: 1 }) }),
+      ...(process.env.COPYWRITING_POLICY_ENABLED === 'false' || process.env.STRUCTURED_GENERATION_CONTRACTS_ENABLED === 'false' ||
+        process.env.STRUCTURED_GENERATION_EVIDENCE_ENABLED === 'false' ? {} : { copywritingPolicyVersion: 1 }) }) };
+}
+
 export function referenceRolloutSelected(workspaceId:string, identity:string, percentage:number) {
   if (!Number.isInteger(percentage) || percentage<0 || percentage>100) return false;
   const bucket = createHash('sha256').update(workspaceId+':'+identity).digest().readUInt32BE(0)%100;
@@ -23,5 +36,5 @@ export async function referencePipelineSnapshot(workspaceId:string,identity:stri
   const videoPolicy=await readReferenceVideoSnapshot(workspaceId,client,true);
   return { analysisPipelineVersion:3,analysisLimits:referenceAnalysisPolicy,analysisRolloutRevision:rollout.revision,
     ...(videoPolicy?{referenceNativeVideoVersion:1,referenceVideoSemanticPolicy:videoPolicy}:{}),
-    videoQuoteJournalVersion:1,transcriptPolicyVersion:1,understandingVersion:1,creativePolicyVersion:1,executionCompilerVersion:1,directorPlanVersion:1,outputQualityPolicyVersion:1,outputCandidateLifecycleVersion:1,nativeSpeechRecoveryVersion:1,referenceSamplingVersion:2,referenceMotionVersion:1,referenceObservationVersion:1,referenceSubtitleVersion:1,referenceEmbeddedSubtitleVersion:1,referenceNativeSilenceVersion:1,referenceBoundaryRecoveryVersion:1,referenceSecondaryAsrVersion:1,referenceProofreadJournalVersion:1,referenceModelJournalVersion:1 };
+    videoQuoteJournalVersion:1,transcriptPolicyVersion:1,understandingVersion:1,creativePolicyVersion:1,...referenceCreativeSnapshot(),executionCompilerVersion:1,directorPlanVersion:1,outputQualityPolicyVersion:1,outputCandidateLifecycleVersion:1,nativeSpeechRecoveryVersion:1,referenceSamplingVersion:2,referenceMotionVersion:1,referenceObservationVersion:1,referenceSubtitleVersion:1,referenceEmbeddedSubtitleVersion:1,referenceNativeSilenceVersion:1,referenceBoundaryRecoveryVersion:1,referenceSecondaryAsrVersion:1,referenceProofreadJournalVersion:1,referenceModelJournalVersion:1 };
 }

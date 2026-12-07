@@ -13,7 +13,26 @@ export const referenceAnalysisPolicy = Object.freeze({
 });
 export type AudioChunkPlan = { key: string; start: number; end: number; inputStart: number; inputEnd: number };
 
+export function assertStructuredGenerationPolicy(parameters:Record<string,unknown>) {
+  if (parameters.draftFirstVersion !== undefined && (parameters.draftFirstVersion !== 1 || parameters.creativePolicyVersion !== 1))
+    throw new HttpError(409, 'REFERENCE_POLICY_SNAPSHOT_UNSUPPORTED', '草稿优先策略版本或依赖不受支持');
+  if (parameters.creativeEfficiencyVersion !== undefined && (parameters.creativeEfficiencyVersion !== 1 ||
+    parameters.structuredOutputVersion !== 1 || parameters.evidenceReferenceVersion !== 1)) {
+    throw new HttpError(409, 'REFERENCE_POLICY_SNAPSHOT_UNSUPPORTED', '创作优化策略版本或依赖不受支持，已停止模型调用');
+  }
+  if (parameters.copywritingPolicyVersion !== undefined && (parameters.copywritingPolicyVersion !== 1 ||
+    ['creativePolicyVersion', 'structuredOutputVersion', 'generationContractVersion', 'evidenceReferenceVersion'].some(key => parameters[key] !== 1))) {
+    throw new HttpError(409, 'REFERENCE_POLICY_SNAPSHOT_UNSUPPORTED', '文案策略版本或依赖不受支持，已停止模型调用');
+  }
+  if ((parameters.structuredOutputVersion !== undefined && parameters.structuredOutputVersion !== 1) ||
+    ['generationContractVersion', 'evidenceReferenceVersion'].some(key => parameters[key] !== undefined &&
+      (parameters[key] !== 1 || parameters.structuredOutputVersion !== 1))) {
+    throw new HttpError(409, 'REFERENCE_POLICY_SNAPSHOT_UNSUPPORTED', '结构化生成策略版本或依赖不受支持，已停止模型调用');
+  }
+}
+
 export function assertReferencePolicySnapshot(parameters:Record<string,unknown>) {
+  assertStructuredGenerationPolicy(parameters);
   if(parameters.analysisPipelineVersion===undefined)return;
   const limits=parameters.analysisLimits;
   if(parameters.analysisPipelineVersion!==3||!limits||typeof limits!=='object'||Array.isArray(limits)||
@@ -31,6 +50,8 @@ export function assertReferencePolicySnapshot(parameters:Record<string,unknown>)
     (parameters.referenceSecondaryAsrVersion!==undefined&&parameters.referenceSecondaryAsrVersion!==1)||
     (parameters.referenceProofreadJournalVersion!==undefined&&parameters.referenceProofreadJournalVersion!==1)||
     (parameters.videoQuoteJournalVersion!==undefined&&parameters.videoQuoteJournalVersion!==1)||
+    (parameters.referenceAdaptationVersion!==undefined&&(parameters.referenceAdaptationVersion!==1||parameters.creativePolicyVersion!==1||parameters.directorPlanVersion!==1))||
+    (parameters.scriptExpressivenessVersion!==undefined&&parameters.scriptExpressivenessVersion!==1)||
     (parameters.referenceModelJournalVersion!==undefined&&parameters.referenceModelJournalVersion!==1))
     throw new HttpError(409,'REFERENCE_POLICY_SNAPSHOT_UNSUPPORTED','参考分析策略快照缺失、被修改或版本不受支持，已停止模型调用');
 }

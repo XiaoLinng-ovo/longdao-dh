@@ -27,6 +27,21 @@ beforeEach(()=>{
   vi.mocked(diagnosticsApi.save).mockResolvedValue({saved:true});
 });
 describe('TaskDiagnostics',()=>{
+  it('shows retained scripts, per-stage journal budgets and uncertain requests without generation actions', async () => {
+    vi.mocked(diagnosticsApi.get).mockResolvedValue({ ...detail, structuredGeneration: { pendingScript: true, completedScripts: 1, lastAuditRecovery: { variant: 1, attempt: 3 }, stages: [
+      { variant: 1, stage: 'audit', used: 3, limit: 3, failed: 2, formatFailures: 2, uncertain: 0, paths: ['/creativeReview/hook/evidence'] },
+      { variant: 2, stage: 'script', used: 1, limit: 3, failed: 0, formatFailures: 0, uncertain: 1, paths: [] },
+    ] } });
+    page('/platform-admin/tasks?taskId=task-1');
+    expect(await screen.findByRole('heading', { name: '脚本生成与恢复' })).toBeVisible();
+    expect(screen.getByText(/待审核脚本已保留/)).toBeVisible();
+    expect(screen.getByText('最近一次格式恢复：第 1 版，第 3 次审核')).toBeVisible();
+    expect(screen.getByText(/调用预算 3\/3/)).toBeVisible();
+    expect(screen.getByText('/creativeReview/hook/evidence')).toBeVisible();
+    expect(screen.getByText(/刷新或重试不会追加额度/)).toBeVisible();
+    expect(screen.getByText(/存在执行结果待核对的请求/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /重试|生成视频|恢复任务/ })).not.toBeInTheDocument();
+  });
   it('lists failed pending tasks and applies filters explicitly',async()=>{
     page();await screen.findByRole('table');
     for(const label of ['任务类型','失败阶段','起始时间','结束时间'])expect(screen.queryByLabelText(label)).not.toBeInTheDocument();

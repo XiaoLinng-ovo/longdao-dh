@@ -28,7 +28,7 @@ test('draft prompt has bounded size without losing dynamic continuity and sellin
   let end = 0;
   for (const beat of draft.storyTimeline.beats) {
     assert.equal(beat.range.startSeconds, end);
-    assert.ok(beat.range.endSeconds - beat.range.startSeconds <= 3);
+    assert.ok(beat.range.endSeconds > beat.range.startSeconds);
     assert.ok(beat.visual && beat.action && beat.openingState && beat.endingState && beat.camera);
     end = beat.range.endSeconds;
   }
@@ -104,6 +104,8 @@ test('draft script policy has a dedicated deadline and cannot weaken other stage
   for (const type of ['storyboard', 'batch-fission']) {
     assert.deepEqual(analysisRequestPolicy(type, { productionDraftVersion: 1 }), { timeoutMs: 300000, maxRetries: 0 });
     assert.deepEqual(analysisRequestPolicy(type, { productionDraftVersion: 1, creativeRequestJournalVersion: 1 }), { timeoutMs: 300000, maxRetries: 0 });
+    assert.deepEqual(analysisRequestPolicy(type, { creativeEfficiencyVersion: 1 }), { timeoutMs: 600000, maxRetries: 0 });
+    assert.deepEqual(analysisRequestPolicy(type, { creativeEfficiencyVersion: 1, productionDraftVersion: 1, creativeRequestJournalVersion: 1 }), { timeoutMs: 600000, maxRetries: 0 });
   }
   assert.equal(analysisRequestPolicy('storyboard', {}), null);
   assert.deepEqual(analysisRequestPolicy('creative-screening', { productionDraftVersion: 1 }), { timeoutMs: 60000, maxRetries: 0 });
@@ -123,6 +125,16 @@ test('unknown script execution is not resubmitted by provider or validation retr
   assert.equal(result.metadata!.errorCode, 'AI_PROVIDER_TIMEOUT');
   assert.match(String(result.metadata!.errorMessage), /未自动重复提交/);
   assert.ok(!JSON.stringify(result).includes('fixture-secret'));
+});
+
+test('efficient script expansion keeps its deadline through production prompts and journal flags', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; throw new RequestTimeoutError(600000); });
+  const provider = new OpenAiCompatibleProvider({ baseUrl: 'https://fixture.invalid', apiKey: 'fixture-secret', model: 'fixture', maxRetries: 2 });
+  const result = await generateOriginalPlans(provider, { ...input, parameters: { ...parameters, creativeEfficiencyVersion: 1, structuredOutputVersion: 1, evidenceReferenceVersion: 1, creativeRequestJournalVersion: 1 } }, 1);
+  assert.equal(calls, 1);
+  assert.equal(result.metadata!.timeoutMs, 600000);
+  assert.equal(result.metadata!.errorCode, 'AI_PROVIDER_TIMEOUT');
 });
 
 test('partial response timeouts retain response-phase diagnostics without a second paid POST', async t => {

@@ -79,6 +79,7 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
   useEffect(()=>{const id=new URLSearchParams(location.search).get('itemId');if(id&&batchQuery.data?.items.some(item=>item.id===id))setActiveId(id);},[location.search,batchQuery.data?.id]);
   const [selected,setSelected]=useState<string[]|null>(null);
   const [batchActionsOpen,setBatchActionsOpen]=useState(false);
+  const [planNotice,setPlanNotice]=useState('');
   const batchActionsRef=useRef<HTMLDivElement>(null),batchActionsButtonRef=useRef<HTMLButtonElement>(null);
   const batchActionsId=useId();
   useEffect(()=>{
@@ -205,11 +206,16 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
     setActiveId(next);setView('current');setSaveState('');
   });
   const prepare=(stage:BatchStage,itemIds=selectionIds)=>void perform(async()=>{
+    setPlanNotice('');
     if(unsavedChild.current)throw new Error(`请先保存当前${recreationMode?'复刻资料':'商品资料'}或脚本修改，再提交批量任务`);
     if(!batchRef.current||!itemIds.length)return;
     const targets=batchRef.current.items.filter(i=>itemIds.includes(i.id));
     const retryVideos=stage==='generate'&&targets.every(i=>Array.from({length:i.count},(_,v)=>v+1).every(v=>i.tasks.some(t=>t.stage==='generate'&&(t.variant===v||t.variant===0))))&&targets.some(i=>i.tasks.some(t=>t.stage==='generate'&&t.status==='failed'));
-    const next=await fissionBatchApi.plan(batchRef.current.id,retryVideos?'retry':stage,itemIds,crypto.randomUUID());
+    let next=await fissionBatchApi.plan(batchRef.current.id,retryVideos?'retry':stage,itemIds,crypto.randomUUID());
+    if(stage==='retry'&&!next.specs.length&&next.skipped.length>0&&next.skipped.every(entry=>entry.recoveryStage==='create')) {
+      next=await fissionBatchApi.plan(batchRef.current.id,'create',next.skipped.map(entry=>entry.itemId),crypto.randomUUID());
+      setPlanNotice('参考文件或商品资料已更新，旧脚本任务不能直接续跑。本次将使用最新已保存资料重新创作脚本，确认后才会开始；不会自动制作视频。');
+    }
     if(!next.specs.length){
       setPlan(null);
       throw new Error(next.skipped.map(s=>`素材 ${(batchRef.current!.items.find(i=>i.id===s.itemId)?.position??0)+1}：${s.reason}`).join('；')||'没有可提交的任务。已有任务请查看进度，失败任务请使用重试失败项。');
@@ -328,6 +334,7 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
     {(view==='all'?batch.items:item?[item]:[]).map(entry=><FissionPartialClips key={entry.id} item={entry} scope={archiveScope} disabled={busy||batch.paused} onRetry={()=>prepare('retry',[entry.id])}/>)}
     <CreationAttemptHistory key={batch.id} batchId={batch.id}/>
     {plan&&<div className="batch-modal-backdrop"><section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="batch-plan-title" className="batch-plan-dialog"><h3 id="batch-plan-title">{plan.stage==='create'?'确认仿写脚本创作':plan.stage==='retry'?'确认恢复失败任务':plan.stage==='generate'?'确认批量视频生成':plan.stage==='storyboard'?'确认分镜生成':'确认素材分析'}</h3>
+      {planNotice&&<p role="note">{planNotice}</p>}
       {plan.stage==='retry'?<p>是否继续恢复失败任务？</p>:<>
       {plan.specs.some(s=>s.body?.parameters?.mediaTimingPolicyVersion===2)&&<p>媒体时长策略 v2：保留完整音画，小幅偏差自动适配；超出范围保留片段待核对。请求秒数与报价不变。</p>}
       {plan.specs.some(s=>s.body?.parameters?.storyboardRepairSource)&&<p role="note">本次重新规划不兼容的生成片段，保留原口播、字幕、卖点与全片视觉设定。原稿保留，新稿需重新确认。</p>}

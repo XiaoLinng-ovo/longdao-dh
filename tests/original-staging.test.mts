@@ -38,7 +38,7 @@ test('generation and audit share per-shot staging rules and invalidate old audit
     assert.deepEqual(JSON.parse(String(request.parameters.userPrompt)).plan, mixed);
     return success(approved);
   }), input, brief, mixed, [], evidence);
-  assert.equal(factAuditVersion, 7);
+  assert.equal(factAuditVersion, 9);
 });
 
 test('product-only and model-wearing shots pass the generation audit path unchanged without another creation', async () => {

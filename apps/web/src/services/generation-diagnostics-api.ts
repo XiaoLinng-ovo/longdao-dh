@@ -7,6 +7,7 @@ export type DiagnosticTask = {
 };
 export type DiagnosticDetail = DiagnosticTask & { providerRequestId:string;retryCount:number;transitionMode:string|null;durationSeconds:number|null;
   usage:Record<string,number>;recovery:string;
+  structuredGeneration?: { pendingScript:boolean;completedScripts:number;lastAuditRecovery?:{variant:number;attempt:number}|null;stages:Array<{variant:number;stage:string;used:number;limit:number;failed:number;formatFailures:number;uncertain:number;paths:string[]}> };
   shots:Array<{variant:number;shot:number;providerJobId:string;assetId:string|null;assetStatus:string|null;deleted:boolean;bindingInvalid:boolean;
     binding:null|{version:string;mode:string;predecessor:null|{shotIndex:number;assetId:string;videoSha256:string;tailFrameSha256:string}}}>;
   history:Array<{id:string;status:string;actor:string;assigneeId:string|null;note:string;createdAt:string;taskRevision:string}>;

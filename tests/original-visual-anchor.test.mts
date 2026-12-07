@@ -100,7 +100,7 @@ test('audit receives the shared atmosphere policy and approves staged people wit
     return {approved:true,issues:[],warnings:[]};
   }),input,brief,plan,[],evidence);
   assert.equal(calls,1);assert.deepEqual(result,plan);assert.equal(result.claimWarnings,undefined);
-  assert.equal(factAuditVersion,7);
+  assert.equal(factAuditVersion,9);
 });
 
 test('atmosphere does not turn objective price, guaranteed efficacy or user bans into warnings',async()=>{

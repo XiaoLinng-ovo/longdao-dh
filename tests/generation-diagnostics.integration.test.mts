@@ -19,10 +19,13 @@ test('platform diagnostics preserve generation data and isolate private task acc
     await query('INSERT INTO platform_administrators(user_id) VALUES($1)', [admin]);
     const tokens = { owner: (await createSession(owner,workspace)).token, peer: (await createSession(peer,workspace)).token, admin: (await createSession(admin,null)).token };
     const parameters = { transitionMode: 'tail-reference', durationSeconds: 30, apiKey: 'private-parameter' };
-    const providerResult = { metadata: { videoAttempt: { stage: 'submit', model: 'fixture', upstreamRequestId: 'request-1', secret: 'private-result' } }, rawResponse: { usage: { total_tokens: 42, secret: 'private-usage' } } };
+    const providerResult = { metadata: { videoAttempt: { stage: 'submit', model: 'fixture', upstreamRequestId: 'request-1', secret: 'private-result' },
+      pendingStoryboard: { plan: { secret: 'private-script' } }, storyboardCheckpoint: { variants: [{ secret: 'private-checkpoint' }] } }, rawResponse: { usage: { total_tokens: 42, secret: 'private-usage' } } };
     await query(`INSERT INTO generation_tasks(id,workspace_id,created_by,task_type,status,idempotency_key,error_code,error_message,parameters,provider_result,cost_amount,cost_currency)
       VALUES($1,$2,$3,'product-video','failed',$1::uuid::text,'VIDEO_SUBMISSION_UNCERTAIN','api_key=private-key https://private.invalid/path sk-privatecredential',$4::jsonb,$5::jsonb,0.43,'CNY')`, [task,workspace,owner,JSON.stringify(parameters),JSON.stringify(providerResult)]);
     await query("INSERT INTO generation_tasks(id,workspace_id,created_by,task_type,status,idempotency_key) VALUES($1,$2,$3,'storyboard','failed',$1::uuid::text)", [foreignTask,other,owner]);
+    await query(`INSERT INTO generation_creative_requests(workspace_id,task_id,variant_index,stage,binding,request_hash,status,owner_token,error_code,result)
+      VALUES($1,$2,1,'audit','fixture',repeat('a',64),'failed',$4,'AI_OUTPUT_SCHEMA_INVALID',$3::jsonb)`, [workspace,task,JSON.stringify({metadata:{outputIssues:[{path:'/warnings',message:'private-provider-error'},{path:'/https://private.invalid'}]},rawResponse:'private-provider-response'}),randomUUID()]);
     const call = async (path: string, token = tokens.admin, method = 'GET', body?: unknown, status = 200) => {
       const response = await app.inject({ method: method as any, url: '/api/v1/'+path, headers: token ? { authorization: 'Bearer '+token } : {}, ...(body === undefined ? {} : {payload:body}) });
       assert.equal(response.statusCode,status,response.body);
@@ -49,10 +52,12 @@ test('platform diagnostics preserve generation data and isolate private task acc
     });
     await t.test('diagnostic evidence is whitelisted and redacted, not a raw configuration dump', async () => {
       const data = await call(base+'/'+task), text = JSON.stringify(data);
-      for (const secret of ['private-key','private.invalid','sk-privatecredential','private-parameter','private-result','private-usage','costAmount','costCurrency']) assert.ok(!text.includes(secret),secret);
+      for (const secret of ['private-key','private.invalid','sk-privatecredential','private-parameter','private-result','private-usage','private-script','private-checkpoint','private-provider-error','private-provider-response','costAmount','costCurrency']) assert.ok(!text.includes(secret),secret);
       assert.deepEqual(data.usage,{total_tokens:42}); assert.equal(data.transitionMode,'tail-reference'); assert.equal(data.durationSeconds,30);
       assert.match(data.recovery,/禁止直接重新提交/);
       assert.equal(data.attempt.upstreamRequestId,'request-1');
+      assert.equal(data.structuredGeneration.pendingScript,true); assert.equal(data.structuredGeneration.completedScripts,1);
+      assert.deepEqual(data.structuredGeneration.stages,[{variant:1,stage:'audit',used:1,limit:3,failed:1,formatFailures:1,uncertain:0,paths:['/warnings']}]);
     });
     await t.test('ordinary task APIs retain creator privacy and honor type filters', async () => {
       assert.equal((await call('generation-tasks',tokens.peer)).total,0);

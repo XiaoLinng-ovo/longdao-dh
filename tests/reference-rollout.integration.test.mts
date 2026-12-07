@@ -32,7 +32,9 @@ test('analysis rollout is admin-only, workspace-isolated, audited and revision-c
     assert.equal((await call(admin,'PUT',{...body,percentage:101,expectedRevision:1})).statusCode,400);
     assert.equal((await call(otherAdmin,'GET')).json().data.rollout.enabled,false);
     const selected=await referencePipelineSnapshot(workspace,'item');
-    assert.equal(selected.analysisPipelineVersion,3);assertReferencePolicySnapshot(selected);
+    assert.equal(selected.analysisPipelineVersion,3);assert.equal(selected.referenceAdaptationVersion,1);
+    assert.throws(()=>assertReferencePolicySnapshot({...selected,referenceAdaptationVersion:2}));
+    assert.throws(()=>assertReferencePolicySnapshot({...selected,creativePolicyVersion:undefined}));assertReferencePolicySnapshot(selected);
     assert.equal(selected.referenceSamplingVersion,2);
     assert.equal(selected.referenceMotionVersion,1);
     assert.equal(selected.referenceObservationVersion,1);

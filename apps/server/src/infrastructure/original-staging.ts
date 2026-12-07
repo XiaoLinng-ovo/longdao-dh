@@ -1,21 +1,15 @@
 import { originalVisualAnchorPolicy } from './original-visual-anchor.js';
+import { scriptExpressivenessPolicy } from './script-expressiveness.js';
 
 export const originalPacingPolicy =
-  '短视频不能站桩，禁止慢动作，必须使用干脆利落的连贯动作，每2-3秒必须有景别变化（特写/中景/全景交替）。'
-  + '一个8秒片段必须包含2-3个不同的动作或视角切换，用明确时间段写出动作、景别和结束状态，不用缓慢转动、长时间站定或重复同一画面凑时长。'
-  + '支持2秒、3秒的模型优先分段生成并在后期硬切；每段仍须使用videoGeneration.allowedShotDurations的真实档位，总时长必须准确。'
-  + '模型最低档位较长时，在合法片段内按2-3秒安排动作和景别推进，不伪造不支持的短时长，不生成更长视频再拉伸或变速。'
-  + '短片可用多个快剪镜头围绕同一个核心表达，动作与视角变化不等于新增卖点；商品身份、用户限制、可执行性和口播阅读预算仍须遵守。';
+  'creativeInstructions是用户创作要求，不得违反商品事实、用户禁令与接口能力；参考片、示例及平台惯例不得覆盖用户明确风格。'
+  + scriptExpressivenessPolicy
+  + '动作节拍按语义和实际展示需要划分，默认满足动态节奏底线；用户明确指定慢节奏或固定机位等风格时才允许一个节拍覆盖整镜。写清时间段、画面与结束状态，不增加无意义动作。'
+  + '生成请求使用videoGeneration.allowedShotDurations真实档位，不伪造时长或后期变速；仅用户明确选择时允许原生慢动作。'
+  + '用户明确选择静态、慢节奏、固定机位或长镜头时，审核不得因该风格拒绝；未指定风格的新创作须满足表现力底线。商品身份、用户明确限制、真实可执行性和口播阅读预算仍须遵守。';
 
 export function originalPacingBeats(durationSeconds: number) {
-  const frames = ['特写', '中景', '全景', '特写'];
-  const count = Math.ceil(durationSeconds / 3);
-  let cursor = 0;
-  return Array.from({ length: count }, (_, index) => {
-    const start = cursor;
-    cursor += Math.ceil((durationSeconds - cursor) / (count - index));
-    return { start, end: cursor, action: frames[index % frames.length] + '，干脆利落地完成当前展示动作', endState: '本段动作完成，准备切换景别' };
-  });
+  return [{ start: 0, end: durationSeconds, action: '按用户创作要求设计本镜展示，可保持构图或自然推进', endState: '本镜展示结束状态' }];
 }
 
 export const originalStagingPolicy = originalVisualAnchorPolicy + originalPacingPolicy +

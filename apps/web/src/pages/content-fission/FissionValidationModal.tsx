@@ -1,12 +1,14 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
 type Props = {
   message: string;
   onClose: () => void;
+  closeLabel?: string;
+  returnFocusRef?: RefObject<HTMLElement | null>;
 };
 
-export function FissionValidationModal({ message, onClose }: Props) {
+export function FissionValidationModal({ message, onClose, closeLabel = '确认关闭', returnFocusRef }: Props) {
   const closeButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -23,9 +25,10 @@ export function FissionValidationModal({ message, onClose }: Props) {
     document.addEventListener('keydown', keepFocus, true);
     return () => {
       document.removeEventListener('keydown', keepFocus, true);
-      if (previousFocus?.isConnected) previousFocus.focus();
+      const target = returnFocusRef?.current ?? previousFocus;
+      if (target?.isConnected) target.focus();
     };
-  }, [message]);
+  }, [message, returnFocusRef]);
 
   if (!message.trim()) return null;
 
@@ -41,7 +44,7 @@ export function FissionValidationModal({ message, onClose }: Props) {
         <h3 id="fission-validation-title">操作提示</h3>
         <p id="fission-validation-message">{message}</p>
         <button ref={closeButton} type="button" className="btn primary" onClick={onClose}>
-          确认关闭
+          {closeLabel}
         </button>
       </section>
     </div>,

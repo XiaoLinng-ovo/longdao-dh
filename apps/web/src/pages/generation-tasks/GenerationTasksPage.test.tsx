@@ -8,6 +8,7 @@ import { GenerationTasksPage } from './GenerationTasksPage';
 import type { GenerationVersion, GenerationTask } from '../../features/workspace/types';
 import { fissionBatchApi } from '../../services/fission-batch-api';
 import { generationShotRetry } from '../../services/generation-shot-retry';
+import { creativeRecoveryApi } from '../../services/creative-recovery-api';
 vi.mock('./GenerationOutputSummary',()=>({GenerationOutputSummary:()=>null}));
 
 const reviewApi=vi.hoisted(()=>({get:vi.fn(),save:vi.fn()}));
@@ -69,6 +70,30 @@ function renderPage(client: PlatformDataClient, entry = '/generation-tasks') {
 }
 
 describe('GenerationTasksPage', () => {
+  it('requires explicit risk acceptance before recovering an unknown creative request',async()=>{
+    vi.spyOn(creativeRecoveryApi,'plan').mockResolvedValue({requestIds:['request-1']});
+    const acknowledge=vi.spyOn(creativeRecoveryApi,'acknowledge').mockResolvedValue({});
+    const client=createClient({list:vi.fn().mockResolvedValue([{...task,type:'storyboard',status:'failed',errorCode:'CREATIVE_EXECUTION_UNKNOWN',parameters:{creativePolicyVersion:1}}])});
+    renderPage(client);
+    fireEvent.click(await screen.findByRole('button',{name:'重试'}));
+    const dialog=await screen.findByRole('dialog',{name:'确认重新请求创意模型'});
+    expect(dialog).toHaveTextContent('重复费用');
+    const confirm=within(dialog).getByRole('button',{name:'授权重新请求'});
+    expect(confirm).toBeDisabled();expect(client.generationTasks.retry).not.toHaveBeenCalled();expect(acknowledge).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('checkbox'));
+    fireEvent.click(confirm);
+    await waitFor(()=>expect(acknowledge).toHaveBeenCalledWith('t1',['request-1']));
+    await waitFor(()=>expect(client.generationTasks.retry).toHaveBeenCalledWith('t1'));
+  });
+  it('cancelling creative recovery never authorizes or retries the request',async()=>{
+    vi.spyOn(creativeRecoveryApi,'plan').mockResolvedValue({requestIds:['request-1']});
+    const acknowledge=vi.spyOn(creativeRecoveryApi,'acknowledge').mockResolvedValue({});
+    const client=createClient({list:vi.fn().mockResolvedValue([{...task,type:'storyboard',status:'failed',errorCode:'AI_PROVIDER_TIMEOUT',parameters:{creativePolicyVersion:1}}])});
+    renderPage(client);fireEvent.click(await screen.findByRole('button',{name:'重试'}));
+    const dialog=await screen.findByRole('dialog',{name:'确认重新请求创意模型'});
+    fireEvent.click(within(dialog).getByRole('button',{name:'取消'}));
+    expect(acknowledge).not.toHaveBeenCalled();expect(client.generationTasks.retry).not.toHaveBeenCalled();
+  });
   it('requires explicit fee confirmation before regenerating a terminal-failed standalone shot',async()=>{
     const plan={operationId:'retry-op',reusableShots:1,regenerateShots:1,resumeShots:0,downloadShots:0,newShots:0,legacySnapshot:false,shots:[{variantIndex:1,shotIndex:2,providerJobId:'old-job',action:'regenerate' as const}]};
     const planSpy=vi.spyOn(generationShotRetry,'plan').mockResolvedValue(plan);

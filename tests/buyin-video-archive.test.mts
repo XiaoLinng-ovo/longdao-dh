@@ -18,7 +18,7 @@ async function fixture() {
   await logins.start('workspace', 'admin');
   emit({type: 'endpoint', endpoint: 'http://127.0.0.1:12345'});
   emit({type: 'state', status: 'ready'});
-  return {logins, sent, released, ingested, deps: {
+  return {logins, sent, released, ingested, emit, deps: {
     logins, async verify() {}, async claim() {return job;},
     async release(...args: unknown[]) {released.push(args);},
     async download() {return Buffer.from('fixture');},
@@ -61,6 +61,26 @@ test('login challenges return to web controls instead of requesting server deskt
     assert.deepEqual(f.sent, [{type: 'challenge', videoId: '123456'}]);
     assert.equal((await f.logins.get('workspace', 'admin')).status, 'waiting');
     assert.equal(f.ingested.length, 0);
+  } finally {await f.logins.close();}
+});
+
+test('verification pauses claims and resumes the same video after the session is ready', async () => {
+  const f = await fixture();
+  let claims = 0;
+  f.deps.claim = async () => {claims++; return job;};
+  try {
+    f.deps.download = async () => {throw new VideoBrowserInteractionRequired('late verification');};
+    await processNextBuyinArchive(f.deps);
+    assert.equal((f.released[0] as unknown[])[1], true);
+    assert.equal(await processNextBuyinArchive(f.deps), false);
+    assert.equal(claims, 1, 'waiting session must not consume further attempts');
+    f.emit({type: 'state', status: 'ready'});
+    f.deps.download = async () => Buffer.from('recovered video');
+    assert.equal(await processNextBuyinArchive(f.deps), true);
+    assert.equal(claims, 2);
+    assert.equal(f.ingested.length, 1);
+    assert.equal((f.ingested[0] as unknown[])[0], job);
+    assert.equal(f.logins.available().length, 1);
   } finally {await f.logins.close();}
 });
 

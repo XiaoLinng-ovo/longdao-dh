@@ -7,7 +7,7 @@ export const adaptationRetryInstruction = '请严格遵守要求的固定枚举�
 
 export function scriptValidationRetryFeedback(error: unknown): string | undefined {
   if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
-  if (!['ORIGINAL_ADAPTATION_INVALID', 'ORIGINAL_PLAN_INVALID', 'FISSION_FACT_CHECK_FAILED'].includes(String(error.code))) return undefined;
+  if (!['SCRIPT_EXPRESSIVENESS_FAILED', 'ORIGINAL_ADAPTATION_INVALID', 'ORIGINAL_PLAN_INVALID', 'FISSION_FACT_CHECK_FAILED', 'REFERENCE_ADAPTATION_INVALID', 'AI_OUTPUT_JSON_INVALID', 'AI_OUTPUT_SCHEMA_INVALID', 'AI_OUTPUT_TRUNCATED'].includes(String(error.code))) return undefined;
   const message = 'message' in error && typeof error.message === 'string' ? error.message : String(error.code);
   return error.code === 'ORIGINAL_ADAPTATION_INVALID'
     ? message + '\n' + adaptationRetryInstruction + '。method仅用hookPattern、pacing、demonstration、conversion；reason仅用time-budget、optional-expression、insufficient-evidence。只返回要求的JSON。'

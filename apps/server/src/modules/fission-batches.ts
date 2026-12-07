@@ -20,18 +20,20 @@ import { inheritFissionSpendRecovery } from './fission-spend-commitments.js';
 import { copyOutputCandidates } from './output-candidate-repository.js';
 import { copyNativeSpeechRecovery } from './native-speech-recovery.js';
 import { copyCreativeRequests } from './creative-request-journal.js';
+import { assertCreativeRetryAllowed } from './creative-request-recovery.js';
 import { assertReferenceRetryCloneable } from './reference-analysis-runtime.js';
 import { publicAssetDeliverySql } from './output-delivery-policy.js';
 import { recreationBrief } from './recreation-sessions.js';
 import { loadTranscriptReview } from './transcript-review-service.js';
 import { loadFissionReference } from './fission-reference.js';
 import { referenceQualityPolicyVersion, requireReferenceQuality } from '../infrastructure/reference-quality.js';
-import { referencePipelineSnapshot } from './reference-analysis-rollout.js';
+import { referencePipelineSnapshot, referenceCreativeSnapshot } from './reference-analysis-rollout.js';
 import { loadProductFactPack } from './product-fact-records.js';
 import { requireProductFactPack } from '../infrastructure/product-fact-pack.js';
 import { referenceFailureCanDegrade } from '../infrastructure/reference-guidance.js';
 import { originalPlanValues, validateOriginalPlan, validateDistinctOriginalPlans } from '../infrastructure/original-plan.js';
-import { auditFissionFacts, fissionImageEvidence, factAuditVersion, missingFissionFacts, requiredFactCode, requiredFissionFacts } from '../infrastructure/fission-facts.js';
+import { validateStoryboardDraft, validateStoryboardExecution } from '../infrastructure/storyboard-draft.js';
+import { auditFissionFacts, fissionImageEvidence, factAuditVersion, requiredFactCode, requiredFissionFacts } from '../infrastructure/fission-facts.js';
 import { getConfiguredAiProvider } from '../infrastructure/ai-providers/configured-provider.js';
 import { taskCapability } from '../infrastructure/ai-providers/platform-config.js';
 import { insertOutboxEvent } from '../infrastructure/outbox/index.js';
@@ -124,9 +126,16 @@ async function videoTasksOf(c:PoolClient,batchId:string,itemId:string) {
     WHERE bt.batch_id=$1 AND bt.item_id=$2 AND bt.stage='generate'`,[batchId,itemId])).rows;
 }
 
-async function confirmation(c: PoolClient, item: Item, tasks: Task[], user: GenerationUser, recreationSessionId?: string | null, durationSeconds?: number, currentBrandFingerprint?: string) {
+function canMigrateDraft(task:Task) {
+  return referenceCreativeSnapshot().draftFirstVersion===1&&task.stage==='storyboard'&&task.parameters.draftFirstVersion!==1&&
+    ['FISSION_PRODUCT_EVIDENCE_REQUIRED','FISSION_FACT_CHECK_UNAVAILABLE','FISSION_FACT_CHECK_FAILED','FISSION_FACT_REJECTED','SCRIPT_EXPRESSIVENESS_FAILED','REFERENCE_ADAPTATION_MISMATCH',
+      'FISSION_AUDIT_RECOVERY_EXHAUSTED','FISSION_AUDIT_FORMAT_INVALID','CREATIVE_REQUEST_BUDGET_EXHAUSTED'].includes(task.error_code??'');
+}
+
+async function confirmation(c: PoolClient, item: Item, tasks: Task[], user: GenerationUser, recreationSessionId?: string | null, durationSeconds?: number, currentBrandFingerprint?: string, execute = false) {
   const speech = latest(tasks,item,'transcript'), storyboard = latest(tasks,item,'storyboard');
   const machine = storyboard?.parameters.workflowVersion === 2;
+  const draftFirst = storyboard?.parameters.draftFirstVersion === 1;
   if (!speech || (speech.status!=='succeeded' && !(machine && speech.status==='failed' && referenceFailureCanDegrade(speech.error_code)))) throw new HttpError(409,'TRANSCRIPT_REQUIRED','请先完成参考分析或确认可降级的创作资料');
   const reference = machine ? await loadFissionReference(item.workspace_id,speech.id,c) : null;
   if (reference) requireReferenceQuality(reference.evidence, storyboard?.parameters.referenceQualityPolicyVersion);
@@ -145,7 +154,7 @@ async function confirmation(c: PoolClient, item: Item, tasks: Task[], user: Gene
   let productFactPackFingerprint:string|undefined;
   if(storyboard.parameters.creativePolicyVersion===1&&item.product_id) {
     const pack=await loadProductFactPack(item.workspace_id,item.product_id,brief,typeof item.draft.productSkuKey==='string'?item.draft.productSkuKey:undefined,c);
-    requireProductFactPack(pack);
+    if(!draftFirst)requireProductFactPack(pack);
     if(p?.productFactPack?.fingerprint!==pack.fingerprint)throw new HttpError(409,'PRODUCT_FACT_CHANGED','商品事实来源、有效期或版本已变化，请重新创作并确认脚本');
     productFactPackFingerprint=pack.fingerprint;
   }
@@ -158,7 +167,7 @@ async function confirmation(c: PoolClient, item: Item, tasks: Task[], user: Gene
   const native=machine&&(!existingVideo||existingVideo.parameters.audioMode===ORIGINAL_NATIVE_AUDIO);
   const executionPolicy=existingVideo?.parameters.executionPolicy??(storyboard.parameters.creativePolicyVersion===1?COMPILED_ORIGINAL_EXECUTION_POLICY:ORIGINAL_EXECUTION_POLICY);
   const savedOutput=draftOutput && typeof draftOutput==='object' && !Array.isArray(draftOutput) ? draftOutput : p?.aiStructuredOutput;
-  const output=native?compileSavedStoryboard(savedOutput):savedOutput;
+  const output=native&&!draftFirst?compileSavedStoryboard(savedOutput):savedOutput;
   const plans=Array.isArray(output?.variants)?output.variants:output?.shots?[output]:[];
   if (plans.length<item.variant_count || p?.productBrief?.revision!==brief.revision ||
       p?.transcriptRevision!==review.data.revision || p?.analysisTaskId!==speech.id || p?.sourceContext?.videoId!==item.source_video_id) {
@@ -168,35 +177,36 @@ async function confirmation(c: PoolClient, item: Item, tasks: Task[], user: Gene
   if(recreationSessionId && !sameRecreationPolicy(item.draft.recreationPolicy, p.recreationPolicy, item.variant_count)) {
     throw new HttpError(409,'STORYBOARD_POLICY_CHANGED','版本策略已变化，请重新创作并确认脚本');
   }
-  if(machine && (hash(required)!==hash(requiredFissionFacts(p.requiredFacts)) || missingFissionFacts(required,brief).length)) {
+  if(machine && hash(required)!==hash(requiredFissionFacts(p.requiredFacts))) {
     throw new HttpError(409,'STORYBOARD_STALE','必写卖点已变化，请重新生成脚本');
   }
   let checked;
-  if(machine) {
+  if(machine && draftFirst && !execute) checked=originalPlanValues(output).map(value=>validateStoryboardDraft(value,brief));
+  if(machine && (!draftFirst || execute)) {
     const evidence=reference!.evidence;
     const reading=storyboardReadingValidation(output,options);
     if(reading.issues.length)throw new HttpError(409,'STORYBOARD_CONTENT_INVALID',reading.issues[0].message);
-    checked=originalPlanValues(output).map(value=>validateOriginalPlan(value,brief,
+    checked=originalPlanValues(output).map(value=>(draftFirst?validateStoryboardExecution:validateOriginalPlan)(value,brief,
       typeof (evidence.transcript as {text?:unknown})?.text==='string' ? String((evidence.transcript as {text:string}).text) : '',
       Array.isArray(evidence.shotMatches)?evidence.shotMatches.map(s=>String(s.visual??'')):[],Number(p.durationSeconds),options));
-    validateDistinctOriginalPlans(checked);
+    if(!draftFirst)validateDistinctOriginalPlans(checked);
     if(storyboard.parameters.directorPlanVersion===1)for(const [index,plan] of checked.entries()) {
       if(plan.shots.some(shot=>!shot.shotPlan))throw new HttpError(409,'SHOT_EXECUTION_UNSUPPORTED','新导演脚本缺少完整shotPlan，请重新创作');
       const rawPlan=originalPlanValues(output)[index] as {shots:Record<string,unknown>[]};
       for(const [shotIndex,shot] of plan.shots.entries())for(const key of ['visual','voiceover','camera','action','performance','delivery','music','subtitle'] as const)
         if(rawPlan.shots[shotIndex][key]!==shot[key])throw new HttpError(409,'SHOT_EXECUTION_UNSUPPORTED','展示字段与结构化分镜不一致；请同步修改shotPlan后重新确认，未忽略修改继续付费');
     }
-    for (const plan of checked) requireContentAdaptation(plan, p.adaptationPolicyVersion, trustedReferenceDuration(evidence.durationSeconds));
+    if(!draftFirst)for (const plan of checked) requireContentAdaptation(plan, p.adaptationPolicyVersion, trustedReferenceDuration(evidence.durationSeconds));
   }
-  const needsAudit=Boolean(machine&&(p.factAuditVersion!==factAuditVersion||hash(output)!==hash(p.aiStructuredOutput)));
+  const needsAudit=Boolean(machine&&!draftFirst&&(p.factAuditVersion!==factAuditVersion||hash(output)!==hash(p.aiStructuredOutput)));
   // Legacy paid tasks retain their original confirmation; new submissions bind legal request durations.
-  const videoGenerationPlan = checked && (!existingVideo || existingVideo.parameters.videoGenerationPlan)
+  const videoGenerationPlan = checked && (!draftFirst || execute) && (!existingVideo || existingVideo.parameters.videoGenerationPlan)
     ? compileVideoGenerationPlan(checked, existingVideo
       ? (await videoConfig(item.workspace_id, existingVideo.parameters, existingVideo.id)).model
       : await storyboardVideoModel(item.workspace_id, c)) : undefined;
   const imageFingerprint=machine&&typeof p.productImageFingerprint==='string'?p.productImageFingerprint:null;
   const speechFingerprint=!native && p.adaptationPolicyVersion && options?.voiceover!==false?speechExecutionFingerprint(await speechConfig(item.workspace_id,'speech')):undefined;
-  const token=hash([storyboard.id,v.id,review.data.revision,brief.revision,item.variant_count,output,...(videoGenerationPlan?[videoGenerationPlan.sha256]:[]),...(native?[executionPolicy,ORIGINAL_NATIVE_AUDIO]:[]),...(speechFingerprint?[speechFingerprint]:[]),...(machine?[required,factAuditVersion,p.adaptationPolicyVersion??null,imageFingerprint]:[]),...(p.recreationPolicy?[recreationPolicy(p.recreationPolicy,item.variant_count)]:[]),...(options?[recreationOptionsKey(options),p.brandFingerprint??null]:[])]);
+  const token=hash([storyboard.id,v.id,review.data.revision,brief.revision,item.variant_count,output,...(videoGenerationPlan&&!draftFirst?[videoGenerationPlan.sha256]:[]),...(draftFirst?['draft-first-v1',p.videoGenerationModel]:[]),...(native?[executionPolicy,ORIGINAL_NATIVE_AUDIO]:[]),...(speechFingerprint?[speechFingerprint]:[]),...(machine?[required,draftFirst?'user-confirmation-v1':factAuditVersion,p.adaptationPolicyVersion??null,imageFingerprint]:[]),...(p.recreationPolicy?[recreationPolicy(p.recreationPolicy,item.variant_count)]:[]),...(options?[recreationOptionsKey(options),p.brandFingerprint??null]:[])]);
   const legacyToken=machine&&!p.adaptationPolicyVersion&&!imageFingerprint&&!p.recreationPolicy&&!options?hash([storyboard.id,v.id,review.data.revision,brief.revision,item.variant_count,output,required,1]):null;
   const confirmedImage=machine&&item.draft.confirmedImageToken===token&&typeof item.draft.confirmedImageFingerprint==='string'?item.draft.confirmedImageFingerprint:null;
   return { native, executionPolicy, productFactPackFingerprint, speechFingerprint, videoGenerationPlan, token:!videoGenerationPlan&&legacyToken&&legacyToken===item.storyboard_confirmation?legacyToken:token, storyboard, speech, brief, output, checked, required, needsAudit, machine, imageFingerprint, confirmedImage };
@@ -250,6 +260,10 @@ export async function readFissionBatch(c: PoolClient, user: GenerationUser, id: 
       analysisTaskId:analysis?.id,transcriptTaskId:speech?.id,transcriptPending:speech?active(speech):false,
       storyboardTaskId:storyboard?.status==='succeeded'?storyboard.id:undefined,storyboard:storyboard?.status==='succeeded',
       generatedVideoReady:completed>0};
+    if(storyboard?.parameters.draftFirstVersion===1&&!draft.comprehensiveBrief) {
+      const saved=(await c.query("SELECT provider_result->'metadata'->'creativeCheckpoint'->'value' AS brief FROM generation_tasks WHERE id=$1 AND workspace_id=$2",[storyboard.id,user.workspaceId])).rows[0]?.brief;
+      if(saved?.version===1&&typeof saved.prompt==='string')draft.comprehensiveBrief=saved;
+    }
     if(!machine&&analysis?.status==='succeeded'&&!Object.values((item.draft.analysisByFrame as Record<string,unknown>|undefined)?.['0']??{}).some(Boolean)) {
       const v=(await c.query('SELECT parameters FROM generation_versions WHERE task_id=$1 ORDER BY version DESC LIMIT 1',[analysis.id])).rows[0];
       Object.assign(draft,{analysisByFrame:{'0':v?.parameters?.aiStructuredOutput??{}},frameIndex:0});
@@ -267,6 +281,8 @@ export async function readFissionBatch(c: PoolClient, user: GenerationUser, id: 
       ...(machine ? { storyboardWarnings } : {}),
       generationOptions: item.draft.recreationOptions ?? defaultRecreationOptions(await videoSettings(user.workspaceId)),
       storyboardOptions: storyboard?.parameters.recreationOptions,
+      ...(storyboard?.parameters.draftFirstVersion===1?{draftFirstVersion:1}:{}),
+      ...(storyboard?.status==='failed'&&canMigrateDraft(storyboard)?{draftRecoveryAvailable:true}:{}),
       ...(machine ? { adaptationSummary: presentAdaptationSummary({ reference,plans:adaptation?.checked,brief:adaptation?.brief, hasScript: Boolean(draft.storyboard),
         current: Boolean(reference && storyboardToken && item.storyboard_confirmation===storyboardToken) }) } : {}),
       outputs:(await c.query(`SELECT v.id,bt.task_id AS "taskId",CASE WHEN bt.variant=0 AND (v.metadata->>'variantIndex') ~ '^[1-9][0-9]{0,5}$' THEN (v.metadata->>'variantIndex')::int ELSE bt.variant END AS variant FROM video_materials v
@@ -312,12 +328,16 @@ async function attachDurationRepair(c: PoolClient, item: Item, tasks: Task[], sp
   if (paid.rowCount) throw new HttpError(409, 'STORYBOARD_REPAIR_PAID', '该素材已有付费视频片段，不能自动重新分段；请保留原任务并另建创作');
   params.appendStoryboard = false;
   delete params.storyboardTaskId;
+  // A boundary-only repair inherits the source creative contract, not the new-task default.
+  for (const key of ['referenceAdaptationVersion', 'creativePolicyVersion', 'directorPlanVersion', 'scriptExpressivenessVersion', 'structuredOutputVersion', 'generationContractVersion', 'evidenceReferenceVersion', 'copywritingPolicyVersion']) {
+    if (prior[key] === 1) params[key] = 1; else delete params[key];
+  }
   params.storyboardRepairSource = { variants: plans.map(plan => ({ ...plan,
     shots: plan.shots.map(({ productionContext: _context, ...shot }) => shot) })) };
 }
 
 async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:Stage,itemIds:string[],settings:Awaited<ReturnType<typeof videoSettings>>) {
-  const items=await itemsOf(c,batch.id),tasks=await tasksOf(c,batch.id),specs:Spec[]=[],skipped:Array<{itemId:string;reason:string}>=[];
+  const items=await itemsOf(c,batch.id),tasks=await tasksOf(c,batch.id),specs:Spec[]=[],skipped:Array<{itemId:string;reason:string;recoveryStage?:'create'}>=[];
   for (const item of items.filter(i=>itemIds.includes(i.id))) {
     const specStart=specs.length;
     if(tasks.some(t=>t.item_id===item.id&&active(t))) { skipped.push({itemId:item.id,reason:'该素材已有进行中的任务'});continue; }
@@ -330,6 +350,7 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
         const retryTasks=tasks.filter(t=>t.item_id===item.id&&currentTask(t,latest(tasks,item,'storyboard'))&&t.error_code!==requiredFactCode&&!(t.stage==='transcript'&&t.parameters.workflowVersion===2&&referenceFailureCanDegrade(t.error_code))&&(t.status==='failed'||(t.status==='cancelled'&&t.error_code==='REFERENCE_DEPENDENCY_FAILED'))&&
           (!tasks.some(s=>s.item_id===item.id&&s.parameters.workflowVersion===2)||t.stage!=='analysis'));
         for(const t of retryTasks) {
+          await assertCreativeRetryAllowed(c,user.workspaceId,t.id);
           const legacyRejection=isLegacyRejectedVideoSubmission(t.error_code,t.error_message);
           const hasPaidShots=await assertOriginalVideoResume(user.workspaceId,t.id,undefined,c,legacyRejection);
           if(hasPaidShots)await assertOriginalVideoResume(user.workspaceId,t.id,await videoConfig(user.workspaceId,t.parameters,t.id),c,legacyRejection);
@@ -344,7 +365,11 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
             if(t.stage!=='transcript' && ((parameters.productSkuKey??'')!==(item.draft.productSkuKey??'') || recreationOptionsKey(options)!==recreationOptionsKey(parameters.recreationOptions) || (brand && brand.fingerprint!==parameters.brandFingerprint))) throw new Error('生成设置或品牌图片已变化，请重新创作脚本，不能复用旧设置断点');
             const asset=(await c.query('SELECT asset_id FROM video_materials WHERE id=$1 AND workspace_id=$2',[item.source_video_id,user.workspaceId])).rows[0];
             const brief=batch.recreation_session_id?await recreationBrief(user.workspaceId,batch.recreation_session_id):await creationProductBrief(user.workspaceId,item.product_id!,item.draft);
-            if(!(t.stage==='generate'&&task.input_snapshot)&&(asset?.asset_id!==task.parameters.sourceAssetId||brief.revision!==task.parameters.productBriefRevision))throw new Error('参考文件或商品资料已更新，请重新生成仿写脚本');
+            if(!(t.stage==='generate'&&task.input_snapshot)&&(asset?.asset_id!==task.parameters.sourceAssetId||brief.revision!==task.parameters.productBriefRevision)) {
+              const message='参考文件或商品资料已更新，请使用最新资料重新生成仿写脚本';
+              if(['storyboard','transcript'].includes(t.stage)&&retryTasks.every(entry=>entry.stage!=='generate'))throw new HttpError(409,'FISSION_CREATIVE_INPUT_CHANGED',message);
+              throw new Error(message);
+            }
             const duration=effectiveSettings.durationSeconds;
             if(task.parameters.durationSeconds!==duration)throw new Error('成片时长已更新，请重新生成仿写脚本');
             if(t.stage==='storyboard') {
@@ -387,23 +412,30 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
       if(sourceError)throw new Error(sourceError);
       const { productId: _productId, productStatus: _productStatus, fileAvailable: _fileAvailable, ...source } = sourceRow;
       const params:Record<string,unknown>={source:'fission-batch',renderMode:'ai-original',sourceVideo:source,count:item.variant_count,
+        ...(['create','storyboard'].includes(stage)?{comprehensivePromptRevision:item.draft.comprehensivePromptRevision??0}:{}),
         ...(['create', 'storyboard'].includes(stage) ? { videoGenerationModel: await storyboardVideoModel(user.workspaceId, c) } : {}),
         ...(typeof item.draft.productSkuKey==='string'?{productSkuKey:item.draft.productSkuKey}:{}),
         durationSeconds:effectiveSettings.durationSeconds,size:effectiveSettings.size,transitionMode:effectiveSettings.transitionMode??'cut',
         ...(options ? { recreationOptions: options, ...(brand ? { brandFingerprint: brand.fingerprint } : {}) } : {}),
         ...(batch.recreation_session_id?{recreationSessionId:batch.recreation_session_id}:{})};
+      if(['create','storyboard'].includes(stage)) {
+        const priorBoard=latest(tasks,item,'storyboard');
+        const prior=priorBoard?(await c.query('SELECT parameters FROM generation_versions WHERE task_id=$1 AND workspace_id=$2 ORDER BY version DESC LIMIT 1',[priorBoard.id,user.workspaceId])).rows[0]?.parameters:undefined;
+        const checkpoint=priorBoard&&!prior?(await c.query("SELECT provider_result->'metadata'->'creativeCheckpoint'->'value' AS brief FROM generation_tasks WHERE id=$1 AND workspace_id=$2",[priorBoard.id,user.workspaceId])).rows[0]?.brief:undefined;
+        params.cachedComprehensiveBrief=item.draft.comprehensiveBrief??prior?.aiStructuredOutput?.comprehensiveBrief;
+        params.previousComprehensiveBrief=prior?.aiStructuredOutput?.comprehensiveBrief??checkpoint;
+      }
       const add=(taskStage:string,type:string,parameters:Record<string,unknown>,variant=0)=>specs.push({itemId:item.id,stage:taskStage,variant,revision:item.revision,
         body:{type,...(batch.recreation_session_id?{}:{productId:item.product_id!}),videoId:item.source_video_id,parameters:{...parameters,...(parameters.recreationPolicy?{generationSnapshot:recreationSnapshot(parameters)}:{})},async:true,idempotencyKey:'fission-'+hash([batch.id,item.id,taskStage,variant,item.revision])}});
       if(stage==='create') {
         const brief=batch.recreation_session_id?await recreationBrief(user.workspaceId,batch.recreation_session_id):await creationProductBrief(user.workspaceId,item.product_id!,item.draft);
         requireFissionBrief(brief, Boolean(batch.recreation_session_id));
-        if(await confirmation(c,item,tasks,user,batch.recreation_session_id,effectiveSettings.durationSeconds,brand?.fingerprint).then(()=>true).catch(()=>false))continue;
+        if(referenceCreativeSnapshot().draftFirstVersion!==1&&await confirmation(c,item,tasks,user,batch.recreation_session_id,effectiveSettings.durationSeconds,brand?.fingerprint).then(()=>true).catch(()=>false))continue;
         const required=requiredFissionFacts(item.draft.requiredFacts);
-        if(latest(tasks,item,'storyboard')?.error_code===requiredFactCode&&missingFissionFacts(required,brief).length)throw new Error('仍有必写卖点未确认，请补充商品事实或删除对应要求');
-        if(tasks.some(t=>t.item_id===item.id&&t.status==='failed'&&t.error_code!==requiredFactCode&&!(t.stage==='transcript'&&referenceFailureCanDegrade(t.error_code))&&t.parameters.workflowVersion===2&&t.parameters.sourceAssetId===sourceRow.sourceAssetId&&t.parameters.productBriefRevision===brief.revision&&t.parameters.durationSeconds===params.durationSeconds&&
+        if(tasks.some(t=>!canMigrateDraft(t)&&t.item_id===item.id&&t.status==='failed'&&t.error_code!==requiredFactCode&&!(t.stage==='transcript'&&referenceFailureCanDegrade(t.error_code))&&t.parameters.workflowVersion===2&&t.parameters.sourceAssetId===sourceRow.sourceAssetId&&t.parameters.productBriefRevision===brief.revision&&t.parameters.durationSeconds===params.durationSeconds&&
           (t.stage==='transcript'||(t.stage==='storyboard'&&t.parameters.count===item.variant_count&&hash(requiredFissionFacts(t.parameters.requiredFacts))===hash(required)&&recreationOptionsKey(t.parameters.recreationOptions)===recreationOptionsKey(options)&&(!brand||brand.fingerprint===t.parameters.brandFingerprint)&&(!batch.recreation_session_id||sameRecreationPolicy(t.parameters.recreationPolicy,item.draft.recreationPolicy,item.variant_count))))))throw new Error('已有失败任务，请使用重试失败项');
         Object.assign(params,{workflowVersion:2,referenceQualityPolicyVersion,sourceAssetId:sourceRow.sourceAssetId,productBriefRevision:brief.revision});
-        Object.assign(params,await referencePipelineSnapshot(user.workspaceId,batch.id+':'+item.id,c));
+        Object.assign(params,await referencePipelineSnapshot(user.workspaceId,batch.id+':'+item.id,c),referenceCreativeSnapshot());
         const speech=latest(tasks,item,'transcript');
         const reusableReference = speech && ['succeeded','failed'].includes(speech.status)
           ? await loadFissionReference(user.workspaceId,speech.id,c).catch(()=>null) : null;
@@ -421,7 +453,7 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
         add('storyboard','storyboard',{...params,adaptationPolicyVersion,referenceAnalysisKey:referenceKey,requiredFacts:required,
           ...(batch.recreation_session_id?{recreationPolicy:recreationPolicy(item.draft.recreationPolicy,item.variant_count),recreationVariantCount:item.variant_count}:{})});
         const spec=specs[specs.length-1];
-        await attachDurationRepair(c, item, tasks, spec, brief);
+        if(params.draftFirstVersion!==1)await attachDurationRepair(c, item, tasks, spec, brief);
         spec.revision=Math.max(item.revision,...tasks.filter(t=>t.item_id===item.id&&t.stage==='storyboard').map(t=>t.revision+1));
         spec.body.idempotencyKey+='-'+hash([brief.revision,referenceKey,spec.revision]).slice(0,16);
       } else if(stage==='prepare') {
@@ -450,9 +482,9 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
           if(await confirmation(c,item,tasks,user,batch.recreation_session_id,effectiveSettings.durationSeconds,brand?.fingerprint).then(()=>true).catch(()=>false))continue;
           if(board?.status==='failed')throw new Error('分镜失败，请使用重试失败项');
           // Revised product/transcript inputs receive a new task identity.
-          const inputRevision=hash([brief.revision,review.data.revision,item.variant_count,recreationOptionsKey(options),item.draft.productSkuKey??'']);
+          const inputRevision=hash([params.referenceAdaptationVersion??null,brief.revision,review.data.revision,item.variant_count,recreationOptionsKey(options),item.draft.productSkuKey??'']);
           const prior=board?(await c.query('SELECT parameters FROM generation_versions WHERE task_id=$1 ORDER BY version DESC LIMIT 1',[board.id])).rows[0]?.parameters:null;
-          const append=Boolean((!machine||(prior?.factAuditVersion===factAuditVersion&&hash(prior?.requiredFacts??[])===hash(params.requiredFacts)))&&prior?.productBrief?.revision===brief.revision&&prior?.transcriptRevision===review.data.revision&&
+          const append=Boolean((prior?.referenceAdaptationVersion??null)===(params.referenceAdaptationVersion??null)&&(!machine||(prior?.factAuditVersion===factAuditVersion&&hash(prior?.requiredFacts??[])===hash(params.requiredFacts)))&&prior?.productBrief?.revision===brief.revision&&prior?.transcriptRevision===review.data.revision&&
             prior?.analysisTaskId===speech.id&&prior?.sourceContext?.videoId===item.source_video_id&&prior?.durationSeconds===params.durationSeconds&&
             recreationOptionsKey(prior?.recreationOptions)===recreationOptionsKey(options)&&(prior?.productSkuKey??'')===(item.draft.productSkuKey??'')&&(!brand||prior?.brandFingerprint===brand.fingerprint));
           add('storyboard','storyboard',{...params,appendStoryboard:append,...(append?{storyboardTaskId:board!.id}:{})});
@@ -460,7 +492,7 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
           specs[specs.length-1].body.idempotencyKey += '-'+inputRevision.slice(0,16);
           if(board)specs[specs.length-1].revision=Math.max(item.revision,...tasks.filter(t=>t.item_id===item.id&&t.stage==='storyboard').map(t=>t.revision+1));
         } else {
-          const ready=await confirmation(c,item,tasks,user,batch.recreation_session_id,effectiveSettings.durationSeconds,brand?.fingerprint);
+          const ready=await confirmation(c,item,tasks,user,batch.recreation_session_id,effectiveSettings.durationSeconds,brand?.fingerprint,true);
           if(item.storyboard_confirmation!==ready.token)throw new Error('请先查看并确认该条分镜');
           if(ready.native) videoRequestSpec({...await videoConfig(user.workspaceId,params),audioMode:ORIGINAL_NATIVE_AUDIO});
           const videoHistory=await videoTasksOf(c,batch.id,item.id);
@@ -480,6 +512,7 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
             const existing=tasks.find(t=>t.item_id===item.id&&t.stage==='generate'&&t.variant===variant&&currentTask(t,ready.storyboard));
             if(existing){skipped.push({itemId:item.id,reason:`${grouped?'本条全部版本':'第 '+variant+' 版'}${existing.status==='failed'?'生成失败，请使用重试失败项':existing.status==='succeeded'?'已完成，无需重复生成':'已有生成任务，请查看任务状态'}`});continue;}
             add('generate',grouped?'batch-fission':'product-video',{...params,mediaTimingPolicyVersion:ready.native?3:2,...(outputQualityPolicy?{outputQualityPolicy}:{}),videoQuoteJournalVersion:ready.storyboard.parameters.videoQuoteJournalVersion,directorPlanVersion:ready.storyboard.parameters.directorPlanVersion,outputQualityPolicyVersion:ready.storyboard.parameters.outputQualityPolicyVersion,outputCandidateLifecycleVersion:ready.storyboard.parameters.outputCandidateLifecycleVersion,nativeSpeechRecoveryVersion:ready.storyboard.parameters.nativeSpeechRecoveryVersion,...(ready.productFactPackFingerprint?{productFactPackFingerprint:ready.productFactPackFingerprint}:{}),...(ready.storyboard.parameters.referenceQualityPolicyVersion !== undefined ? {referenceQualityPolicyVersion:ready.storyboard.parameters.referenceQualityPolicyVersion} : {}),...(ready.storyboard.parameters.adaptationPolicyVersion ? {adaptationPolicyVersion:ready.storyboard.parameters.adaptationPolicyVersion} : {}),count:grouped?item.variant_count:1,storyboardTaskId:ready.storyboard.id,...(!grouped?{storyboardVariantIndex:variant-1}:{}),...(ready.speechFingerprint?{speechFingerprint:ready.speechFingerprint}:{}),
+              ...(ready.storyboard.parameters.draftFirstVersion===1?{draftFirstVersion:1,creativePolicyVersion:1}:{}),
               ...(machine&&batch.recreation_session_id?{recreationPolicy:recreationPolicy(item.draft.recreationPolicy,item.variant_count),recreationVariantCount:item.variant_count,storyboardConfirmation:ready.token}:{}),
               ...(ready.imageFingerprint||ready.confirmedImage ? {productImageFingerprint:ready.imageFingerprint??ready.confirmedImage} : {}),
               ...(ready.native?{audioMode:ORIGINAL_NATIVE_AUDIO,executionPolicy:ready.executionPolicy,
@@ -495,7 +528,8 @@ async function buildSpecs(c: PoolClient,user:GenerationUser,batch:Batch,stage:St
           }
         }
       }
-    }catch(e){specs.splice(specStart);skipped.push({itemId:item.id,reason:e instanceof Error?e.message:'素材尚未就绪'});}
+    }catch(e){specs.splice(specStart);skipped.push({itemId:item.id,reason:e instanceof Error?e.message:'素材尚未就绪',
+      ...(e instanceof HttpError&&e.code==='FISSION_CREATIVE_INPUT_CHANGED'?{recoveryStage:'create' as const}:{})});}
   }
   return {specs,skipped};
 }
@@ -585,8 +619,13 @@ export async function registerFissionBatchRoutes(app:FastifyInstance, downloadPr
       const count=request.body.count??item.variant_count;
       if(!Number.isInteger(count)||count<1||count>100)throw new HttpError(400,'INVALID_VIDEO_COUNT','每条版数须为1至100的整数');
       const tasks=await tasksOf(c,item.batch_id);
-      const allowed=['frameIndex','analysisByFrame','advancedOpen','storyboard','storyboardOutput','results','generatedVideoReady','requiredFacts','recreationPolicy','recreationOptions','productSkuKey'];
+      const allowed=['frameIndex','analysisByFrame','advancedOpen','storyboard','storyboardOutput','results','generatedVideoReady','requiredFacts','recreationPolicy','recreationOptions','productSkuKey','comprehensiveBrief','comprehensivePromptRevision'];
       const draft=Object.fromEntries(Object.entries(request.body.draft??{}).filter(([key])=>allowed.includes(key)));
+      if('comprehensivePromptRevision' in draft&&(!Number.isSafeInteger(draft.comprehensivePromptRevision)||Number(draft.comprehensivePromptRevision)<0))throw new HttpError(400,'COMPREHENSIVE_PROMPT_INVALID');
+      if(draft.comprehensiveBrief!==undefined&&draft.comprehensiveBrief!==null) {
+        const b=draft.comprehensiveBrief as Record<string,unknown>;
+        if(typeof b!=='object'||Array.isArray(b)||b.version!==1||typeof b.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(b.fingerprint)||typeof b.prompt!=='string'||!b.prompt.trim()||b.prompt.length>24000||!Array.isArray(b.advisoryNotes)||b.advisoryNotes.some(s=>typeof s!=='string'||s.length>2000))throw new HttpError(400,'COMPREHENSIVE_PROMPT_INVALID','综合提示词格式无效');
+      }
       if('productSkuKey' in draft) {
         if(typeof draft.productSkuKey!=='string'||draft.productSkuKey.length>120||(!item.product_id&&draft.productSkuKey))throw new HttpError(400,'PRODUCT_SKU_INVALID','SKU须为当前商品的有效标识');
         draft.productSkuKey=draft.productSkuKey.trim();
@@ -594,7 +633,11 @@ export async function registerFissionBatchRoutes(app:FastifyInstance, downloadPr
       if ('storyboardOutput' in draft) {
         const storyboard=latest(tasks,item,'storyboard');
         const baseline=item.draft.storyboardOutput??(storyboard?(await c.query('SELECT parameters FROM generation_versions WHERE task_id=$1 ORDER BY version DESC LIMIT 1',[storyboard.id])).rows[0]?.parameters?.aiStructuredOutput:undefined);
-        draft.storyboardOutput=compileSavedStoryboard(draft.storyboardOutput,baseline);
+        if(storyboard?.parameters.draftFirstVersion===1) {
+          // Compilation may be incomplete while editing. Save the submitted draft intact.
+          const value=draft.storyboardOutput;
+          if(!value||typeof value!=='object'||Array.isArray(value))throw new HttpError(400,'STORYBOARD_DRAFT_INVALID','分镜草稿须为对象');
+        } else draft.storyboardOutput=compileSavedStoryboard(draft.storyboardOutput,baseline);
       }
       if ('recreationOptions' in draft) {
         try { draft.recreationOptions=recreationOptions(draft.recreationOptions); } catch(e) { throw new HttpError(400,'RECREATION_OPTIONS_INVALID',(e as Error).message); }
@@ -608,7 +651,7 @@ export async function registerFissionBatchRoutes(app:FastifyInstance, downloadPr
         draft.recreationPolicy={version:1,variants:Array.from({length:count},(_,index)=>prior.variants[index]??'structure')};
       }
       let locked=false;
-      if(count!==item.variant_count||'requiredFacts' in draft||'recreationPolicy' in draft||'recreationOptions' in draft||'productSkuKey' in draft||draft.storyboardOutput) {
+      if(count!==item.variant_count||'requiredFacts' in draft||'recreationPolicy' in draft||'recreationOptions' in draft||'productSkuKey' in draft||'comprehensiveBrief' in draft||'comprehensivePromptRevision' in draft||draft.storyboardOutput) {
         const storyboard=latest(tasks,item,'storyboard'), videos=await videoTasksOf(c,item.batch_id,item.id);
         locked=tasks.some(t=>t.item_id===item.id&&active(t))||videos.some(t=>currentTask(t,storyboard));
         if(!locked)for(const video of videos) {
@@ -624,6 +667,7 @@ export async function registerFissionBatchRoutes(app:FastifyInstance, downloadPr
       if('recreationPolicy' in draft&&locked)throw new HttpError(409,'FISSION_ITEM_LOCKED','已有执行中任务或成片计划，不能修改版本策略');
       if('recreationOptions' in draft&&locked)throw new HttpError(409,'FISSION_ITEM_LOCKED','已有执行中任务或成片计划，不能修改生成设置');
       if('productSkuKey' in draft&&locked)throw new HttpError(409,'FISSION_ITEM_LOCKED','已有执行中任务或成片计划，不能切换SKU');
+      if(('comprehensiveBrief' in draft||'comprehensivePromptRevision' in draft)&&locked)throw new HttpError(409,'FISSION_ITEM_LOCKED','已有执行中任务或成片计划，不能更改创作提示词');
       if('requiredFacts' in draft) {
         try {draft.requiredFacts=requiredFissionFacts(draft.requiredFacts);}catch(e){throw new HttpError(400,'FISSION_REQUIRED_FACT_INVALID',(e as Error).message);}
         if(locked)throw new HttpError(409,'FISSION_ITEM_LOCKED','已有执行中任务或成片计划，不能修改必写卖点');
@@ -674,7 +718,11 @@ export async function registerFissionBatchRoutes(app:FastifyInstance, downloadPr
           const reviewed=await auditFissionFacts(configured.provider,{
             taskType:'storyboard',model:configured.model,workspaceId:user.workspaceId,taskId:snapshot.ready.storyboard.id,
             provider:'openai-compatible',inputReferences:{},
-          },snapshot.ready.brief,plan,snapshot.ready.required,imageEvidence!,{deliverySettings:snapshot.item.draft.recreationOptions});
+          },snapshot.ready.brief,plan,snapshot.ready.required,imageEvidence!,{deliverySettings:snapshot.item.draft.recreationOptions,
+            allowUserRequiredClaims: Boolean(snapshot.recreationSessionId),creativeInstructions:{
+            system:typeof snapshot.ready.storyboard.parameters.systemPrompt==='string'?snapshot.ready.storyboard.parameters.systemPrompt:'',
+            user:typeof snapshot.ready.storyboard.parameters.userPrompt==='string'?snapshot.ready.storyboard.parameters.userPrompt:'',
+          }});
           warnings.push(...(reviewed.claimWarnings??[]).map(message=>({variantIndex,message})));
         }
         claimReview={token:snapshot.ready.token,policyVersion:factAuditVersion,warnings};
@@ -756,6 +804,7 @@ export async function registerFissionBatchRoutes(app:FastifyInstance, downloadPr
 
       for(const s of plan.specs as Spec[]) {
         if(s.retryTaskId) {
+          await assertCreativeRetryAllowed(c,user.workspaceId,s.retryTaskId);
           const failed=(await c.query('SELECT error_code,error_message FROM generation_tasks WHERE id=$1 FOR UPDATE',[s.retryTaskId])).rows[0];
           if(failed&&isLegacyRejectedVideoSubmission(failed.error_code,failed.error_message)) {
             const empty=(await c.query('SELECT id FROM fission_original_shots WHERE task_id=$1 AND provider_job_id IS NULL AND asset_id IS NULL AND provider_config_fingerprint IS NULL',[s.retryTaskId])).rows;
@@ -779,7 +828,7 @@ export async function registerFissionBatchRoutes(app:FastifyInstance, downloadPr
           continue;
         }
         const quoteId=s.quote&&'id' in s.quote?String(s.quote.id):undefined;
-        if(s.retryTaskId)await assertReferenceRetryCloneable(c,user.workspaceId,s.retryTaskId);
+        if(s.retryTaskId){await assertCreativeRetryAllowed(c,user.workspaceId,s.retryTaskId);await assertReferenceRetryCloneable(c,user.workspaceId,s.retryTaskId);}
         const retrySnapshot=s.retryTaskId?(await c.query('SELECT input_snapshot FROM generation_tasks WHERE id=$1 AND workspace_id=$2',[s.retryTaskId,user.workspaceId])).rows[0]?.input_snapshot:undefined;
         const created=await createGenerationTaskInTransaction(c,user,{...s.body,quoteId},request.requestId,{batchId:batch.id,itemId:s.itemId,stage:s.stage,variant:s.variant,revision:s.revision},retrySnapshot);
         if(s.stage==='storyboard')await c.query("UPDATE fission_batch_items SET draft=draft-'storyboardOutput',storyboard_confirmation=NULL WHERE id=$1",[s.itemId]);

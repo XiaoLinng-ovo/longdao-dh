@@ -57,7 +57,7 @@ test('submission audit reads anchored and legacy prompt bodies without changing 
 test('LLM schema starts with bible and timeline and contains all mandatory directions', () => {
   const prompt = originalPrompt('storyboard', input.parameters), data = JSON.parse(prompt.userPrompt);
   assert.deepEqual(Object.keys(data.requiredOutput).slice(0, 2), ['creativeBible', 'storyTimeline']);
-  for (const rule of ['必须定义全局视觉锚点', '禁止使用缓慢、微微、静止', '每个卖点必须绑定具体的动作', '每2-3秒必须安排动作或景别变化', '严禁出现纯静态的商品展示']) assert.ok(prompt.systemPrompt.includes(rule));
+  for (const rule of ['必须定义全局视觉锚点', '默认采用高动态、快节奏、多动作衔接', '禁止超过3秒的静止或缓慢平移', 'ceil(总秒数/3)', '用户明确指定的风格优先']) assert.ok(prompt.systemPrompt.includes(rule),rule);
   assert.ok(data.requiredOutput.continuityContracts);
   assert.ok(data.requiredOutput.creativeBible.environments[0].layout);
 });
@@ -154,8 +154,25 @@ test('facts, timeline coverage, missing core scene and impossible references rem
     (v: any) => { v.storyTimeline.sellingPointCoverage = []; },
     (v: any) => { v.creativeBible.environments[0].layout = ''; },
     (v: any) => { v.storyTimeline.beats[0].environmentId = 'unknown'; },
-    (v: any) => { v.storyTimeline.beats[0].action = '微微转动'; },
   ]) { const source = raw(); mutate(source); assert.throws(() => validateOriginalPlan(source, brief), { code: 'ORIGINAL_PLAN_INVALID' }); }
+});
+
+test('long static and slow beats preserve creative intent through compilation and video prompts', () => {
+  for (const [action, movement, speed] of [['静止展示杯子', 'static', 'static'], ['缓慢转动杯子，微微抬起，慢动作展示', 'push-in', 'slow']]) {
+    const source = raw();
+    source.shots = [{ ...source.shots[0], durationSeconds: 9 }];
+    source.storyTimeline.beats = [{ ...source.storyTimeline.beats[0], action, range: { startSeconds: 0, endSeconds: 9 }, camera: { framing: 'medium', movement, speed, target: '杯子' } }];
+    source.storyTimeline.sellingPointCoverage[0].beatIds = ['beat-1'];
+    source.continuityContracts = [];
+    const plan = validateOriginalPlan(source, brief, '', [], 9);
+    assert.equal(plan.storyTimeline!.beats[0].action, action);
+    assert.equal(plan.storyTimeline!.beats[0].camera.speed, speed);
+    assert.deepEqual(plan.storyTimeline!.pacing.targetChangeIntervalSeconds, { min: 9, max: 9 });
+    const saved = validateOriginalPlan(compileSavedStoryboard(JSON.parse(JSON.stringify(plan))), brief, '', [], 9);
+    const prompt = originalShotPrompt(saved.shots[0], brief, false);
+    assert.ok(prompt.includes(action));
+    assert.doesNotMatch(prompt, /不要慢动作|动作迅速连贯|画面为手机实拍感/);
+  }
 });
 
 test('new generation retries missing core documents and persists validated production output', async () => {

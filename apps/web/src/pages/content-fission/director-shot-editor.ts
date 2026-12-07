@@ -4,6 +4,10 @@ export type EditableDirectorPlan={version:1;purpose:string;durationSeconds:numbe
   endingState:string;performance:string;voiceover:string;delivery:{emotion:string;emphasis:string[];pauseAfter:string[]};
   soundDesign:{music:string;effects:string[]};editPlan:{transition:'cut';caption:string};continuityGroup:string};
 
+export function canProjectDirectorPlan(value:unknown):value is EditableDirectorPlan {
+  try { projectEditedDirectorPlan(value as EditableDirectorPlan);return true; } catch { return false; }
+}
+
 /** This browser projection is checked against the server compiler in a contract test. */
 export function projectEditedDirectorPlan(value:EditableDirectorPlan){
   const text=(s:string)=>s.trim(),list=(items:string[])=>items.map(text).filter(Boolean);
@@ -23,4 +27,9 @@ export function projectEditedDirectorPlan(value:EditableDirectorPlan){
 export function compileEditedStoryboard<T extends {shots?:Array<{shotPlan?:EditableDirectorPlan}>;variants?:T[]}>(value:T):T{
   return {...value,...(value.variants?{variants:value.variants.map(item=>compileEditedStoryboard(item))}:{}),
     ...(value.shots?{shots:value.shots.map(shot=>shot.shotPlan?{...shot,...projectEditedDirectorPlan(shot.shotPlan)}:shot)}:{})};
+}
+
+export function compileEditableDraft<T extends {shots?:Array<{shotPlan?:EditableDirectorPlan}>;variants?:T[]}>(value:T):T {
+  return {...value,...(value.variants?{variants:value.variants.map(item=>compileEditableDraft(item))}:{}),
+    ...(value.shots?{shots:value.shots.map(shot=>canProjectDirectorPlan(shot.shotPlan)?{...shot,...projectEditedDirectorPlan(shot.shotPlan)}:shot)}:{})};
 }

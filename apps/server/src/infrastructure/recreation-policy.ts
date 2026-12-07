@@ -19,8 +19,12 @@ export function sameRecreationPolicy(a: unknown, b: unknown, count: number): boo
   catch { return false; }
 }
 
+export const referenceStylePolicy = '参考风格约束：默认保留参考视觉观察中明确支持的时代感、服饰类型、环境美术和表演基调，并适配目标商品；古风参考不能仅借用抽象结构后擅自变成现代居家、旅行箱或办公广告。'
+  + '不照搬指不复制原片人物身份、原句、品牌、具体布景和构图，不等于丢弃古风等整体视觉风格。商品参考图约束商品本身，不覆盖视频参考的环境与服饰风格。'
+  + '未观察到的时代、服饰与场景细节保持未知，不臆造朝代或历史真实性。用户明确要求更换风格时遵从该要求；场景变化策略允许改变环境，但不自动等于更换时代和服饰风格。必要的风格取舍须在映射中说明明确用户要求或商品展示冲突，不能仅以重新设计、商品不同或缺少功效资料为由丢弃风格。';
+
 export const recreationDirections: Record<RecreationStrategy, { label: string; preserve: string; change: string }> = {
-  structure: { label: '结构借鉴', preserve: '开头功能、信息顺序与抽象节奏', change: '重新设计口播与画面，不照搬原片人物、场景或构图' },
+  structure: { label: '结构借鉴', preserve: '开头功能、信息顺序、节奏，以及参考观察支持的时代感、服饰类型和环境美术风格', change: '重新创作商品口播与具体动作、布景和构图，不复制原片人物身份；保留整体视觉风格不属于照搬' },
   scene: { label: '场景变化', preserve: '主体外观与已确认事实', change: '优先改变背景、使用场景和环境，不能虚构新的功效或用途' },
   opening: { label: '开头变化', preserve: '主体、事实范围与主要展示内容', change: '优先改变首镜、开场句和切入角度，不夸大事实' },
   expression: { label: '表达变化', preserve: '主体外观、已确认事实与禁止内容', change: '优先改变语气、叙述顺序和演示组合，不新增商品主张' },

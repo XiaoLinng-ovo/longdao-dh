@@ -6,6 +6,7 @@ import { query, withTransaction } from '../infrastructure/postgres.js';
 import { workspaceUser, writerRoles, HttpError, audit, idParams, uuidSchema } from '../infrastructure/http.js';
 import { getObjectStorage } from '../infrastructure/storage.js';
 import { validateProductBrief, validateCreativeMethod, validateOriginalPlan, originalPlanValues, validateDistinctOriginalPlans, type ProductBrief } from '../infrastructure/original-plan.js';
+import { validateStoryboardExecution } from '../infrastructure/storyboard-draft.js';
 import { prepareSourceRemix } from './source-remix-service.js';
 import { isRecordLike } from '../workers/generation-output.js';
 import { ok } from '../types.js';
@@ -109,8 +110,8 @@ export async function loadOriginalStoryboards(workspaceId:string,taskId:unknown,
   const r=await query<{parameters:Record<string,unknown>}>(`SELECT gv.parameters FROM generation_versions gv JOIN generation_tasks gt ON gt.id=gv.task_id AND gt.workspace_id=gv.workspace_id WHERE gv.workspace_id=$1 AND gv.task_id=$2 AND gt.status='succeeded' AND gt.task_type='storyboard' AND gv.origin<>'manual-edit' ORDER BY gv.version DESC LIMIT 1`,[workspaceId,taskId]);
   const p=r?.rows[0]?.parameters;
   if(!p||p.renderMode!=='ai-original'||p.analysisTaskId!==analysisTaskId||(p.transcriptRevision??null)!==(evidence.transcriptRevision??null)||!isRecordLike(p.sourceContext)||p.sourceContext.videoId!==videoId||!isRecordLike(p.productBrief)||p.productBrief.revision!==brief.revision) throw new Error('分镜与当前商品资料、口播核查或参考视频不一致，请重新生成分镜');
-  const plans = originalPlanValues(p.aiStructuredOutput).map(value => validateOriginalPlan(value,brief,isRecordLike(evidence.transcript)?String(evidence.transcript.text??''):'',Array.isArray(evidence.shotMatches)?evidence.shotMatches.filter(isRecordLike).map(s=>String(s.visual??'')):[],durationSeconds,p.recreationOptions));
-  validateDistinctOriginalPlans(plans);
+  const plans = originalPlanValues(p.aiStructuredOutput).map(value => (p.draftFirstVersion===1?validateStoryboardExecution:validateOriginalPlan)(value,brief,isRecordLike(evidence.transcript)?String(evidence.transcript.text??''):'',Array.isArray(evidence.shotMatches)?evidence.shotMatches.filter(isRecordLike).map(s=>String(s.visual??'')):[],durationSeconds,p.recreationOptions));
+  if(p.draftFirstVersion!==1)validateDistinctOriginalPlans(plans);
   return plans;
 }
 export async function loadOriginalStoryboard(...args: [...Parameters<typeof loadOriginalStoryboards>, number?]) {

@@ -1,6 +1,7 @@
 import { useFailureState } from '../../app/useFailureFeedback';
 import { ShotRetrySummary } from '../../components/ShotRetrySummary';
 import { generationShotRetry, type ShotRetryPlan } from '../../services/generation-shot-retry';
+import { creativeRecoveryApi } from '../../services/creative-recovery-api';
 import { OperationProgress } from '../../components/OperationProgress';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -156,17 +157,21 @@ export function GenerationTasksPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [page, setPage] = useState(1);
   const [retryPlan, setRetryPlan] = useState<{ batchId: string; plan: BatchPlan } | null>(null);
+  const [creativeRecovery, setCreativeRecovery] = useState<{ task: GenerationTask; requestIds: string[] } | null>(null);
+  const [creativeRiskAccepted, setCreativeRiskAccepted] = useState(false);
+  const creativeRecoveryDialog=useRef<HTMLElement>(null);
+  const creativeRecoveryPending=useRef(false);
   const [shotRetryPlan,setShotRetryPlan]=useState<{taskId:string;plan:ShotRetryPlan & {operationId:string}}|null>(null);
   const shotRetryDialog=useRef<HTMLElement>(null);
   const shotRetryPending=useRef(false);
   useEffect(()=>{
-    if(!shotRetryPlan)return;
+    if(!shotRetryPlan&&!creativeRecovery)return;
     const previous=document.activeElement as HTMLElement|null;
-    const dialog=shotRetryDialog.current;
-    const controls=()=>Array.from(dialog?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')??[]);
+    const dialog=shotRetryPlan?shotRetryDialog.current:creativeRecoveryDialog.current;
+    const controls=()=>Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled)')??[]);
     controls()[0]?.focus();
     const onKey=(event:KeyboardEvent)=>{
-      if(event.key==='Escape'&&!shotRetryPending.current){event.preventDefault();setShotRetryPlan(null);}
+      if(event.key==='Escape'&&!shotRetryPending.current&&!creativeRecoveryPending.current){event.preventDefault();setShotRetryPlan(null);setCreativeRecovery(null);}
       if(event.key==='Tab'){
         const buttons=controls(),first=buttons[0],last=buttons.at(-1);
         if(!first){event.preventDefault();return;}
@@ -176,7 +181,7 @@ export function GenerationTasksPage() {
     };
     document.addEventListener('keydown',onKey);
     return()=>{document.removeEventListener('keydown',onKey);previous?.focus();};
-  },[shotRetryPlan]);
+  },[shotRetryPlan,creativeRecovery]);
   const [nativeReviewTask,setNativeReviewTask]=useState<GenerationTask|null>(null);
   const [retryError, setRetryError] = useFailureState('任务操作', true);
 
@@ -244,6 +249,26 @@ export function GenerationTasksPage() {
   });
 
   const tasks = linkedTaskId ? linkedTask.data ? [linkedTask.data] : [] : listQuery.data ?? [];
+  const resumeTask = (task: GenerationTask) => task.batchId && task.batchItemId
+    ? batchRetryMutation.mutate({ batchId: task.batchId, itemId: task.batchItemId })
+    : retryMutation.mutate(task.id);
+  const creativeRecoveryPlanMutation = useMutation({
+    mutationFn: async (task: GenerationTask) => ({ task, ...await creativeRecoveryApi.plan(task.id) }),
+    onSuccess: result => {
+      if (!result.requestIds.length) { resumeTask(result.task); return; }
+      setCreativeRiskAccepted(false); setCreativeRecovery(result);
+    },
+    onError: error => setRetryError(error instanceof Error ? error.message : '恢复计划读取失败'),
+  });
+  const creativeRecoveryCommitMutation = useMutation({
+    mutationFn: async (recovery: NonNullable<typeof creativeRecovery>) => {
+      await creativeRecoveryApi.acknowledge(recovery.task.id, recovery.requestIds);
+      return recovery.task;
+    },
+    onSuccess: task => { setCreativeRecovery(null); setRetryError(''); resumeTask(task); },
+    onError: error => setRetryError(error instanceof Error ? error.message : '恢复授权失败'),
+  });
+  creativeRecoveryPending.current=creativeRecoveryCommitMutation.isPending;
   const hasNextPage = !linkedTaskId && tasks.length >= PAGE_SIZE;
   const hasPreviousPage = !linkedTaskId && page > 1;
   const displayedQuery=linkedTaskId?linkedTask:listQuery;
@@ -318,9 +343,8 @@ export function GenerationTasksPage() {
                       </button>
                       <button className="btn ghost small" type="button" onClick={() => cancelMutation.mutate(task.id)} disabled={!['queued', 'running'].includes(task.status)}>撤销</button>
                       {task.nativeShotsAvailable&&<button className="btn ghost small" type="button" onClick={()=>setNativeReviewTask(task)}><Headphones size={16}/>查看已生成镜头</button>}
-                      <button className="btn ghost small" type="button" onClick={() => task.batchId && task.batchItemId
-                        ? batchRetryMutation.mutate({ batchId: task.batchId, itemId: task.batchItemId })
-                        : retryMutation.mutate(task.id)} disabled={task.status !== 'failed' || task.batchDeleted || taskFailure(task).blocked || batchRetryMutation.isPending || retryMutation.isPending} title={task.batchDeleted ? '创作记录已删除，无法重试' : taskFailure(task).blocked ? taskFailure(task).message : undefined}>重试</button>
+                      <button className="btn ghost small" type="button" onClick={() => task.type === 'storyboard' && task.parameters?.creativePolicyVersion === 1
+                        ? creativeRecoveryPlanMutation.mutate(task) : resumeTask(task)} disabled={task.status !== 'failed' || task.batchDeleted || taskFailure(task).blocked || batchRetryMutation.isPending || retryMutation.isPending || creativeRecoveryPlanMutation.isPending || creativeRecoveryCommitMutation.isPending || Boolean(creativeRecovery)} title={task.batchDeleted ? '创作记录已删除，无法重试' : taskFailure(task).blocked ? taskFailure(task).message : undefined}>重试</button>
                     </div></td>
                   </tr>
                   {expandedTaskId === task.id && (
@@ -379,6 +403,13 @@ export function GenerationTasksPage() {
       {shotRetryPlan&&<div className="batch-modal-backdrop"><section ref={shotRetryDialog} role="dialog" aria-modal="true" aria-labelledby="shot-retry-title" className="batch-plan-dialog">
         <h3 id="shot-retry-title">确认重试失败片段</h3><ShotRetrySummary plans={[shotRetryPlan.plan]}/>
         <footer><button type="button" className="btn outline" disabled={shotRetryCommitMutation.isPending} onClick={()=>setShotRetryPlan(null)}>取消</button><button type="button" className="btn primary" disabled={shotRetryCommitMutation.isPending} onClick={()=>shotRetryCommitMutation.mutate(shotRetryPlan)}>确认并开始</button></footer>
+      </section></div>}
+      {creativeRecovery && <div className="batch-modal-backdrop"><section ref={creativeRecoveryDialog} role="dialog" aria-modal="true" aria-labelledby="creative-recovery-title" className="batch-plan-dialog">
+        <h3 id="creative-recovery-title">确认重新请求创意模型</h3>
+        <p>上次请求超时或响应丢失，网关可能仍已执行并计费。本次重新请求可能产生重复费用，原请求记录将保留。</p>
+        <label><input type="checkbox" checked={creativeRiskAccepted} disabled={creativeRecoveryCommitMutation.isPending} onChange={event => setCreativeRiskAccepted(event.target.checked)} />我已核查已有结果，并接受重新请求可能产生的重复费用</label>
+        <footer><button autoFocus className="btn outline" type="button" disabled={creativeRecoveryCommitMutation.isPending} onClick={() => setCreativeRecovery(null)}>取消</button>
+          <button className="btn primary" type="button" disabled={!creativeRiskAccepted || creativeRecoveryCommitMutation.isPending} onClick={() => creativeRecoveryCommitMutation.mutate(creativeRecovery)}>授权重新请求</button></footer>
       </section></div>}
       {retryPlan && <div className="batch-modal-backdrop"><section role="dialog" aria-modal="true" aria-labelledby="generation-retry-title" className="batch-plan-dialog">
         <h3 id="generation-retry-title">确认恢复失败任务</h3>

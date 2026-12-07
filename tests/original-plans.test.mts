@@ -24,10 +24,10 @@ test('general-benefit reminders persist through generation checkpoints without r
   const creator=fixture(async request=>{
     creations++;
     const prompt=JSON.parse(String(request.parameters.userPrompt));
-    assert.match(prompt.requiredFactsInstruction,/按三级营销表达标准允许主观赞美和修辞/);
+    assert.match(prompt.requiredFactsInstruction,/一般非量化非保证性卖点缺少独立依据时仅提醒/);
     return success(candidate);
   });
-  const reviewer=fixture(async()=>{reviews++;return success({approved:true,issues:[],warnings:[warning]});});
+  const reviewer=fixture(async()=>{reviews++;return success({approved:true,issues:[],warnings:[warning],requiredBenefitReview:[{requirementIndex:1,coverage:'explicit',highlighted:true,reason:'口播直接表达保暖',evidence:[{shotIndex:1,field:'voiceover',quote:'保暖又好看'}]}]});});
   const evidence=fissionImageEvidence([{bytes:Buffer.from('fixture'),mimeType:'image/jpeg'}]);
   const result=await generateOriginalPlans(creator,{...input,parameters:{...input.parameters,requiredFacts:['容量500ml']}},1,[],undefined,async variants=>{saved.push(variants);},async value=>{
     return validateOriginalPlan(await auditFissionFacts(reviewer,input,brief,validateOriginalPlan(value,brief),[],evidence),brief);

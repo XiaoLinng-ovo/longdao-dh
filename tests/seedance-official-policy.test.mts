@@ -21,7 +21,7 @@ const brief = { name: 'Cup', appearance: 'White cup', facts: ['Has lid'], prohib
 const method = { hookPattern: 'Demo', pacing: 'Quick', demonstration: 'Open lid', conversion: 'Details', reusableTechniques: ['Demo'], avoidCopying: ['Source'] };
 const draft = (seconds: number, model = 'seedance-2.0', director = false) => {
   const value = JSON.parse(originalPrompt('storyboard', { productBrief: brief, creativeMethod: method, durationSeconds: seconds,
-    videoGenerationModel: model, ...(director ? { directorPlanVersion: 1 } : {}) }).userPrompt).requiredOutput;
+    videoGenerationModel: model, scriptExpressivenessVersion: 1, ...(director ? { directorPlanVersion: 1 } : {}) }).userPrompt).requiredOutput;
   delete value.adaptation;
   return value;
 };
@@ -42,7 +42,7 @@ test('15s and 30s model-legal director clips retain fast beats without an artifi
     const execution = compileVideoGenerationPlan([plan], model);
     assert.equal(execution.requestCount, 1);
     assert.equal(plan.shots[0].durationSeconds, seconds);
-    assert.equal(plan.shots[0].shotPlan!.actionBeats.length, seconds / 3);
+    assert.equal(plan.shots[0].shotPlan!.actionBeats.length, Math.ceil(seconds / 3) + 1);
     assert.ok(plan.storyTimeline!.beats.every(beat => beat.range.endSeconds - beat.range.startSeconds <= 3));
     assert.deepEqual(planOriginalSegments(seconds, model).segments.map(clip => clip.durationSeconds), [seconds]);
   }
@@ -66,7 +66,7 @@ test('malformed optional guidance cannot block an executable plan or discard its
   Object.assign(value, { musicSuggestion: {}, logicSteps: [null], productionTips: false });
   const plan = validateOriginalPlan(value, brief, '', [], 15);
   assert.equal(plan.shots[0].camera, undefined);
-  assert.equal(plan.storyTimeline!.beats.length, 5);
+  assert.equal(plan.storyTimeline!.beats.length, 6);
 });
 
 test('prompts above 12000 characters are transmitted unchanged, once, with no paid retry', async t => {
