@@ -13,6 +13,15 @@ export type BrowserLoginApi = {
   cancel(id: string): Promise<BuyinBrowserLogin>;
 };
 
+async function loginRequest<T>(request: Promise<T>, timeoutMs = 15000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([request, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('登录服务响应超时，请重试连接')), timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
 function LoginDialog({ login, busy, error, onClose, onRetry, command, kind = 'buyin' }: {
   login?: BuyinBrowserLogin; busy: boolean; error: string; onClose(): void; onRetry(): void;
   kind?: 'buyin' | 'video';
@@ -22,6 +31,7 @@ function LoginDialog({ login, busy, error, onClose, onRetry, command, kind = 'bu
   const label = kind === 'video' ? '原视频' : '百应';
   const screen = useRef<HTMLDivElement>(null);
   const [text, setText] = useState('');
+  const [stalled, setStalled] = useState(false);
   const pointer = useRef<number | undefined>(undefined);
   const send = useRef(command);
   send.current = command;
@@ -37,6 +47,13 @@ function LoginDialog({ login, busy, error, onClose, onRetry, command, kind = 'bu
     return () => { node?.close?.(); };
   }, []);
   const hasImage = Boolean(login?.image);
+  useEffect(() => {
+    setStalled(false);
+    if (hasImage || login?.status === 'ready' || login?.status === 'failed' || login?.status === 'disconnected') return;
+    const timer = setTimeout(() => setStalled(true), 30000);
+    return () => clearTimeout(timer);
+  }, [hasImage, login?.status, busy]);
+  const unavailable = Boolean(error || login?.error || stalled || login?.status === 'failed' || login?.status === 'disconnected');
   useEffect(() => {
     const element = screen.current;
     if (!element || !hasImage) return;
@@ -77,11 +94,12 @@ function LoginDialog({ login, busy, error, onClose, onRetry, command, kind = 'bu
           pointer.current = undefined;
           if (point) relay.input('up', point); else relay.cancel();
           if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-        }} /> : <p role="status">{login?.status === 'failed' ? '登录会话不可用' : `正在打开${label}登录页…`}</p>}
+        }} /> : <p role="status">{unavailable ? '登录页面暂不可用，请重试连接' : `正在打开${label}登录页…`}</p>}
     </div>
     {(error || login?.error) && <p className="error" role="alert">{error || login?.error}</p>}
+    {stalled && !error && !login?.error && <p className="error" role="alert">登录页面加载超时，请重新连接</p>}
     <footer>
-      {(login?.status === 'failed' || login?.status === 'disconnected') && <button type="button" className="btn outline" disabled={busy} onClick={onRetry}><RefreshCw size={16} />重新连接</button>}
+      {unavailable && <button type="button" className="btn outline" disabled={busy} onClick={onRetry}><RefreshCw size={16} />重新连接</button>}
       {login?.status === 'waiting' && <><button type="button" className="btn outline" disabled={busy} onClick={() => void command({ type: 'refresh' })}><RefreshCw size={16} />刷新二维码</button>
         <form onSubmit={event => { event.preventDefault(); if (text.trim() && !busy) { void command({ type: 'text', text }).then(() => setText('')); } }}>
           <input aria-label="登录页输入内容" placeholder="验证码 / 输入内容" maxLength={128} value={text} onChange={event => setText(event.target.value)} autoComplete="off" />
@@ -112,7 +130,7 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
       if (pending || actionPending.current) return;
       pending = true;
       const attempt = sequence.current;
-      try { const value = await api.get(); if (alive.current && attempt === sequence.current) {
+      try { const value = await loginRequest(api.get()); if (alive.current && attempt === sequence.current) {
         setLogin(value);
         setError(current => current === `${label}登录状态读取失败，请重试` ? '' : current);
       } }
@@ -125,11 +143,19 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
   }, [allowed, api, open, label]);
   if (!allowed || !api) return null;
   const perform = async (action: () => Promise<BuyinBrowserLogin | void>) => {
+    if (actionPending.current) return;
     sequence.current++; actionPending.current = true; setBusy(true); setError('');
-    try { const value = await action(); if (alive.current && value) setLogin(value); }
-    catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : '百应登录操作失败'); }
+    try { const value = await loginRequest(action(), 45000); if (alive.current && value) setLogin(value); }
+    catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : `${label}登录操作失败`); }
     finally { sequence.current++; actionPending.current = false; if (alive.current) setBusy(false); }
   };
+  const reconnect = () => perform(async () => {
+    // A failed poll does not mean the browser session was lost. Preserve live verification.
+    const current = await loginRequest(api.get());
+    if (current.status === 'ready' || current.status === 'waiting' && current.image) return current;
+    if (current.id && current.status !== 'failed' && current.status !== 'disconnected') await loginRequest(api.cancel(current.id));
+    return loginRequest(api.start());
+  });
   const command = async (value: BuyinBrowserLoginCommand) => {
     if (!login) return;
     if (value.type === 'pointer') {
@@ -154,6 +180,6 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
     }}><LogIn size={16} />{ready ? `查看${kind === 'video' ? '原视频' : ''}登录` : `登录${label}`}</button>
     {login?.id && <button className="icon-btn" type="button" title={`退出${label}登录`} aria-label={`退出${label}登录`} disabled={busy || login.busy} onClick={() => void perform(() => api.cancel(login.id))}><LogOut size={16} /></button>}
     {error && !open && <span className="error" role="alert">{error}</span>}
-    {open && <LoginDialog key={login?.id || 'starting'} kind={kind} login={login} busy={busy} error={error} command={command} onClose={() => setOpen(false)} onRetry={() => void perform(() => api.start())} />}
+    {open && <LoginDialog key={login?.id || 'starting'} kind={kind} login={login} busy={busy} error={error} command={command} onClose={() => setOpen(false)} onRetry={() => void reconnect()} />}
   </section>;
 }

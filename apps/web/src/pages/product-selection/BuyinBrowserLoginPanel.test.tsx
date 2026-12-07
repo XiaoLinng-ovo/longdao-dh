@@ -70,3 +70,73 @@ it('keeps an operation error visible across successful screenshot polls', async 
   await waitFor(() => expect(vi.mocked(client.get).mock.calls.length).toBeGreaterThan(polls));
   expect(screen.getByRole('alert')).toHaveTextContent('Input rejected');
 });
+
+it('offers reconnect after a failed initial status read and a failed start', async () => {
+  const client=api();
+  client.get=vi.fn().mockRejectedValue(new Error('Service unavailable'));
+  client.start=vi.fn().mockRejectedValue(new Error('Connection refused'));
+  render(<BuyinBrowserLoginPanel role="platform_admin" kind="video" api={client} />);
+  await screen.findByRole('alert');
+  fireEvent.click(screen.getByRole('button',{name:'登录原视频'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Connection refused');
+  expect(screen.getByRole('status')).toHaveTextContent('登录页面暂不可用');
+  client.get=vi.fn().mockResolvedValue(disconnected);
+  client.start=vi.fn().mockResolvedValue(waiting);
+  fireEvent.click(screen.getByRole('button',{name:'重新连接'}));
+  expect(await screen.findByAltText('原视频登录页面')).toBeInTheDocument();
+  expect(client.start).toHaveBeenCalledOnce();
+});
+
+it('reconnect recovers an existing verification session without restarting it',async()=>{
+  const client=api();
+  client.get=vi.fn().mockResolvedValue(waiting);
+  client.command=vi.fn().mockRejectedValue(new Error('Network lost'));
+  render(<BuyinBrowserLoginPanel role="platform_admin" kind="video" api={client} />);
+  await waitFor(()=>expect(client.get).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button',{name:'登录原视频'}));
+  fireEvent.click(await screen.findByRole('button',{name:'刷新二维码'}));
+  await screen.findByText('Network lost');
+  fireEvent.click(screen.getByRole('button',{name:'重新连接'}));
+  await waitFor(()=>expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(client.cancel).not.toHaveBeenCalled();
+  expect(client.start).not.toHaveBeenCalled();
+  expect(screen.getByAltText('原视频登录页面')).toBeInTheDocument();
+});
+
+it('a browser that never supplies an image has a timed recovery path',async()=>{
+  vi.useFakeTimers();
+  try {
+    const client=api();
+    client.get=vi.fn().mockResolvedValue({id:'stuck',status:'starting',busy:false});
+    render(<BuyinBrowserLoginPanel role="platform_admin" kind="video" api={client} />);
+    await act(async()=>{});
+    fireEvent.click(screen.getByRole('button',{name:'登录原视频'}));
+    await act(async()=>{await vi.advanceTimersByTimeAsync(30001);});
+    expect(screen.getByRole('alert')).toHaveTextContent('加载超时');
+    fireEvent.click(screen.getByRole('button',{name:'重新连接'}));
+    await act(async()=>{});
+    expect(client.cancel).toHaveBeenCalledWith('stuck');
+    expect(client.start).toHaveBeenCalledOnce();
+    expect(screen.getByAltText('原视频登录页面')).toBeInTheDocument();
+  } finally { vi.useRealTimers(); }
+});
+
+it('a never-settling start times out and late results cannot replace recovered state',async()=>{
+  vi.useFakeTimers();
+  try {
+    const client=api();
+    let finish!:(value:BuyinBrowserLogin)=>void;
+    client.start=vi.fn(()=>new Promise<BuyinBrowserLogin>(resolve=>{finish=resolve;}));
+    render(<BuyinBrowserLoginPanel role="platform_admin" kind="video" api={client} />);
+    await act(async()=>{});
+    fireEvent.click(screen.getByRole('button',{name:'登录原视频'}));
+    await act(async()=>{await vi.advanceTimersByTimeAsync(45001);});
+    expect(screen.getByRole('button',{name:'重新连接'})).toBeEnabled();
+    client.get=vi.fn().mockResolvedValue(waiting);
+    fireEvent.click(screen.getByRole('button',{name:'重新连接'}));
+    await act(async()=>{});
+    await act(async()=>{finish({id:'late',status:'failed',busy:false});});
+    expect(screen.getByAltText('原视频登录页面')).toBeInTheDocument();
+    expect(client.start).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
