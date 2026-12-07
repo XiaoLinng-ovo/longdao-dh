@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BuyinBrowserLogins } from '../apps/server/src/modules/buyin-browser-login.js';
 import { processNextBuyinArchive, startBuyinArchiveWorker } from '../apps/server/src/workers/buyin-video-archive.js';
-import { VideoBrowserInteractionRequired } from '../apps/server/src/modules/buyin-video-downloader.js';
+import { VideoBrowserInteractionRequired, VideoSourceUnavailable } from '../apps/server/src/modules/buyin-video-downloader.js';
 import type { DownloadJob } from '../apps/server/src/modules/video-download-service.js';
 import { StorageOperationError } from '../apps/server/src/infrastructure/storage-errors.js';
 import { BuyinMediaEnvironmentError } from '../apps/server/src/infrastructure/buyin-python-media.js';
@@ -35,6 +35,23 @@ test('automatic archive uses the private browser and attaches to the original ma
     assert.equal(f.released.length, 0);
     assert.equal(f.logins.available().length, 1);
   } finally {await f.logins.close();}
+});
+
+test('a confirmed deleted video is skipped without verification and the next job can run', async () => {
+  const f = await fixture();
+  const skipped: DownloadJob[]=[];
+  try {
+    f.deps.download=async()=>{throw new VideoSourceUnavailable('视频不存在');};
+    const deps={...f.deps,async skipUnavailable(value:DownloadJob){skipped.push(value);return true;}};
+    assert.equal(await processNextBuyinArchive(deps),true);
+    assert.deepEqual(skipped,[job]);
+    assert.equal(f.released.length,0);
+    assert.equal(f.sent.length,0);
+    assert.equal(f.logins.available().length,1);
+    deps.download=async()=>Buffer.from('next video');
+    assert.equal(await processNextBuyinArchive(deps),true);
+    assert.equal(f.ingested.length,1);
+  }finally{await f.logins.close();}
 });
 
 test('no login, busy browser and global environment failure do not consume attempts', async () => {

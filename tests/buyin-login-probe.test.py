@@ -42,6 +42,19 @@ class LoginProbeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await driver.douyin_authenticated(page, context))
         video.evaluate_all.assert_not_awaited()
 
+    async def test_expired_challenge_video_does_not_require_playback_or_another_scan(self):
+        for message in ('你要找的视频不存在', '你要找的视频不见了', '该视频已被作者删除'):
+            page, context, body, video = self.fixture()
+            body.inner_text.return_value = message
+            video.evaluate_all.return_value = False
+            self.assertTrue(await driver.douyin_authenticated(page, context, challenge=True))
+            video.evaluate_all.assert_not_awaited()
+            context.cookies.return_value = []
+            self.assertFalse(await driver.douyin_authenticated(page, context, challenge=True))
+            context.cookies.return_value = [{'name': 'sessionid', 'value': 'fixture-only'}]
+            body.inner_text.return_value = message + '\n安全验证'
+            self.assertFalse(await driver.douyin_authenticated(page, context, challenge=True))
+
     async def test_closed_browser_is_not_reported_as_transient_navigation(self):
         page, context, body, _ = self.fixture()
         page.is_closed.return_value = True

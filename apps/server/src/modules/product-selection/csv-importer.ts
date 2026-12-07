@@ -335,7 +335,11 @@ export async function importBuyinCsv(options: { productsFile: string; videosFile
     const productIds = new Map<string, string>();
     for (const item of plan.items) productIds.set(String(item.metadata.productId), await upsertProduct(client, options.workspaceId, item));
     const coverTargets = new Map<string, ImportedVideoCover>();
+    const unavailable = await client.query<{url:string}>(`SELECT DISTINCT source_url AS url FROM video_download_jobs
+      WHERE workspace_id=$1 AND source_metadata->>'sourceUnavailable'='true'`, [options.workspaceId]);
+    const unavailableUrls = new Set(unavailable.rows.map(row => row.url));
     for (const video of plan.videos) {
+      if (unavailableUrls.has(String(video.metadata.sourceUrl))) continue;
       const saved = await client.query<{ id: string }>(`INSERT INTO video_materials(workspace_id,product_id,title,source_platform,creator_name,views,conversion_rate,duration_seconds,metadata,review_status)
         VALUES($1,$2,$3,'抖音',$4,$5,$6,$7,$8::jsonb,'pending')
         ON CONFLICT (workspace_id,product_id,(metadata->>'sourceVideoId')) WHERE metadata->>'collectionFormat'='buyin-csv-v1'

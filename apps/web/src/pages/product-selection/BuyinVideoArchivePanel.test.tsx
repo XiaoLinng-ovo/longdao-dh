@@ -8,6 +8,14 @@ function client() {
   backfill: vi.fn(async () => ({queued: 2})), retry: vi.fn(async () => ({queued: 1}))};
 }
 describe('original video archive administration', () => {
+  it('shows skipped invalid sources separately from failures',async()=>{
+    const api=client();
+    const value=await api.get();
+    api.get=vi.fn().mockResolvedValue({...value,counts:{...value.counts,cancelled:2}});
+    render(<BuyinVideoArchivePanel role="platform_admin" api={api} />);
+    expect(await screen.findByText('已跳过 2')).toBeInTheDocument();
+    expect(screen.getByText('失败 1')).toBeInTheDocument();
+  });
   it.each(['tenant_admin', 'member', null])('does not expose controls or fetch status for %s', role => {
     const api = client(); const {container} = render(<BuyinVideoArchivePanel role={role} api={api} />);
     expect(container).toBeEmptyDOMElement(); expect(api.get).not.toHaveBeenCalled();

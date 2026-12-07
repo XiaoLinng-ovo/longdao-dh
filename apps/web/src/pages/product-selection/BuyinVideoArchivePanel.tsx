@@ -56,6 +56,7 @@ export function BuyinVideoArchivePanel({role, api: injectedApi}: {role?: string 
       <span>处理中 {(counts.downloading ?? 0) + (counts.uploading ?? 0) + (counts.verifying ?? 0)}</span>
       <span className="is-success">已入库 {counts.succeeded ?? 0}</span>
       <span className={counts.failed ? 'is-failed' : ''}>失败 {counts.failed ?? 0}</span>
+      {!!counts.cancelled && <span>已跳过 {counts.cancelled}</span>}
     </div>
     {notice && <p role="status">{notice}</p>}
     {error && <p className="error" role="alert">{error}</p>}

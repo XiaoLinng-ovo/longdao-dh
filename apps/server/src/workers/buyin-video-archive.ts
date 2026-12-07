@@ -1,6 +1,6 @@
-import { archiveWorkerState, claimBuyinArchiveJob, releaseBuyinArchiveJob } from '../modules/buyin-video-archive.js';
+import { archiveWorkerState, claimBuyinArchiveJob, releaseBuyinArchiveJob, skipUnavailableBuyinArchiveJob } from '../modules/buyin-video-archive.js';
 import { videoBrowserLogins } from '../modules/buyin-browser-login.js';
-import { downloadBuyinVideo, VideoBrowserInteractionRequired } from '../modules/buyin-video-downloader.js';
+import { downloadBuyinVideo, VideoBrowserInteractionRequired, VideoSourceUnavailable } from '../modules/buyin-video-downloader.js';
 import { ingestDownloadBuffer } from '../modules/video-download-service.js';
 import { getObjectStorage } from '../infrastructure/storage.js';
 import { verifyIngestEnvironment } from '../infrastructure/video-ingest.js';
@@ -12,6 +12,7 @@ import { BuyinMediaEnvironmentError, verifyBuyinPythonMedia } from '../infrastru
 const defaults = {
   logins: videoBrowserLogins, claim: claimBuyinArchiveJob, release: releaseBuyinArchiveJob,
   download: downloadBuyinVideo, ingest: ingestDownloadBuffer,
+  skipUnavailable: skipUnavailableBuyinArchiveJob,
   async verify() {
     await verifyIngestEnvironment();
     await verifyBuyinPythonMedia();
@@ -21,7 +22,7 @@ const defaults = {
   },
 };
 
-export async function processNextBuyinArchive(deps = defaults) {
+export async function processNextBuyinArchive(deps: Omit<typeof defaults, 'skipUnavailable'> & {skipUnavailable?: typeof skipUnavailableBuyinArchiveJob} = defaults) {
   const sessions = deps.logins.available();
   if (!sessions.length) {
     archiveWorkerState.state = 'login_required'; archiveWorkerState.detail = '请在原视频登录入口扫码';
@@ -44,6 +45,11 @@ export async function processNextBuyinArchive(deps = defaults) {
         await deps.ingest(job, bytes, true);
         archiveWorkerState.state = 'ready'; archiveWorkerState.detail = '原视频已校验入库';
       } catch (error) {
+        if (error instanceof VideoSourceUnavailable) {
+          await (deps.skipUnavailable ?? skipUnavailableBuyinArchiveJob)(job);
+          archiveWorkerState.state = 'ready'; archiveWorkerState.detail = '已跳过失效视频，继续处理后续任务';
+          return true;
+        }
         const disconnected = /(?:browser|context|connection|target).*(?:closed|disconnected)|ECONNREFUSED/i.test(error instanceof Error ? error.message : '');
         const interaction = error instanceof VideoBrowserInteractionRequired;
         const environment = error instanceof StorageOperationError || error instanceof VideoToolError || error instanceof BuyinMediaEnvironmentError;

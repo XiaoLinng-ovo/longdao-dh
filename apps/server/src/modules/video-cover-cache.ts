@@ -49,6 +49,7 @@ export async function cacheRemoteVideoCover(workspaceId: string, materialId: str
           [workspaceId, materialId],
         );
         if (!current.rows[0]) throw new Error('VIDEO_MATERIAL_NOT_FOUND');
+        if (current.rows[0].metadata?.archivedAt) throw new Error('VIDEO_MATERIAL_ARCHIVED');
 
         const existingId = current.rows[0].metadata?.coverAssetId;
         if (typeof existingId === 'string' && uuidPattern.test(existingId)) {

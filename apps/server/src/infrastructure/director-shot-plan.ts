@@ -11,7 +11,18 @@ export class DirectorShotPlanError extends Error {
   readonly code='SHOT_EXECUTION_UNSUPPORTED';
 }
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
-export function validateDirectorShotPlan(value:unknown,factCount:number):DirectorShotPlan {
+const timelineTolerance=.001;
+function timelineSeconds(value:unknown):number {
+  if(typeof value==='number')return value;
+  if(typeof value!=='string')return NaN;
+  const text=value.trim();
+  if(/^\d+(?:\.\d+)?$/.test(text))return Number(text);
+  if(!/^\d+:\d{2}(?:\:\d{2})?(?:\.\d+)?$/.test(text))return NaN;
+  const parts=text.split(':').map(Number);
+  if(parts.slice(1).some(part=>part>=60))return NaN;
+  return parts.reduce((seconds,part)=>seconds*60+part,0);
+}
+export function validateDirectorShotPlan(value:unknown,factCount:number,segmentStartSeconds=0):DirectorShotPlan {
   const fail=(field:string):never=>{throw new DirectorShotPlanError('结构化分镜字段无效或尚未支持：'+field+'；未静默丢弃后提交视频');};
   const text=(v:unknown,field:string,max:number,empty=false)=>typeof v==='string'&&v.length<=max&&(empty||v.trim())?v.trim():fail(field);
   const list=(v:unknown,field:string,maxItems:number,maxText:number)=>Array.isArray(v)&&v.length<=maxItems?v.map(item=>text(item,field,maxText)):fail(field);
@@ -23,13 +34,25 @@ export function validateDirectorShotPlan(value:unknown,factCount:number):Directo
   if(Object.keys(value).some(key=>!allowed.includes(key)))return fail('unknown-directive');
   if(!Array.isArray(value.productEvidenceRefs)||value.productEvidenceRefs.some(id=>!Number.isInteger(id)||Number(id)<1||Number(id)>factCount))return fail('productEvidenceRefs');
   if(!Array.isArray(value.actionBeats)||!value.actionBeats.length)return fail('actionBeats');
+  const duration=Number(value.durationSeconds);
+  const first=value.actionBeats[0],last=value.actionBeats.at(-1);
+  // Only a known clip boundary can authorize conversion from film-global to clip-local time.
+  const offset=Number.isFinite(segmentStartSeconds)&&segmentStartSeconds>timelineTolerance&&record(first)&&record(last)
+    &&Math.abs(timelineSeconds(first.start)-segmentStartSeconds)<=timelineTolerance
+    &&Math.abs(timelineSeconds(last.end)-(segmentStartSeconds+duration))<=timelineTolerance?segmentStartSeconds:0;
   let cursor=0;
-  const actionBeats=value.actionBeats.map(beat=>{
+  const actionBeats=value.actionBeats.map((beat,index)=>{
     if(record(beat)&&Object.keys(beat).some(key=>!['start','end','action','endState'].includes(key)))return fail('actionBeats.unknown-directive');
-    if(!record(beat)||typeof beat.start!=='number'||typeof beat.end!=='number'||!Number.isFinite(beat.start)||!Number.isFinite(beat.end)||Math.abs(beat.start-cursor)>.001||beat.end<=beat.start||beat.end>Number(value.durationSeconds))return fail('actionBeats.timeline');
-    cursor=beat.end;return {start:beat.start,end:beat.end,action:text(beat.action,'action',80),endState:text(beat.endState,'endState',80)};
+    if(!record(beat))return fail(`actionBeats.timeline：第 ${index+1} 个片内节拍须为对象`);
+    const start=timelineSeconds(beat.start)-offset,end=timelineSeconds(beat.end)-offset;
+    if(!Number.isFinite(start)||!Number.isFinite(end))return fail(`actionBeats.timeline：第 ${index+1} 个片内节拍的 start/end 须为秒数或 MM:SS / HH:MM:SS 时间码`);
+    if(Math.abs(start-cursor)>timelineTolerance||end<=start||end<=cursor||end>duration+timelineTolerance)
+      return fail(`actionBeats.timeline：第 ${index+1} 个片内节拍为 ${start}-${end} 秒，应从 ${cursor} 秒连续衔接且结束不超过 ${duration} 秒；片内快剪不受单次生成最短时长限制`);
+    const snappedEnd=Math.abs(end-duration)<=timelineTolerance?duration:end;
+    const normalized={start:cursor,end:snappedEnd,action:text(beat.action,'action',80),endState:text(beat.endState,'endState',80)};
+    cursor=snappedEnd;return normalized;
   });
-  if(Math.abs(cursor-Number(value.durationSeconds))>.001)return fail('actionBeats.coverage');
+  if(Math.abs(cursor-duration)>timelineTolerance)return fail(`actionBeats.coverage：片内节拍只覆盖到 ${cursor} 秒，须连续覆盖本次生成的 0-${duration} 秒`);
   const camera=value.cameraPlan,delivery=value.delivery,sound=value.soundDesign,edit=value.editPlan;
   if(!record(camera)||!record(delivery)||!record(sound)||!record(edit))return fail('cameraPlan/delivery/soundDesign/editPlan');
   for(const [object,keys] of [[camera,['framing','movement','speed','target']],[delivery,['emotion','emphasis','pauseAfter']],[sound,['music','effects']]] as const)
@@ -48,8 +71,8 @@ export function validateDirectorShotPlan(value:unknown,factCount:number):Directo
     editPlan:{transition:choice(edit.transition,'editPlan.transition',['cut'] as const),caption:text(edit.caption,'editPlan.caption',180,true)},continuityGroup:text(value.continuityGroup,'continuityGroup',80)};
 }
 
-export function compileDirectorShotPlan(value:unknown,facts:string[]) {
-  const plan=validateDirectorShotPlan(value,facts.length);
+export function compileDirectorShotPlan(value:unknown,facts:string[],segmentStartSeconds=0) {
+  const plan=validateDirectorShotPlan(value,facts.length,segmentStartSeconds);
   const visual=[plan.subject,plan.setting,'开场：'+plan.openingState,'结束：'+plan.endingState].join('；');
   const projection={durationSeconds:plan.durationSeconds,visual,videoPrompt:JSON.stringify(plan),voiceover:plan.voiceover,
     sellingPoint:plan.productEvidenceRefs.map(id=>facts[id-1]).join('；'),factIds:plan.productEvidenceRefs,

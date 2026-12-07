@@ -100,13 +100,14 @@ export function validateOriginalPlan(value: unknown, brief: ProductBrief, refere
   catch (error) { throw new OriginalPlanValidationError(error instanceof Error ? error.message : '视觉锚点无效'); }
   const ref = normalized(referenceText);
   const spoken: string[] = [];
+  let segmentStartSeconds=0;
   const shots = value.shots.map((s, index) => {
     const label = `第 ${index + 1} 个镜头`;
     if (!record(s)) throw new OriginalPlanValidationError(`${label}须为 JSON 对象`);
     if ('sourceStartSeconds' in s || 'sourceEndSeconds' in s) throw new OriginalPlanValidationError(`${label}不能包含原片剪辑时间（sourceStartSeconds/sourceEndSeconds），即使为空也须移除`);
     if(s.shotPlan!==undefined) {
-      try {const compiled=compileDirectorShotPlan(s.shotPlan,brief.facts);s={...s,...compiled.projection,shotPlan:compiled.plan};}
-      catch(error){throw new OriginalPlanValidationError(error instanceof Error?error.message:'结构化分镜无效');}
+      try {const compiled=compileDirectorShotPlan(s.shotPlan,brief.facts,segmentStartSeconds);s={...s,...compiled.projection,shotPlan:compiled.plan};}
+      catch(error){throw new OriginalPlanValidationError(`${label}：${error instanceof Error?error.message:'结构化分镜无效'}`);}
     }
     const seconds = planInteger(s.durationSeconds);
     if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_SUPPORTED_VIDEO_CLIP_SECONDS) throw new OriginalPlanValidationError(`${label}的时长（durationSeconds）须为 1 至 ${MAX_SUPPORTED_VIDEO_CLIP_SECONDS} 秒整数，具体档位以视频模型能力为准，不能带单位`);
@@ -131,6 +132,7 @@ export function validateOriginalPlan(value: unknown, brief: ProductBrief, refere
     }
     if (referenceVisuals.some(v => normalized(v).length >= 8 && normalized(v) === normalized(s.visual as string))) referenceWarnings.add('部分画面描述与参考相同，建议检查人物、场景和构图是否需要重新设计。');
     const guidance = sanitizeShotGuidance(s);
+    segmentStartSeconds+=seconds;
     return { ...guidance, ...(globalVisualAnchor ? { globalVisualAnchor } : {}), index:index+1, durationSeconds:seconds, visual:(s.visual as string).trim(), videoPrompt:(s.videoPrompt as string).trim(), voiceover:(s.voiceover as string).trim(), sellingPoint:(s.sellingPoint as string).trim(), factIds:[...new Set(factIds)],...(s.shotPlan?{shotPlan:s.shotPlan as DirectorShotPlan}:{}) };
   });
   const totalSeconds = shots.reduce((sum,s)=>sum+s.durationSeconds,0);
@@ -157,7 +159,8 @@ export function originalPrompt(taskType: string, parameters: Record<string, unkn
   const videoModel = typeof parameters.videoGenerationModel === 'string' ? parameters.videoGenerationModel : '';
   const allowedShotDurations = videoClipDurations(videoModel);
   const segmentation = parameters.durationSeconds === undefined ? undefined : planOriginalSegments(parameters.durationSeconds, videoModel);
-  const videoGeneration = { model: videoModel, allowedShotDurations, exactDuration: true, ...(segmentation ? {
+  const videoGeneration = { model: videoModel, allowedShotDurations, exactDuration: true,
+    clipAndBeatPolicy: 'shots 的每一项代表一次视频生成请求，不是一次片内切镜。单次生成12秒时可在同一项shotPlan.actionBeats中安排0-2、2-4、4-6、6-8、8-12秒的多个镜头。内部景别切换、快剪和动作节拍不受allowedShotDurations最短时长限制，不要因此拆成多次请求。actionBeats.start/end使用片段内数字秒数，从0连续覆盖durationSeconds，不留空隙、不重叠；片段间转场才交给后期剪辑。', ...(segmentation ? {
     segmentation: { ...segmentation, strategy: 'variable-length', mayAdjustAtSemanticBoundaries: true, transitionMode: 'cut', firstLastFramesEnabled: false,
       instructions: '这是合法生成时长预案，不是原视频切点。先按CreativeBible和StoryTimeline设计完整动作，再选择合法片段边界；内部节拍由内容需要决定，不为快剪机械增加独立调用。相邻片段必须复用全局视觉锚点、环境布局、商品身份与人物定义，可从无模特商品展示自然切到模特上身，人物及换场景必须提前在全片方案中定义。' },
   } : {}) };

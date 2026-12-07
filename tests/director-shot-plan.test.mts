@@ -64,6 +64,42 @@ test('ShotPlan rejects unsupported edit effects, unknown directives, uncovered b
     p=>p.cameraPlan.speed='static',p=>p.cameraPlan.movement='spin-and-morph',p=>p.productEvidenceRefs=[2],p=>p.actionBeats[0].teleport=true,p=>p.overridePolicy='ignore'];
   for(const mutate of cases){const value=director();mutate(value);assert.throws(()=>validateDirectorShotPlan(value,1),{code:'SHOT_EXECUTION_UNSUPPORTED'});}
 });
+test('one 12-second generation request can contain multiple clip-local fast-cut beats',()=>{
+  const plan=director();plan.durationSeconds=12;
+  plan.actionBeats=[0,2,4,6,8].map((start,index)=>({start,end:index===4?12:start+2,action:'动作'+(index+1),endState:'状态'+(index+1)}));
+  const validated=validateDirectorShotPlan(plan,1);
+  assert.deepEqual(validated.actionBeats.map(beat=>[beat.start,beat.end]),[[0,2],[2,4],[4,6],[6,8],[8,12]]);
+  const shot={index:1,durationSeconds:12,visual:'杯子快剪展示',videoPrompt:'杯子快剪展示',voiceover:'看这里',sellingPoint:'容量500ml',factIds:[1],shotPlan:plan};
+  const original=validateOriginalPlan({title:'快剪',creativeConcept:'单片内快剪',adaptationNotes:'独立创作',publishCopy:'',shots:[shot]},brief,'',[],12);
+  const prompt=JSON.parse(originalShotPrompt(original.shots[0],brief,false,nativeAudioDirection(original,undefined,COMPILED_ORIGINAL_EXECUTION_POLICY)));
+  assert.equal(prompt.generationScope.requestCount,1);
+  assert.equal(prompt.generationScope.durationSeconds,12);
+  assert.equal(prompt.generationScope.internalCutsAllowed,true);
+  assert.match(prompt.instruction,/ONE video clip/);
+  assert.match(prompt.instruction,/Internal cuts are not separate generation requests/);
+});
+test('director beat timelines normalize harmless provider formatting but reject real gaps',()=>{
+  const plan=director();plan.durationSeconds=5;
+  plan.actionBeats=[{start:'00:00',end:'00:02',action:'展示',endState:'状态'},{start:'2.0004',end:'5.0004',action:'收尾',endState:'完成'}] as never;
+  const normalized=validateDirectorShotPlan(plan,1);
+  assert.deepEqual(normalized.actionBeats.map(beat=>[beat.start,beat.end]),[[0,2],[2,5]]);
+  for(const start of [2,4]){
+    const invalid=director();invalid.actionBeats[1].start=start;
+    assert.throws(()=>validateDirectorShotPlan(invalid,1),/第 2 个片内节拍/);
+  }
+  assert.equal((plan.actionBeats[0] as unknown as {start:string}).start,'00:00');
+  assert.equal(compileDirectorShotPlan(plan,brief.facts).hash,compileDirectorShotPlan(normalized,brief.facts).hash);
+});
+test('known whole-film offsets are converted to local clip time without rescaling',()=>{
+  const plan=director();plan.durationSeconds=5;
+  plan.actionBeats=[{start:12,end:14,action:'展示',endState:'状态'},{start:14,end:17,action:'收尾',endState:'完成'}];
+  const normalized=validateDirectorShotPlan(plan,1,12);
+  assert.deepEqual(normalized.actionBeats.map(beat=>[beat.start,beat.end]),[[0,2],[2,5]]);
+  assert.throws(()=>validateDirectorShotPlan(plan,1),/第 1 个片内节拍/);
+  assert.throws(()=>validateDirectorShotPlan(plan,1,10),/第 1 个片内节拍/);
+  const original=validateOriginalPlan({...rawPlan(),shots:[{shotPlan:director()},{shotPlan:{...plan,actionBeats:plan.actionBeats.map(beat=>({...beat,start:beat.start-7,end:beat.end-7}))}}]},brief,'',[],10);
+  assert.deepEqual(original.shots[1].shotPlan?.actionBeats.map(beat=>[beat.start,beat.end]),[[0,2],[2,5]]);
+});
 test('compiler hash changes with director intent, while repeated compilation is deterministic',()=>{
   const first=compileDirectorShotPlan(director(),brief.facts);assert.equal(compileDirectorShotPlan(director(),brief.facts).hash,first.hash);
   const next=director();next.cameraPlan.movement='pull-out';assert.notEqual(compileDirectorShotPlan(next,brief.facts).hash,first.hash);

@@ -6,7 +6,7 @@ import { originalPrompt, validateOriginalPlan } from '../apps/server/src/infrast
 import { originalPacingBeats, originalPacingPolicy } from '../apps/server/src/infrastructure/original-staging.ts';
 import { buildPromptParameters } from '../apps/server/src/infrastructure/ai-providers/prompt-builder.ts';
 import { generateOriginalPlans } from '../apps/server/src/workers/original-plans.ts';
-import { validateDirectorShotPlan } from '../apps/server/src/infrastructure/director-shot-plan.ts';
+import { compileDirectorShotPlan, validateDirectorShotPlan } from '../apps/server/src/infrastructure/director-shot-plan.ts';
 import { generateOriginalClip } from '../apps/server/src/infrastructure/ai-providers/video.ts';
 import { renderOriginalScenes } from '../apps/server/src/infrastructure/original-renderer.ts';
 
@@ -90,6 +90,27 @@ test('two- and three-second clips submit exact seconds to a compatible gateway',
     });
     assert.deepEqual(requested, ['2', '3']);
   } finally { server.closeAllConnections();await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test('real native-audio rendering keeps five internal cuts in one 12-second generation call', { timeout: 60000 }, async () => {
+  const draft=JSON.parse(originalPrompt('storyboard',{...parameters,durationSeconds:12,directorPlanVersion:1}).userPrompt).requiredOutput;
+  assert.equal(draft.shots.length,1);
+  const director=draft.shots[0].shotPlan;
+  director.actionBeats=[0,2,4,6,8].map((start,index)=>({start,end:index===4?12:start+2,action:'Action '+index,endState:'State '+index}));
+  const compiled=compileDirectorShotPlan(director,brief.facts);
+  const shot={...draft.shots[0],...compiled.projection,shotPlan:compiled.plan};
+  const clip=execFileSync(process.env.FFMPEG_PATH||'ffmpeg',['-v','error','-f','lavfi','-i','color=c=green:s=64x64:r=24:d=12',
+    '-c:v','libx264','-pix_fmt','yuv420p','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'],{windowsHide:true,timeout:15000,maxBuffer:4*1024*1024});
+  let requests=0;
+  const output=await renderOriginalScenes({shots:[shot],options:{version:1,durationSeconds:12,aspectRatio:'1:1',resolution:'480p',targetPlatform:'general',language:'zh-CN',voiceover:false,soundEffects:false,preserveBrand:false,transitionMode:'cut'},size:'64x64',durationSeconds:12,
+    generate:async submitted=>{
+      requests++;assert.equal(submitted.durationSeconds,12);assert.equal(submitted.shotPlan?.actionBeats.length,5);
+      return {bytes:clip,providerJobId:'local-12',generatedAssetId:'local-12'};
+    }});
+  assert.equal(requests,1);
+  assert.equal(output.timeline.length,1);
+  assert.equal(output.assemblyIntegrity.joins.length,0);
+  assert.equal(output.assemblyIntegrity.frameCount,288);
 });
 
 test('real FFmpeg assembles 3+3+2 into eight seconds without stretching clips', { timeout: 60000 }, async () => {

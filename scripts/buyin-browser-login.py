@@ -37,7 +37,11 @@ async def douyin_authenticated(page, context, challenge=False):
         cookies = await context.cookies(DOUYIN_LOGIN_URL)
         logged_in = any(c['name'] in ('sessionid', 'sessionid_ss') and c['value'] for c in cookies)
         blocked = any(text in body for text in VERIFICATION_TEXT)
-        playable = not challenge or await page.locator('video').evaluate_all(
+        # An expired challenge video must not hold an authenticated account hostage.
+        missing = any(re.fullmatch(
+            r'(?:你(?:要找|想找|要|想|找)的|该|此|当前)?(?:视频|作品)(?:已被(?:作者)?删除|已删除|不存在|不存在了|不见了|已下架|已失效)[！!。\s]*', line.strip())
+            for line in body.splitlines())
+        playable = not challenge or missing or await page.locator('video').evaluate_all(
             'videos => videos.some(v => v.readyState > 0 && v.currentSrc)')
         return urlparse(page.url).hostname == urlparse(DOUYIN_LOGIN_URL).hostname and logged_in and not blocked and playable
     except PlaywrightError:

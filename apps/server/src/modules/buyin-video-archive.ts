@@ -24,6 +24,8 @@ export async function enqueueBuyinVideoArchive(client: PoolClient, workspaceId: 
       AND ($2::text IS NULL OR v.metadata->>'sourceProductId'=$2)
       AND NOT (a.id IS NOT NULL AND a.status='ready' AND a.deleted_at IS NULL AND a.byte_size>0 AND a.mime_type LIKE 'video/%')
       AND v.metadata->>'sourceUrl' ~ '^https://www[.]douyin[.]com/video/[0-9]+([/?#].*)?$'
+      AND NOT EXISTS (SELECT 1 FROM video_download_jobs dead WHERE dead.workspace_id=v.workspace_id
+        AND dead.source_url=v.metadata->>'sourceUrl' AND dead.source_metadata->>'sourceUnavailable'='true')
       AND NOT EXISTS (SELECT 1 FROM video_download_jobs j JOIN video_download_batches b ON b.id=j.batch_id
         WHERE j.workspace_id=v.workspace_id AND j.source_id=v.id::text AND j.status<>'cancelled'
           AND (b.selection->>'purpose'='buyin-auto-archive' OR j.status<>'failed'))
@@ -87,6 +89,66 @@ export async function releaseBuyinArchiveJob(job: DownloadJob, needsLogin: boole
     if (updated.rowCount) await client.query(`UPDATE video_materials SET metadata=metadata || jsonb_build_object('downloadStatus',$3::text),updated_at=now()
       WHERE workspace_id=$1 AND id::text=$2 AND asset_id IS NULL`,
     [job.workspaceId, job.sourceId, updated.rows[0].status === 'failed' ? 'failed' : 'queued']);
+  });
+}
+
+/** A fenced terminal skip hides the source, but preserves references from past creations. */
+export async function skipUnavailableBuyinArchiveJob(job: DownloadJob) {
+  return withTransaction(async client => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`creator-import:${job.workspaceId}`]);
+    const current = await client.query(`UPDATE video_download_jobs SET status='cancelled',lease_token=NULL,lease_until=NULL,
+      error_message='原视频已删除或不存在，已自动跳过',
+      source_metadata=source_metadata||'{"sourceUnavailable":true}'::jsonb,updated_at=now()
+      WHERE id=$1 AND workspace_id=$2 AND attempts=$3 AND lease_token=$4 AND status='downloading'
+      RETURNING id`, [job.id,job.workspaceId,job.attempts,job.leaseToken]);
+    if (!current.rowCount) return false;
+    const source = await client.query<{id:string;coverId:string|null}>(`SELECT v.id,v.metadata->>'coverAssetId' AS "coverId"
+      FROM video_materials v LEFT JOIN assets a ON a.id=v.asset_id
+      WHERE v.workspace_id=$1 AND v.id::text=$2 AND v.product_id=$3
+        AND v.metadata->>'collectionFormat'='buyin-csv-v1' AND v.metadata->>'sourceUrl'=$4
+        AND NOT (a.id IS NOT NULL AND a.status='ready' AND a.deleted_at IS NULL AND a.byte_size>0)
+      FOR UPDATE OF v`, [job.workspaceId,job.sourceId,job.productId,job.sourceUrl]);
+    for (const row of source.rows) {
+      await client.query(`UPDATE video_materials SET metadata=(metadata-ARRAY['coverAssetId','coverUrl','coverSource',
+        'coverCacheStatus','csvPeriods'])||jsonb_build_object('archivedAt',now()::text,'sourceUnavailable',true,
+        'archiveReason','source_unavailable','downloadStatus','failed'),updated_at=now() WHERE id=$1`, [row.id]);
+      await client.query('SAVEPOINT remove_unavailable_source');
+      try {
+        await client.query(`DELETE FROM video_materials v WHERE v.id=$1 AND v.workspace_id=$2
+          AND NOT EXISTS(SELECT 1 FROM resource_items r WHERE r.material_id=v.id)
+          AND NOT EXISTS(SELECT 1 FROM generation_tasks t WHERE t.video_id=v.id
+            OR position(v.id::text in COALESCE(t.input_snapshot::text,''))>0 OR position(v.id::text in t.parameters::text)>0)
+          AND NOT EXISTS(SELECT 1 FROM campaigns c WHERE c.video_id=v.id)
+          AND NOT EXISTS(SELECT 1 FROM workflows w WHERE w.video_id=v.id)
+          AND NOT EXISTS(SELECT 1 FROM material_metrics m WHERE m.video_material_id=v.id)
+          AND NOT EXISTS(SELECT 1 FROM attribution_records a WHERE a.video_material_id=v.id)
+          AND NOT EXISTS(SELECT 1 FROM video_download_jobs j WHERE j.result_material_id=v.id)
+          AND NOT EXISTS(SELECT 1 FROM fission_batch_items i WHERE i.source_video_id=v.id)`, [row.id,job.workspaceId]);
+      } catch (error) {
+        await client.query('ROLLBACK TO SAVEPOINT remove_unavailable_source');
+        // New consumers may add foreign keys: retain their hidden source instead of blocking the queue.
+        if ((error as {code?:string}).code !== '23503') throw error;
+      }
+      await client.query('RELEASE SAVEPOINT remove_unavailable_source');
+      if (!row.coverId) continue;
+      // Cached covers can be shared by other material cards or historical generations.
+      const retired = await client.query<{objectId:string}>(`UPDATE assets a SET status='deleted',deleted_at=now(),updated_at=now()
+        WHERE a.workspace_id=$1 AND a.id::text=$2 AND a.metadata->>'kind'='video-cover-cache' AND a.deleted_at IS NULL
+          AND NOT EXISTS(SELECT 1 FROM video_materials v WHERE v.asset_id=a.id OR v.metadata->>'coverAssetId'=a.id::text)
+          AND NOT EXISTS(SELECT 1 FROM resource_items r WHERE r.asset_id=a.id)
+          AND NOT EXISTS(SELECT 1 FROM assets child WHERE child.source_asset_id=a.id)
+          AND NOT EXISTS(SELECT 1 FROM generation_tasks t WHERE t.input_asset_id=a.id OR t.output_asset_id=a.id
+            OR position(a.id::text in COALESCE(t.input_snapshot::text,''))>0 OR position(a.id::text in t.parameters::text)>0)
+          AND NOT EXISTS(SELECT 1 FROM generation_versions g WHERE a.id=ANY(g.input_asset_ids) OR a.id=ANY(g.output_asset_ids))
+          AND NOT EXISTS(SELECT 1 FROM fission_original_shots s WHERE s.asset_id=a.id)
+        RETURNING a.storage_object_id AS "objectId"`, [job.workspaceId,row.coverId]);
+      const objects = await client.query<{id:string}>(`UPDATE storage_objects o SET retired_at=now()
+        WHERE o.id=ANY($1::uuid[]) AND NOT EXISTS(SELECT 1 FROM assets a WHERE a.storage_object_id=o.id AND a.deleted_at IS NULL)
+        RETURNING o.id`, [retired.rows.map(asset=>asset.objectId).filter(Boolean)]);
+      await client.query(`INSERT INTO resource_storage_cleanup(storage_object_id)
+        SELECT unnest($1::uuid[]) ON CONFLICT DO NOTHING`, [objects.rows.map(object=>object.id)]);
+    }
+    return true;
   });
 }
 
