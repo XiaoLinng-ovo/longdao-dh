@@ -5,6 +5,9 @@ import { comprehensiveFingerprint } from '../apps/server/src/workers/draft-first
 import { validateStoryboardDraft } from '../apps/server/src/infrastructure/storyboard-draft.ts';
 import { validateStoryboardExecution } from '../apps/server/src/infrastructure/storyboard-draft.ts';
 import { originalPrompt } from '../apps/server/src/infrastructure/original-plan.ts';
+import { compileVideoGenerationPlan } from '../apps/server/src/infrastructure/original-generation-clips.ts';
+import { originalShotPrompt } from '../apps/server/src/infrastructure/original-shot-prompt.ts';
+import { nativeAudioDirection, COMPILED_ORIGINAL_EXECUTION_POLICY } from '../apps/server/src/infrastructure/original-execution.ts';
 import { analysisRequestPolicy } from '../apps/server/src/infrastructure/ai-providers/analysis-policy.ts';
 import { creativeRequestLimitsFor } from '../apps/server/src/modules/creative-request-journal.ts';
 import type { AiGenerateInput, AiProvider } from '../apps/server/src/infrastructure/ai-providers/types.ts';
@@ -22,6 +25,37 @@ function fake(calls:AiGenerateInput[], script:unknown=draft()):AiProvider {retur
   return {status:'succeeded',costAmountNumber:1,costCurrency:'CNY',providerRequestId:'r'+calls.length,outputReferences:{structured:request.taskType==='creative-screening'
     ?{prompt:'完整综合提示词，保留EO工艺和鞋跟结构',advisoryNotes:['原文卖点未核实；30秒不能充分展示全部要求']}:script}};
 }};}
+
+test('comprehensive-prompt drafts preserve internal cuts as one Seedance clip and normalize later clip offsets',async()=>{
+  const parameters={...input.parameters,directorPlanVersion:1,videoGenerationModel:'seedance-2.0',durationSeconds:24};
+  const value=JSON.parse(originalPrompt('storyboard',parameters).userPrompt).requiredOutput;
+  const first=structuredClone(value.shots[0].shotPlan);
+  first.durationSeconds=12;
+  first.actionBeats=[0,2,4,6,8,10].map(start=>({start,end:start+2,action:'切换景别展示商品',endState:'商品清晰可见'}));
+  const second=structuredClone(first);
+  second.actionBeats=second.actionBeats.map((beat:any)=>({...beat,start:beat.start+12,end:beat.end+12}));
+  value.shots=[{shotPlan:first},{shotPlan:second}];
+  const calls:AiGenerateInput[]=[];
+  const result=await generateOriginalPlans(fake(calls,value),{...input,parameters},1);
+  assert.deepEqual(calls.map(call=>call.taskType),['creative-screening','storyboard']);
+  const plan=(result.outputReferences!.structured as any).variants[0];
+  assert.equal(plan.shots.length,2);
+  assert.deepEqual(plan.shots.map((shot:any)=>shot.durationSeconds),[12,12]);
+  assert.deepEqual(plan.shots[1].shotPlan.actionBeats.map((beat:any)=>[beat.start,beat.end]),[[0,2],[2,4],[4,6],[6,8],[8,10],[10,12]]);
+  assert.ok(!plan.claimWarnings.some((warning:string)=>warning.includes('执行计划待完善')));
+  const execution=compileVideoGenerationPlan([plan],'seedance-2.0');
+  assert.equal(execution.requestCount,2,'twelve internal beats are two clips, not twelve requests');
+  assert.equal(execution.totalRequestedSeconds,24);
+  for(const shot of plan.shots){
+    const prompt=JSON.parse(originalShotPrompt(shot,brief,false,nativeAudioDirection(plan,undefined,COMPILED_ORIGINAL_EXECUTION_POLICY)));
+    assert.equal(prompt.generationScope.requestCount,1);
+    assert.equal(prompt.generationScope.durationSeconds,12);
+    assert.equal(prompt.generationScope.internalCutsAllowed,true);
+  }
+  assert.equal(second.actionBeats[0].start,12,'normalization must not edit the original model response');
+  const replay=validateStoryboardDraft(plan,brief);
+  assert.deepEqual(replay.shots,plan.shots);
+});
 
 test('one integration and one script, no audit or content rewrite, and draft is delivered despite editorial issues',async()=>{
   const calls:AiGenerateInput[]=[];let audits=0;let saved:unknown;

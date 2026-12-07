@@ -41,8 +41,16 @@ async def douyin_authenticated(page, context, challenge=False):
         missing = any(re.fullmatch(
             r'(?:你(?:要找|想找|要|想|找)的|该|此|当前)?(?:视频|作品)(?:已被(?:作者)?删除|已删除|不存在|不存在了|不见了|已下架|已失效)[！!。\s]*', line.strip())
             for line in body.splitlines())
-        playable = not challenge or missing or await page.locator('video').evaluate_all(
-            'videos => videos.some(v => v.readyState > 0 && v.currentSrc)')
+        if not challenge or missing:
+            playable = True
+        elif not re.match(r'^/video/\d+/?$', urlparse(page.url).path):
+            # Douyin may return to its home page after a successful official
+            # verification. Do not require the challenged video to remain
+            # playable after that redirect.
+            playable = True
+        else:
+            playable = await page.locator('video').evaluate_all(
+                'videos => videos.some(v => v.readyState > 0 && v.currentSrc)')
         return urlparse(page.url).hostname == urlparse(DOUYIN_LOGIN_URL).hostname and logged_in and not blocked and playable
     except PlaywrightError:
         if page.is_closed():
@@ -192,7 +200,13 @@ async def main():
                     # the protected page to survive navigation and render content.
                     if args.site == "douyin":
                         authenticated = await douyin_authenticated(page, context, challenge)
-                        if not authenticated and queue.empty() and time.monotonic() >= next_login_entry:
+                        # Once a collection request has opened an official
+                        # verification page, that page owns the browser until
+                        # the user finishes it (or explicitly refreshes it).
+                        # Re-opening the site's generic login entry here can
+                        # navigate away immediately after a CAPTCHA click.
+                        if (not authenticated and not challenge and queue.empty()
+                                and time.monotonic() >= next_login_entry):
                             next_login_entry = time.monotonic() + 5
                             await open_douyin_login(page)
                     elif authenticated_url(page.url):

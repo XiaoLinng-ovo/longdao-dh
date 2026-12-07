@@ -17,16 +17,21 @@ export function validateStoryboardDraft(value: unknown, brief: ProductBrief): Or
   if (!record(value) || !Array.isArray(value.shots) || !value.shots.length || value.shots.length > 45 || value.shots.some(s => !record(s)))
     throw new OriginalPlanValidationError('分镜草稿需要包含 1 至 45 个镜头对象；原始响应已保留，未自动重新请求模型');
   const warnings = new Set<string>(Array.isArray(value.claimWarnings) ? value.claimWarnings.filter((s): s is string => typeof s === 'string') : []);
+  let segmentStartSeconds = 0;
+  let knownSegmentStart = true;
   const shots = value.shots.map((raw, index) => {
     let shot = raw as Record<string, unknown>;
     if (shot.shotPlan) {
       try {
-        const compiled = compileDirectorShotPlan(shot.shotPlan, brief.facts);
+        const compiled = compileDirectorShotPlan(shot.shotPlan, brief.facts, knownSegmentStart ? segmentStartSeconds : 0);
         shot = { ...shot, ...compiled.projection, shotPlan: compiled.plan };
       } catch (error) { warnings.add(`镜头 ${index + 1} 执行计划待完善：${error instanceof Error ? error.message : '结构不完整'}`); }
     }
     const seconds = Number(shot.durationSeconds);
     if (!Number.isFinite(seconds) || seconds <= 0) warnings.add(`镜头 ${index + 1} 时长待填写`);
+    // Internal cuts never create clips; offsets come only from preceding clip durations.
+    if (Number.isFinite(seconds) && seconds > 0) segmentStartSeconds += seconds;
+    else knownSegmentStart = false;
     shot={...shot};
     const uncompiledFields:Record<string,unknown>=record(shot.uncompiledFields)?{...shot.uncompiledFields}:{};
     for(const key of ['logicStage','analysis','subtitle','camera','transition','soundEffect','action','performance','delivery','music']) {

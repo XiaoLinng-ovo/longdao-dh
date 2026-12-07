@@ -33,6 +33,7 @@ class LoginProbeTests(unittest.IsolatedAsyncioTestCase):
         page, context, _, video = self.fixture()
         context.cookies.side_effect = [Error('navigation'), [{'name': 'sessionid', 'value': 'fixture-only'}]]
         self.assertFalse(await driver.douyin_authenticated(page, context))
+        page.url = 'https://www.douyin.com/video/123456'
         video.evaluate_all.side_effect = Error('navigation')
         self.assertFalse(await driver.douyin_authenticated(page, context, challenge=True))
 
@@ -68,7 +69,9 @@ class LoginProbeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await driver.douyin_authenticated(page, context))
         body.inner_text.return_value = 'Home'
         video.evaluate_all.return_value = False
-        self.assertFalse(await driver.douyin_authenticated(page, context, challenge=True))
+        # A completed official challenge can redirect the shared page home;
+        # that redirect must not force another scan or login navigation.
+        self.assertTrue(await driver.douyin_authenticated(page, context, challenge=True))
         page.url = 'https://example.invalid/'
         self.assertFalse(await driver.douyin_authenticated(page, context))
 
