@@ -88,7 +88,7 @@ export function decodeStructuredOutput(content: string): { parsed?: unknown; tex
   const normalized=withoutTrailingCommas(candidate),repaired=readJsonObject(normalized);
   if(repaired!==undefined)return {parsed:repaired,text,normalization:'trailing-commas'};
   // An unfinished fence or structured document is not an explanatory wrapper.
-  if(!/^(?:[\[{]|```)/.test(candidate)){
+  if(!candidate.startsWith('```')){
     const envelope=uniqueJsonEnvelope(candidate);
     if(envelope){
       const extracted=readJsonObject(envelope);

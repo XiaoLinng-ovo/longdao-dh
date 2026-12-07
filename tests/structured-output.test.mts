@@ -15,14 +15,14 @@ test('decoder removes only a complete JSON code fence and preserves escaped fiel
     assert.deepEqual(decodeStructuredOutput(text).parsed, value);
   }
   assert.equal(decodeStructuredOutput('```json\n{}\n```').normalization, 'code-fence');
-  for (const text of ['', 'null', 'true', '{"a":', '{"a":1} {"b":2}', '{"a":1} trailing', '```json\n{}']) {
+  for (const text of ['', 'null', 'true', '{"a":', '{"a":1} {"b":2}', '```json\n{}']) {
     assert.equal(decodeStructuredOutput(text).parsed, undefined, text);
   }
 });
 
 test('decoder recovers complete explained JSON and trailing commas without rewriting script strings',()=>{
   const value={script:'Keep ,} and ,] and "quoted" text',beats:[{start:0,end:12}]};
-  for(const content of ['Here is the script:\n'+JSON.stringify(value),'Here is the script:\n```json\n'+JSON.stringify(value)+'\n```\nDone.']){
+  for(const content of ['Here is the script:\n'+JSON.stringify(value),JSON.stringify(value)+'\nDone.','Here is the script:\n```json\n'+JSON.stringify(value)+'\n```\nDone.']){
     const decoded=decodeStructuredOutput(content);
     assert.deepEqual(decoded.parsed,value);assert.equal(decoded.text,content);assert.equal(decoded.normalization,'json-envelope');
   }
