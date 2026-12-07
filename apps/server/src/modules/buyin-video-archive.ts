@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { FastifyInstance } from 'fastify';
 import { query, withTransaction } from '../infrastructure/postgres.js';
-import { workspaceUser } from '../infrastructure/http.js';
+import { platformWorkspaceUser } from '../infrastructure/http.js';
 import { ok } from '../types.js';
 import type { DownloadJob } from './video-download-service.js';
 
@@ -47,7 +47,7 @@ export async function claimBuyinArchiveJob(workspaceId: string, actorId: string)
       JOIN memberships m ON m.user_id=pa.user_id JOIN users u ON u.id=pa.user_id
       JOIN workspaces w ON w.id=m.workspace_id JOIN organizations o ON o.id=w.organization_id
       LEFT JOIN user_access_policies p ON p.user_id=u.id
-      WHERE pa.user_id=$1 AND m.workspace_id=$2 AND m.role='platform_admin' AND m.status='active'
+      WHERE pa.user_id=$1 AND m.workspace_id=$2 AND m.status='active'
         AND o.status='active' AND u.lifecycle_status='active' AND COALESCE(p.status,'active')='active'
         AND COALESCE(p.can_use_platform,true)`, [actorId, workspaceId]);
     if (!authorized.rowCount) return;
@@ -92,7 +92,7 @@ export async function releaseBuyinArchiveJob(job: DownloadJob, needsLogin: boole
 
 export async function registerBuyinArchiveRoutes(app: FastifyInstance) {
   app.get('/api/v1/buyin-video-archive', async (request, reply) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     reply.header('Cache-Control', 'private, no-store');
     const counts = await query<{status: string; count: number}>(`SELECT j.status,count(*)::int AS count
       FROM video_download_jobs j JOIN video_download_batches b ON b.id=j.batch_id
@@ -105,11 +105,11 @@ export async function registerBuyinArchiveRoutes(app: FastifyInstance) {
     return ok(request, {enabled: process.env.ENABLE_VIDEO_DOWNLOADS !== 'false', worker: {...archiveWorkerState}, counts: Object.fromEntries((counts?.rows ?? []).map(row => [row.status, row.count])), failed: failed?.rows ?? []});
   });
   app.post('/api/v1/buyin-video-archive/backfill', async request => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     return ok(request, {queued: await withTransaction(client => enqueueBuyinVideoArchive(client, user.workspaceId, user.id))});
   });
   app.post('/api/v1/buyin-video-archive/retry', async request => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     const queued = await withTransaction(async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`buyin-video-archive:${user.workspaceId}`]);
       const result = await client.query<{sourceId: string}>(`UPDATE video_download_jobs j SET status='awaiting_rpa',attempts=0,

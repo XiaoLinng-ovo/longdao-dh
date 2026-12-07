@@ -7,7 +7,7 @@ import { query, withTransaction } from '../apps/server/src/infrastructure/postgr
 import { createSession } from '../apps/server/src/infrastructure/session.js';
 import { enqueueBuyinVideoArchive, claimBuyinArchiveJob, releaseBuyinArchiveJob, registerBuyinArchiveRoutes } from '../apps/server/src/modules/buyin-video-archive.js';
 import { commitBuyinProduct } from '../apps/server/src/modules/buyin-product-delivery.js';
-import { claimDownloadJob } from '../apps/server/src/modules/video-download-service.js';
+import { claimDownloadJob, getDownloadBatch } from '../apps/server/src/modules/video-download-service.js';
 import { ingestDownloadBuffer } from '../apps/server/src/modules/video-download-service.js';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.js';
 import { renderProductVideo } from '../apps/server/src/infrastructure/media-renderer.js';
@@ -28,7 +28,7 @@ test('automatic archive transaction, deduplication, three attempts, fencing, rec
     await query('INSERT INTO organizations(id,name) VALUES($1,$2)', [org, 'Archive tests']);
     await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3),($4,$2,$3)', [workspace, org, 'Archive tests', other]);
     await query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [admin, admin+'@test.invalid', 'Archive admin']);
-    await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'platform_admin')", [admin, workspace]);
+    await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'tenant_admin')", [admin, workspace]);
     await query('INSERT INTO platform_administrators(user_id) VALUES($1)', [admin]);
     const run = randomUUID();
     await query("INSERT INTO buyin_collection_runs(id,workspace_id,requested_by,trigger_source,status,config) VALUES($1,$2,$3,'manual','running',$4::jsonb)", [run, workspace, admin, JSON.stringify(config)]);
@@ -41,6 +41,8 @@ test('automatic archive transaction, deduplication, three attempts, fencing, rec
       assert.equal((await query('SELECT count(*)::int AS n FROM video_download_jobs'))!.rows[0].n, 1);
       assert.equal(await withTransaction(client => enqueueBuyinVideoArchive(client, workspace, admin)), 0);
       assert.equal(await claimDownloadJob('browser', workspace), undefined, 'standalone agents must not consume auto archive jobs');
+      const batch=(await query('SELECT batch_id FROM video_download_jobs WHERE workspace_id=$1',[workspace]))!.rows[0].batch_id;
+      assert.equal((await getDownloadBatch(workspace!,admin,batch)).purpose,'buyin-auto-archive');
     });
     const age = () => query("UPDATE video_download_jobs SET updated_at=now()-interval '20 seconds' WHERE workspace_id=$1", [workspace]);
     await t.test('verification through the worker preserves the persisted budget and allows the same job after recovery', async () => {
@@ -100,6 +102,7 @@ test('automatic archive transaction, deduplication, three attempts, fencing, rec
       const session = await createSession(admin, workspace), headers = {authorization: 'Bearer '+session.token};
       const noAuth = await app.inject({method: 'GET', url: '/api/v1/buyin-video-archive'});
       assert.equal(noAuth.statusCode, 401);
+      await query('DELETE FROM platform_administrators WHERE user_id=$1',[admin]);
       for (const role of ['tenant_admin', 'brand_operator', 'agency_operator']) {
         await query('UPDATE memberships SET role=$3 WHERE user_id=$1 AND workspace_id=$2', [admin, workspace, role]);
         assert.equal(await claimBuyinArchiveJob(workspace!, admin), undefined, 'revoked browser sessions cannot keep claiming jobs');
@@ -112,7 +115,12 @@ test('automatic archive transaction, deduplication, three attempts, fencing, rec
           assert.equal(response.statusCode,403,response.body);
         }
       }
-      await query("UPDATE memberships SET role='platform_admin' WHERE user_id=$1 AND workspace_id=$2", [admin, workspace]);
+      await query("UPDATE memberships SET role='tenant_admin' WHERE user_id=$1 AND workspace_id=$2", [admin, workspace]);
+      await query('INSERT INTO platform_administrators(user_id) VALUES($1)',[admin]);
+      await query("UPDATE memberships SET status='disabled' WHERE user_id=$1 AND workspace_id=$2",[admin,workspace]);
+      assert.equal(await claimBuyinArchiveJob(workspace!,admin),undefined);
+      assert.equal((await app.inject({method:'GET',url:'/api/v1/buyin-video-archive',headers})).statusCode,403);
+      await query("UPDATE memberships SET status='active' WHERE user_id=$1 AND workspace_id=$2",[admin,workspace]);
       const retry = await app.inject({method: 'POST', url: '/api/v1/buyin-video-archive/retry', headers});
       assert.equal(retry.statusCode, 200, retry.body); assert.equal(retry.json().data.queued, 1);
       await age();

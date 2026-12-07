@@ -6,6 +6,17 @@ import { apiClient } from '../../services/api-client';
 import { createPointerRelay, remotePoint } from './remote-pointer';
 import './buyin-browser-login.css';
 
+function accessFailure(cause: unknown) {
+  const status = (cause as {status?:number} | null)?.status;
+  return status === 401 || status === 403;
+}
+function accessMessage(cause: unknown) {
+  const value=cause as {status?:number;code?:string} | null;
+  if(value?.status===401)return '本系统登录已过期，请重新登录本系统后继续';
+  if(value?.code==='WORKSPACE_ACCESS_DENIED')return '当前没有可用的企业上下文，请选择有访问权限的企业后继续';
+  return '当前账号无权使用此登录功能，仅平台管理员可操作';
+}
+
 export type BrowserLoginApi = {
   get(): Promise<BuyinBrowserLogin>;
   start(): Promise<BuyinBrowserLogin>;
@@ -22,8 +33,9 @@ async function loginRequest<T>(request: Promise<T>, timeoutMs = 15000): Promise<
   } finally { clearTimeout(timer); }
 }
 
-function LoginDialog({ login, busy, error, onClose, onRetry, command, kind = 'buyin' }: {
+function LoginDialog({ login, busy, error, blocked, onClose, onRetry, command, kind = 'buyin' }: {
   login?: BuyinBrowserLogin; busy: boolean; error: string; onClose(): void; onRetry(): void;
+  blocked: boolean;
   kind?: 'buyin' | 'video';
   command(value: BuyinBrowserLoginCommand): Promise<void>;
 }) {
@@ -94,13 +106,13 @@ function LoginDialog({ login, busy, error, onClose, onRetry, command, kind = 'bu
           pointer.current = undefined;
           if (point) relay.input('up', point); else relay.cancel();
           if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-        }} /> : <p role="status">{unavailable ? '登录页面暂不可用，请重试连接' : `正在打开${label}登录页…`}</p>}
+        }} /> : <p role="status">{blocked ? '登录访问已停止' : unavailable ? '登录页面暂不可用，请重试连接' : `正在打开${label}登录页…`}</p>}
     </div>
     {(error || login?.error) && <p className="error" role="alert">{error || login?.error}</p>}
     {stalled && !error && !login?.error && <p className="error" role="alert">登录页面加载超时，请重新连接</p>}
     <footer>
-      {unavailable && <button type="button" className="btn outline" disabled={busy} onClick={onRetry}><RefreshCw size={16} />重新连接</button>}
-      {login?.status === 'waiting' && <><button type="button" className="btn outline" disabled={busy} onClick={() => void command({ type: 'refresh' })}><RefreshCw size={16} />刷新二维码</button>
+      {unavailable && !blocked && <button type="button" className="btn outline" disabled={busy} onClick={onRetry}><RefreshCw size={16} />重新连接</button>}
+      {login?.status === 'waiting' && !blocked && <><button type="button" className="btn outline" disabled={busy} onClick={() => void command({ type: 'refresh' })}><RefreshCw size={16} />刷新二维码</button>
         <form onSubmit={event => { event.preventDefault(); if (text.trim() && !busy) { void command({ type: 'text', text }).then(() => setText('')); } }}>
           <input aria-label="登录页输入内容" placeholder="验证码 / 输入内容" maxLength={128} value={text} onChange={event => setText(event.target.value)} autoComplete="off" />
           <button className="icon-btn" type="submit" title="发送到登录页当前输入框" aria-label="发送登录输入" disabled={busy || !text.trim()}><Send size={16} /></button>
@@ -122,32 +134,49 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
   const alive = useRef(false);
   const actionPending = useRef(false);
   const sequence = useRef(0);
+  const blocked = useRef(false);
+  const scope = useRef(0);
+  useEffect(() => {
+    alive.current = allowed && Boolean(api);
+    blocked.current = false;
+    actionPending.current = false;
+    setLogin(undefined); setOpen(false); setBusy(false); setError('');
+    return () => { alive.current = false; scope.current++; sequence.current++; };
+  }, [allowed, api, label]);
   useEffect(() => {
     if (!allowed || !api) return;
-    alive.current = true;
     let pending = false;
     const load = async () => {
-      if (pending || actionPending.current) return;
+      if (pending || actionPending.current || blocked.current) return;
       pending = true;
       const attempt = sequence.current;
-      try { const value = await loginRequest(api.get()); if (alive.current && attempt === sequence.current) {
+      try { const value = await loginRequest(api.get()); if (alive.current && !blocked.current && attempt === sequence.current) {
         setLogin(value);
         setError(current => current === `${label}登录状态读取失败，请重试` ? '' : current);
       } }
-      catch { if (alive.current && attempt === sequence.current) setError(`${label}登录状态读取失败，请重试`); }
+      catch (cause) { if (alive.current && attempt === sequence.current && (!blocked.current || accessFailure(cause))) {
+        blocked.current=accessFailure(cause);
+        if(blocked.current)setLogin(undefined);
+        setError(blocked.current?accessMessage(cause):`${label}登录状态读取失败，请重试`);
+      } }
       finally { pending = false; }
     };
     void load();
     const timer = setInterval(() => void load(), open ? 400 : 15000);
-    return () => { alive.current = false; sequence.current++; clearInterval(timer); };
+    return () => { sequence.current++; clearInterval(timer); };
   }, [allowed, api, open, label]);
   if (!allowed || !api) return null;
   const perform = async (action: () => Promise<BuyinBrowserLogin | void>) => {
-    if (actionPending.current) return;
+    if (actionPending.current || blocked.current) return;
+    const actionScope = scope.current;
     sequence.current++; actionPending.current = true; setBusy(true); setError('');
-    try { const value = await loginRequest(action(), 45000); if (alive.current && value) setLogin(value); }
-    catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : `${label}登录操作失败`); }
-    finally { sequence.current++; actionPending.current = false; if (alive.current) setBusy(false); }
+    try { const value = await loginRequest(action(), 45000); if (alive.current && actionScope === scope.current && !blocked.current && value) setLogin(value); }
+    catch (cause) { if (alive.current && actionScope === scope.current && (!blocked.current || accessFailure(cause))) {
+      blocked.current=accessFailure(cause);
+      if(blocked.current)setLogin(undefined);
+      setError(blocked.current?accessMessage(cause):cause instanceof Error ? cause.message : `${label}登录操作失败`);
+    } }
+    finally { if (actionScope === scope.current) { sequence.current++; actionPending.current = false; if (alive.current) setBusy(false); } }
   };
   const reconnect = () => perform(async () => {
     // A failed poll does not mean the browser session was lost. Preserve live verification.
@@ -157,14 +186,19 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
     return loginRequest(api.start());
   });
   const command = async (value: BuyinBrowserLoginCommand) => {
-    if (!login) return;
+    if (!login || blocked.current) return;
     if (value.type === 'pointer') {
+      const commandScope = scope.current;
       try {
         const result = await api.command(login.id, value);
         if (!result.accepted) throw new Error('远程操作未被接收，请重试');
-        if (alive.current && (value.phase === 'down' || value.phase === 'move')) setError('');
+        if (alive.current && commandScope === scope.current && !blocked.current && (value.phase === 'down' || value.phase === 'move')) setError('');
       } catch (cause) {
-        if (alive.current) setError(cause instanceof Error ? cause.message : '远程操作失败，请重试');
+        if (alive.current && commandScope === scope.current && (!blocked.current || accessFailure(cause))) {
+          blocked.current=accessFailure(cause);
+          if(blocked.current)setLogin(undefined);
+          setError(blocked.current?accessMessage(cause):cause instanceof Error ? cause.message : '远程操作失败，请重试');
+        }
         throw cause;
       }
       return;
@@ -180,6 +214,6 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
     }}><LogIn size={16} />{ready ? `查看${kind === 'video' ? '原视频' : ''}登录` : `登录${label}`}</button>
     {login?.id && <button className="icon-btn" type="button" title={`退出${label}登录`} aria-label={`退出${label}登录`} disabled={busy || login.busy} onClick={() => void perform(() => api.cancel(login.id))}><LogOut size={16} /></button>}
     {error && !open && <span className="error" role="alert">{error}</span>}
-    {open && <LoginDialog key={login?.id || 'starting'} kind={kind} login={login} busy={busy} error={error} command={command} onClose={() => setOpen(false)} onRetry={() => void reconnect()} />}
+    {open && <LoginDialog key={login?.id || 'starting'} kind={kind} login={login} busy={busy} blocked={blocked.current} error={error} command={command} onClose={() => setOpen(false)} onRetry={() => void reconnect()} />}
   </section>;
 }

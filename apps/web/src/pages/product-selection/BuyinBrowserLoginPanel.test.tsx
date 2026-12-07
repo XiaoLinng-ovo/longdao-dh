@@ -23,11 +23,63 @@ it('reconnects a failed session inside the open dialog', async () => {
   expect(await screen.findByAltText('原视频登录页面')).toBeInTheDocument();
 });
 
-it.each(['tenant_admin', 'brand_operator', 'agency_operator'])('hides browser login and makes no request for %s', role => {
+it.each((['buyin', 'video'] as const).flatMap(kind => ['tenant_admin', 'brand_operator', 'agency_operator', null, undefined].map(role => ({kind, role}))))('hides $kind login and makes no request for $role', ({kind, role}) => {
   const client = api();
-  const { container } = render(<BuyinBrowserLoginPanel role={role} api={client} />);
+  const { container } = render(<BuyinBrowserLoginPanel role={role} kind={kind} api={client} />);
   expect(container).toBeEmptyDOMElement();
   expect(client.get).not.toHaveBeenCalled();
+  expect(client.start).not.toHaveBeenCalled();
+  expect(client.command).not.toHaveBeenCalled();
+  expect(client.cancel).not.toHaveBeenCalled();
+});
+
+it.each((['buyin', 'video'] as const).flatMap(kind => [
+  {status:401, code:'UNAUTHENTICATED', message:'本系统登录已过期'},
+  {status:403, code:'PLATFORM_ADMIN_REQUIRED', message:'仅平台管理员可操作'},
+  {status:403, code:'WORKSPACE_ACCESS_DENIED', message:'请选择有访问权限的企业'},
+].map(failure => ({kind, ...failure}))))('$kind stops polling and removes screenshots on $code', async ({kind, status, code, message}) => {
+  vi.useFakeTimers();
+  try {
+    const client=api();
+    client.get=vi.fn().mockResolvedValue(waiting);
+    render(<BuyinBrowserLoginPanel role="platform_admin" kind={kind} api={client} />);
+    await act(async()=>{});
+    const label=kind==='video'?'原视频':'百应';
+    fireEvent.click(screen.getByRole('button',{name:`登录${label}`}));
+    await act(async()=>{});
+    expect(screen.getByAltText(`${label}登录页面`)).toBeInTheDocument();
+    client.command=vi.fn().mockRejectedValue({status,code});
+    fireEvent.click(screen.getByRole('button',{name:'刷新二维码'}));
+    await act(async()=>{});
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(screen.queryByAltText(`${label}登录页面`)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button',{name:'重新连接'})).not.toBeInTheDocument();
+    const calls=vi.mocked(client.get).mock.calls.length;
+    await act(async()=>{await vi.advanceTimersByTimeAsync(31000);});
+    expect(client.get).toHaveBeenCalledTimes(calls);
+    fireEvent.click(screen.getByRole('button',{name:`关闭${label}登录`}));
+    fireEvent.click(screen.getByRole('button',{name:`登录${label}`}));
+    await act(async()=>{});
+    expect(client.get).toHaveBeenCalledTimes(calls);
+    expect(client.start).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+  } finally { vi.useRealTimers(); }
+});
+
+it('ignores an old start even after administrator access returns',async()=>{
+  const client=api();
+  let finish!:(value:BuyinBrowserLogin)=>void;
+  client.start=vi.fn(()=>new Promise<BuyinBrowserLogin>(resolve=>{finish=resolve;}));
+  const {rerender}=render(<BuyinBrowserLoginPanel role="platform_admin" kind="video" api={client} />);
+  await waitFor(()=>expect(client.get).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button',{name:'登录原视频'}));
+  rerender(<BuyinBrowserLoginPanel role="tenant_admin" kind="video" api={client} />);
+  rerender(<BuyinBrowserLoginPanel role="platform_admin" kind="video" api={client} />);
+  await act(async()=>{finish(waiting);});
+  fireEvent.click(screen.getByRole('button',{name:'登录原视频'}));
+  expect(client.start).toHaveBeenCalledTimes(2);
+  expect(screen.queryByAltText('原视频登录页面')).not.toBeInTheDocument();
+  await act(async()=>{finish(waiting);});
 });
 
 it('starts login from the page, displays the official page image and refreshes without server desktop', async () => {
@@ -44,17 +96,33 @@ it('starts login from the page, displays the official page image and refreshes w
   await waitFor(() => expect(client.cancel).toHaveBeenCalledWith('session-1'));
 });
 
-it('removes the login screenshot and dialog on role demotion, including late start responses', async () => {
+it.each(['buyin', 'video'] as const)('removes the %s login screenshot and dialog on role demotion, including late start responses', async kind => {
   const client = api();
   let finish!: (value: BuyinBrowserLogin) => void;
   client.start = vi.fn(() => new Promise<BuyinBrowserLogin>(resolve => { finish = resolve; }));
-  const { rerender } = render(<BuyinBrowserLoginPanel role="platform_admin" api={client} />);
+  const { rerender } = render(<BuyinBrowserLoginPanel role="platform_admin" kind={kind} api={client} />);
   await waitFor(() => expect(client.get).toHaveBeenCalledOnce());
-  fireEvent.click(screen.getByRole('button', { name: '登录百应' }));
-  rerender(<BuyinBrowserLoginPanel role="tenant_admin" api={client} />);
+  fireEvent.click(screen.getByRole('button', { name: kind==='video'?'登录原视频':'登录百应' }));
+  rerender(<BuyinBrowserLoginPanel role="tenant_admin" kind={kind} api={client} />);
   await act(async () => { finish(waiting); });
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  expect(screen.queryByAltText('百应登录页面')).not.toBeInTheDocument();
+  expect(screen.queryByAltText(kind==='video'?'原视频登录页面':'百应登录页面')).not.toBeInTheDocument();
+});
+
+it.each(['buyin','video'] as const)('%s never starts a browser after the initial status request denies access',async kind=>{
+  vi.useFakeTimers();
+  try{
+    const client=api();
+    client.get=vi.fn().mockRejectedValue({status:403,code:'PLATFORM_ADMIN_REQUIRED'});
+    render(<BuyinBrowserLoginPanel role="platform_admin" kind={kind} api={client} />);
+    await act(async()=>{});
+    fireEvent.click(screen.getByRole('button',{name:kind==='video'?'登录原视频':'登录百应'}));
+    await act(async()=>{await vi.advanceTimersByTimeAsync(31000);});
+    expect(client.get).toHaveBeenCalledOnce();
+    expect(client.start).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('仅平台管理员可操作');
+    expect(screen.queryByRole('button',{name:'重新连接'})).not.toBeInTheDocument();
+  }finally{vi.useRealTimers();}
 });
 
 it('keeps an operation error visible across successful screenshot polls', async () => {

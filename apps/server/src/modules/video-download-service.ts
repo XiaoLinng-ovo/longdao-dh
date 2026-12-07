@@ -172,7 +172,7 @@ export async function getDownloadBatch(workspaceId:string,userId:string,batchId:
  if(!batch?.rowCount)throw new HttpError(404,'DOWNLOAD_BATCH_NOT_FOUND');
  if((batch.rows[0].selection as {purpose?:string}).purpose==='buyin-auto-archive'){
   const admin=await query(`SELECT 1 FROM platform_administrators pa JOIN memberships m ON m.user_id=pa.user_id
-   WHERE pa.user_id=$1 AND m.workspace_id=$2 AND m.role='platform_admin' AND m.status='active'`,[userId,workspaceId]);
+   WHERE pa.user_id=$1 AND m.workspace_id=$2 AND m.status='active'`,[userId,workspaceId]);
   if(!admin?.rowCount)throw new HttpError(403,'FORBIDDEN');
  }
  // A crashed worker must not leave the UI believing a lease is still active.

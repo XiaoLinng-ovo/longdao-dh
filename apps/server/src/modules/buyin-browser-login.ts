@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { FastifyInstance } from 'fastify';
-import { HttpError, workspaceUser } from '../infrastructure/http.js';
+import { HttpError, platformWorkspaceUser } from '../infrastructure/http.js';
 import { buyinRuntimePath } from '../infrastructure/project-root.js';
 import { ok } from '../types.js';
 
@@ -275,12 +275,12 @@ export const videoBrowserLogins = new BuyinBrowserLogins((message, exit) => star
 export async function registerBuyinBrowserLoginRoutes(app: FastifyInstance, manager = buyinBrowserLogins, prefix = '/api/v1/buyin-browser-login') {
   app.addHook('onClose', async () => { await manager.close(); });
   app.get(prefix, async (request, reply) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     reply.header('Cache-Control', 'private, no-store').header('Referrer-Policy', 'no-referrer');
     return ok(request, await manager.get(user.workspaceId, user.id));
   });
   app.post(prefix, async (request, reply) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     reply.header('Cache-Control', 'private, no-store');
     return ok(request, await manager.start(user.workspaceId, user.id));
   });
@@ -295,14 +295,14 @@ export async function registerBuyinBrowserLoginRoutes(app: FastifyInstance, mana
       { type: 'object', propertyNames: { enum: ['id', 'type', 'x', 'y', 'endX', 'endY'] }, required: ['id', 'type', 'x', 'y', 'endX', 'endY'], properties: { id: { type: 'string', format: 'uuid' }, type: { const: 'drag' }, x: { type: 'number', minimum: 0, exclusiveMaximum: 1440 }, y: { type: 'number', minimum: 0, exclusiveMaximum: 900 }, endX: { type: 'number', minimum: 0, exclusiveMaximum: 1440 }, endY: { type: 'number', minimum: 0, exclusiveMaximum: 900 } } },
     ] } },
   }, async (request, reply) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     reply.header('Cache-Control', 'private, no-store');
     return ok(request, await manager.command(user.workspaceId, user.id, request.body.id, request.body));
   });
   app.delete<{ Querystring: { id: string } }>(prefix, {
     schema: { querystring: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } } },
   }, async (request, reply) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     reply.header('Cache-Control', 'private, no-store');
     return ok(request, await manager.cancel(user.workspaceId, user.id, request.query.id));
   });

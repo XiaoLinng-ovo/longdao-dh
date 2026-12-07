@@ -20,6 +20,12 @@ export async function platformUser(request: FastifyRequest) {
 export async function tenantAdmin(request: FastifyRequest) {
   return workspaceUser(request, ['tenant_admin', 'platform_admin']);
 }
+/** Platform authority and enterprise membership are independent identities. */
+export async function platformWorkspaceUser(request: FastifyRequest) {
+  const user = await workspaceUser(request);
+  if (!user.isPlatformAdmin) throw new HttpError(403, 'PLATFORM_ADMIN_REQUIRED', '仅平台管理员可以使用此登录功能');
+  return user;
+}
 export async function workspaceUser(request: FastifyRequest, roles?: string[]) {
   const user = await getSessionUser(request);
   if (!user) throw new HttpError(401, 'UNAUTHENTICATED');
