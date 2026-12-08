@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from '@longdao/runtime-config';
 import { spawn, execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
@@ -101,12 +102,13 @@ export async function supervise(options = {}) {
   const localRuntime = options.runtimeDirectory ?? runtime;
   const stateFile = join(localRuntime, 'public-test-site.json');
   const originFile = join(localRuntime, 'public-web-origin.json');
-  if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'));
+  await loadRuntimeConfig(root);
   const apiPort = Number(options.apiPort ?? process.env.PUBLIC_TEST_API_PORT ?? process.env.PORT ?? 4000);
   const webPort = Number(options.webPort ?? process.env.PUBLIC_TEST_WEB_PORT ?? 4173);
   const controlPort = Number(options.controlPort ?? process.env.PUBLIC_TEST_CONTROL_PORT ?? 4199);
-  const enableWorkers = options.enableWorkers ?? (process.env.PUBLIC_TEST_ENABLE_WORKERS ?? process.env.ENABLE_WORKERS ?? 'true') === 'true';
-  const enableVideoDownloads = options.enableVideoDownloads ?? (process.env.PUBLIC_TEST_ENABLE_VIDEO_DOWNLOADS ?? process.env.ENABLE_VIDEO_DOWNLOADS ?? 'true') !== 'false';
+  const enableWorkers = process.env.ENABLE_WORKERS === 'true' && (options.enableWorkers ?? process.env.PUBLIC_TEST_ENABLE_WORKERS !== 'false');
+  const enableVideoDownloads = process.env.ENABLE_VIDEO_DOWNLOADS !== 'false' && (options.enableVideoDownloads ?? process.env.PUBLIC_TEST_ENABLE_VIDEO_DOWNLOADS !== 'false');
+
   if (new Set([apiPort, webPort, controlPort]).size !== 3) throw new Error('Managed ports must be distinct');
   await assertFreePorts([apiPort, webPort, controlPort]);
   // Let Windows resolve the executable through PATH. Resolving an absolute path
@@ -133,7 +135,7 @@ export async function supervise(options = {}) {
   state.logDirectory = logDirectory;
   function launch(name, executable, args, env, ipc = false) {
     const out = openSync(join(logDirectory, name + '.out.log'), 'a'), err = openSync(join(logDirectory, name + '.err.log'), 'a');
-    try { return watchExit(owned.spawn(executable, args, { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', out, err, ...(ipc ? ['ipc'] : [])] }), name); }
+    try { return watchExit(owned.spawn(executable, [...args, ...(name === 'api' && !enableWorkers ? ['--disable-workers'] : []), ...(name === 'api' && !enableVideoDownloads ? ['--disable-video-downloads'] : [])], { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', out, err, ...(ipc ? ['ipc'] : [])] }), name); }
     finally { closeSync(out); closeSync(err); }
   }
   async function build() {
@@ -145,15 +147,14 @@ export async function supervise(options = {}) {
     console.log(result.stdout);
   }
   async function startServices() {
-    // The supervisor stays alive across updates; reload the workspace env so
-    // newly spawned API processes receive DATABASE_URL and worker flags.
-    if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'));
+    // Refresh the database snapshot before starting replacement services.
+    await loadRuntimeConfig(root);
     state.phase = 'starting-services'; state.release = randomUUID(); save();
     const activeBuild = options.buildDirectory ? { dist: options.buildDirectory } : JSON.parse(readFileSync(join(root, '.local/public-web-active.json'), 'utf8'));
     state.build = basename(activeBuild.dist);
     api = launch('api', process.execPath, ['--import', 'tsx', join(root, 'apps/server/src/index.ts')], {
-      HOST: '127.0.0.1', PORT: String(apiPort), PUBLIC_WEB_ORIGIN_FILE: originFile, PUBLIC_TEST_RELEASE: state.release,
-      ENABLE_WORKERS: String(enableWorkers), ENABLE_VIDEO_DOWNLOADS: String(enableVideoDownloads),
+      RUNTIME_HOST: '127.0.0.1', RUNTIME_PORT: String(apiPort), PUBLIC_WEB_ORIGIN_FILE: originFile, PUBLIC_TEST_RELEASE: state.release,
+      ENABLE_WORKERS: String(enableWorkers),
     }, true);
     web = launch('web', process.execPath, [join(root, 'scripts/serve-public-web.mjs')], {
       PUBLIC_WEB_PORT: String(webPort), PUBLIC_API_TARGET: 'http://127.0.0.1:' + apiPort, PUBLIC_WEB_DIST: activeBuild.dist,
@@ -229,7 +230,7 @@ export async function main(action = process.argv[2] ?? 'start') {
       console.log(JSON.stringify(action === 'start' || action === 'status' ? status : await requestManager(existing, action), null, 2)); return;
     } catch (error) { if (action !== 'start') throw error; }
   } else if (action !== 'start') throw new Error('No managed test site is running');
-  if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'));
+  await loadRuntimeConfig(root);
   await assertFreePorts([Number(process.env.PUBLIC_TEST_API_PORT ?? process.env.PORT ?? 4000), Number(process.env.PUBLIC_TEST_WEB_PORT ?? 4173), Number(process.env.PUBLIC_TEST_CONTROL_PORT ?? 4199)]);
   mkdirSync(runtime, { recursive: true });
   const output = openSync(join(runtime, 'public-test-supervisor.out.log'), 'a'), error = openSync(join(runtime, 'public-test-supervisor.err.log'), 'a');

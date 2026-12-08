@@ -1,111 +1,47 @@
 # 本地 PostgreSQL 快速启动
 
-本文档只说明本地开发环境下的 PostgreSQL 准备方式。文件不承诺、也不会要求修改任何正式环境的数据库认证策略。
+本说明仅用于独立的本地开发环境。不要复用其他部署者的数据库账号、密码、加密密钥或业务数据。
 
-## 用途
+## 1. 准备数据库
 
-当前本地开发环境使用 PostgreSQL 保存服务端业务数据，主要用于：
-
-- 执行本地迁移，验证 schema 变更。
-- 写入本地种子数据，方便开发调试。
-- 启动 `apps/server` 服务并连接本地数据库。
-
-根目录 `.env` 已包含：
-
-```dotenv
-DATABASE_URL=postgresql://postgres:1qaz%21QAZ@127.0.0.1:5432/longdao_commerce
-```
-
-密码 `1qaz!QAZ` 已在当前本地环境验证可连接。这只是本地开发密码，不要复制到正式环境。
-
-## 推荐启动流程
-
-在项目根目录执行：
-
-```bash
-npm run db:ensure-local
-npm run db:migrate:server
-npm run db:seed:server
-```
-
-作用：
-
-- `db:ensure-local`：检查 `.env` 中的 PostgreSQL 是否可连通；连接成功后会在 postgres 用户下可选输出数据库列表和当前 schema 表数量。
-- `db:migrate:server`：执行 `apps/server` 的迁移脚本。
-- `db:seed:server`：执行 `apps/server` 的本地种子脚本。
-
-## 如果连接失败
-
-先运行：
-
-```bash
-npm run db:ensure-local
-```
-
-脚本会给出可读提示。常见原因：
-
-1. PostgreSQL 尚未安装。
-2. PostgreSQL 服务未启动。
-3. `DATABASE_URL` 中密码、端口或数据库名不正确。
-4. 数据库 `longdao_commerce` 尚未创建。
-
-Windows 本地可以检查服务：
+安装并启动 PostgreSQL，创建自己的数据库和专用账号，保留密码认证。Windows 可检查服务：
 
 ```powershell
 Get-Service *postgres*
-Start-Service postgresql-x64-17  # 根据实际版本调整
 ```
 
-如果未安装，可尝试：
+数据库连接格式如下，所有占位内容都必须替换，不提供可复用的真实密码：
+
+```text
+postgresql://YOUR_DB_USER:YOUR_URL_ENCODED_PASSWORD@127.0.0.1:5432/YOUR_DATABASE
+```
+
+不要关闭认证，也不要把数据库端口直接暴露到公网。
+
+## 2. 首次初始化
+
+安装项目依赖后，按照 `source-distribution.md` 准备自己的配置，通过标准输入执行：
 
 ```powershell
-winget install PostgreSQL.PostgreSQL
+npm install
+Get-Content .\secure-config-export.json -Raw | npm run config:import -- --from=-
 ```
 
-安装后确认 `127.0.0.1:5432` 可访问，再重新运行：
+首次导入创建受权限保护的 `.local/bootstrap/connection.json`，自动执行数据库迁移，并把业务运行配置加密写入 PostgreSQL。服务不会自动读取 `.env`。临时配置文件包含明文敏感值，导入后应删除，且不得加入 Git。
 
-```bash
+## 3. 检查并启动
+
+```powershell
 npm run db:ensure-local
+npm run db:migrate:server
+npm run config:list
+npm run dev
 ```
 
-## 本地无密码模式（可选，仅本机开发）
+只有隔离的本地演示环境才执行 `npm run db:seed:server`；不要将演示种子当作正式环境初始化。启用队列和素材存储前，还需准备自己的 Redis 和 S3/MinIO。
 
-`db:ensure-local` 支持读取 `LOCAL_PG_NO_PASSWORD=1`，但它不会修改 PostgreSQL 认证。它只输出下面这类建议。
+## 连接失败排查
 
-如果确实希望本地 `127.0.0.1/32` 连接免密，可手动编辑 PostgreSQL 数据目录下的 `pg_hba.conf`。Windows 常见路径示例：
+检查 PostgreSQL 是否启动、数据库是否存在、账号权限和连接信息是否正确。密码中的特殊字符需要 URL 编码。连接根信息保存在受保护的 bootstrap 文件，而不是业务配置表；不要通过提交该文件求助，也不要在日志或截图中公开连接串。
 
-```text
-C:\Program Files\PostgreSQL\17\data\pg_hba.conf
-```
-
-找到类似如下行：
-
-```text
-host    all             all             127.0.0.1/32            scram-sha-256
-```
-
-将 `METHOD` 改为 `trust`：
-
-```text
-host    all             all             127.0.0.1/32            trust
-```
-
-然后重启 PostgreSQL 服务：
-
-```powershell
-Restart-Service postgresql-x64-17  # 根据实际版本调整
-```
-
-再修改根目录 `.env`，去掉密码：
-
-```dotenv
-DATABASE_URL=postgresql://postgres@127.0.0.1:5432/longdao_commerce
-```
-
-验证：
-
-```bash
-LOCAL_PG_NO_PASSWORD=1 npm run db:ensure-local
-```
-
-> 注意：`trust` 只应在仅本机调试时使用。正式环境、公网可访问环境必须保持密码认证和更严格的 `pg_hba.conf` 规则。
+配置来源、备份和重启规则详见 `postgresql-runtime-configuration-2026-12-08.md`。

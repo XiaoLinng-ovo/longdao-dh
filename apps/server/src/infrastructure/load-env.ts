@@ -1,10 +1,11 @@
-import { existsSync } from 'node:fs';
+import { loadBootstrap, loadRuntimeConfig } from '@longdao/runtime-config';
 import { projectPath } from './project-root.js';
 
-const rootEnvPath = projectPath('.env');
+// Kept as an import-compatible name; this function never reads an env file.
+export async function loadRootEnv() {
+  await loadRuntimeConfig(projectPath());
+}
 
-export function loadRootEnv() {
-  if (typeof process.loadEnvFile !== 'function') return;
-  if (!existsSync(rootEnvPath)) return;
-  process.loadEnvFile(rootEnvPath);
+export async function loadDatabaseBootstrap() {
+  await loadBootstrap(projectPath());
 }

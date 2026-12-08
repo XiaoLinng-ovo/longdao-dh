@@ -277,7 +277,7 @@ async function main() {
     await checkpoint();
     try {
       await new Promise<void>((resolveResult, reject) => {
-        const verifier = spawn(process.execPath, ['--env-file=.env', '--import', 'tsx', 'scripts/verify-bulk-product-videos.mts', ...(baseline ? ['--baseline', baseline] : [])], { windowsHide: true, stdio: 'inherit' });
+        const verifier = spawn(process.execPath, ['--import', './scripts/register-runtime-config.mjs', '--import', 'tsx', 'scripts/verify-bulk-product-videos.mts', ...(baseline ? ['--baseline', baseline] : [])], { windowsHide: true, stdio: 'inherit' });
         verifier.on('error', reject);
         verifier.on('close', code => code === 0 ? resolveResult() : reject(new Error('最终核验失败，退出码 ' + code)));
       });

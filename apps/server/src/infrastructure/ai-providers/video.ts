@@ -1,4 +1,5 @@
 import { mediaTimingPolicyVersion, reportedMediaSeconds, MEDIA_SHOT_TOLERANCE_SECONDS, type MediaTimingPolicyVersion } from '../original-media-timing-policy.js';
+import { safeVideoRejectionReason, isVideoContentRejection } from '../video-rejection.js';
 import { randomUUID } from 'node:crypto';
 import { assertFissionVideoRequest } from '../../modules/fission-video-spend-dispatch.js';
 import type { VideoSettings } from '../../modules/fission-original.js';
@@ -12,7 +13,7 @@ import { videoQuoteEvidence, type VideoQuoteEvidence } from './video-quote-evide
 
 export type VideoConfig = VideoSettings & { baseUrl: string; apiKey: string; identity?: AiSourceIdentity; beforeRequest?: (stage?: Stage) => Promise<void> };
 export type VideoJob = { id: string; status: string; progress?: number; seconds?: string | number;
-  error?: { code?: string; message: string; upstreamRequestId?: string } };
+  error?: { code?: string; message: string; upstreamRequestId?: string; contentRejectionReason?: string } };
 export type VideoDurationEvidence = { version: 2; requestedSeconds: number; reportedMinSeconds: number | null;
   reportedMaxSeconds: number | null; metadataMissing: boolean; metadataInvalid: boolean };
 type Stage = 'quote' | 'submit' | 'poll' | 'download';
@@ -21,8 +22,9 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 
 export class VideoProviderError extends Error {
   submissionRejected = false;
+  contentRejectionReason?: string;
   configuration?: { model: string; sourceConfigId: string | null; sourceName: string | null; sourceRevision: number | null; configUpdatedAt: Date | null;
-    size: string; seconds: number; resolution?: string; ratio?: string; operation?: string };
+    size: string; seconds: number; resolution?: string; ratio?: string; operation?: string; variantIndex?: number; shotIndex?: number; attemptId?: string };
   constructor(public code: string, message: string, public stage: Stage, public httpStatus?: number,
     public upstreamCode?: string, public upstreamRequestId?: string) {
     super(message);
@@ -49,9 +51,10 @@ async function readErrorDetails(response: Response, apiKey: string) {
   try {
     const body = JSON.parse((await boundedBody(response, 8 * 1024)).toString('utf8'));
     const value = body?.error?.code ?? body?.code ?? body?.error?.type ?? body?.type;
-    if (typeof value === 'string' && knownUpstreamCodes.has(value) && !value.includes(apiKey)) code = value;
+    if (typeof value === 'string' && (knownUpstreamCodes.has(value) || isVideoContentRejection(value)) && !value.includes(apiKey)) code = value;
     const message = body?.error?.message ?? body?.message;
     if (typeof message === 'string' && Object.hasOwn(safeUpstreamReasons, message)) reason = safeUpstreamReasons[message];
+    reason ??= safeVideoRejectionReason(code, message, apiKey);
   } catch { /* Diagnostics must not change the known HTTP submission outcome. */ }
   return { code, requestId, reason, dispatch: response.headers.get('x-video-dispatch') === 'rejected' ? 'rejected' : undefined };
 }
@@ -135,6 +138,8 @@ async function request<T>(config: VideoConfig, path: string, options: RequestOpt
         (details.reason ? '；原因：' + details.reason : '') + (details.requestId ? '；上游请求 ID：' + details.requestId : ''),
         options.stage, response.status, details.code, details.requestId);
       failure.submissionRejected = rejected;
+      if (options.stage === 'submit' && response.status >= 400 && response.status < 500)
+        failure.contentRejectionReason = safeVideoRejectionReason(details.code, details.reason, config.apiKey);
       if (!transientStatus(response.status)) throw failure;
     } catch (error) {
       if (error instanceof VideoProviderError) throw error;
@@ -167,12 +172,13 @@ async function job(response: Response, apiKey = ''): Promise<VideoJob> {
     : /copyright restrictions/i.test(message) ? '上游输出版权审核未通过'
     : /content.*(moderation|policy)/i.test(message) ? '上游内容审核未通过' : undefined;
   const code = raw.error?.code;
+  const contentRejectionReason = safeVideoRejectionReason(code, message, apiKey);
   const requestId = raw.error?.upstream_request_id;
   const safeId = typeof requestId === 'string' && /^[a-zA-Z0-9_:-]{6,128}$/.test(requestId)
     && !/^sk[-_]/i.test(requestId) && (!apiKey || !requestId.includes(apiKey)) ? requestId : undefined;
   return { id: value.id, status: value.status, progress: value.progress, seconds: value.seconds,
-    ...(raw.error ? { error: { code: ['InternalError','ContentModerationFailed',...knownUpstreamCodes].includes(code ?? '') ? code : undefined,
-      message: reason ?? '上游视频任务执行失败，请使用任务号核查算力平台记录', upstreamRequestId: safeId } } : {}) };
+    ...(raw.error ? { error: { code: (['InternalError',...knownUpstreamCodes].includes(code ?? '') || isVideoContentRejection(code)) ? code : undefined,
+      message: contentRejectionReason ?? reason ?? '上游视频任务执行失败，请使用任务号核查算力平台记录', upstreamRequestId: safeId, contentRejectionReason } } : {}) };
 }
 
 /** Existing-job metadata only. This function never quotes, submits or regenerates. */
@@ -318,8 +324,10 @@ export async function generateOriginalClip(input: {
     throw new VideoProviderError('VIDEO_PROVIDER_JOB_CANCELLED', '视频服务已取消该镜头任务，已保留任务号；不会自动重新提交或下载，请核对上游任务', 'poll');
   }
   if (current.status === 'failed') {
-    throw new VideoProviderError('VIDEO_PROVIDER_JOB_FAILED', current.error?.message ?? '上游视频任务执行失败；已保留任务号及成功镜头', 'poll',
+    const failure = new VideoProviderError('VIDEO_PROVIDER_JOB_FAILED', current.error?.message ?? '上游视频任务执行失败；已保留任务号及成功镜头', 'poll',
       undefined, current.error?.code, current.error?.upstreamRequestId);
+    failure.contentRejectionReason = current.error?.contentRejectionReason;
+    throw failure;
   }
   await reportStage('下载已生成视频');
   const bytes = await request(input.config, '/' + encodeURIComponent(current.id) + '/content',

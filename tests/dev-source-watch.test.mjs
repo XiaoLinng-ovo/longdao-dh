@@ -41,14 +41,16 @@ test('additions, renames and deletions are detected', () => fixture((root, file)
   assert.deepEqual(changedSourcePaths(before, readSourceSnapshot(root)), ['apps/server/src/added.ts', 'apps/server/src/renamed.ts']);
 }));
 
-test('actual shared package roots and environment changes are watched, frontend is not', () => fixture((root) => {
+test('shared configuration code and bootstrap are watched, legacy env and frontend are not', () => fixture((root) => {
   const before = readSourceSnapshot(root);
-  for (const directory of ['packages/contracts', 'packages/domain', 'apps/web/src']) {
+  for (const directory of ['packages/contracts', 'packages/domain', 'packages/runtime-config', 'apps/web/src']) {
     mkdirSync(join(root, directory), { recursive: true });
     writeFileSync(join(root, directory, 'index.ts'), 'export {};');
   }
   writeFileSync(join(root, '.env'), 'PORT=4000');
-  assert.deepEqual(changedSourcePaths(before, readSourceSnapshot(root)), ['.env', 'packages/contracts/index.ts', 'packages/domain/index.ts']);
+  mkdirSync(join(root, '.local/bootstrap'), { recursive: true });
+  writeFileSync(join(root, '.local/bootstrap/connection.json'), '{}');
+  assert.deepEqual(changedSourcePaths(before, readSourceSnapshot(root)), ['.local/bootstrap/connection.json', 'packages/contracts/index.ts', 'packages/domain/index.ts', 'packages/runtime-config/index.ts']);
 }));
 
 test('snapshot taken after draining absorbs intermediate edits', () => fixture((root, file) => {

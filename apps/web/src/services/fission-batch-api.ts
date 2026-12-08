@@ -4,7 +4,7 @@ import type { PersistedFission, RecreationPolicy, RecreationOptions } from '../a
 import type { StoryboardValidation } from './storyboard-validation';
 import {captureRequestIdentity,type RequestIdentity} from './request-identity';
 
-export type BatchStage = 'prepare' | 'storyboard' | 'generate' | 'retry' | 'create';
+export type BatchStage = 'prepare' | 'storyboard' | 'generate' | 'retry' | 'create' | 'revise';
 export type AdaptationSummary = {
   version: 1; status: 'pending' | 'needs-review' | 'current';
   coverage: { mode: 'audio-visual' | 'partial-audio' | 'visual-only' | 'no-audio' | 'unknown'; description: string; omittedSegments?: number };
@@ -15,6 +15,7 @@ export type AdaptationSummary = {
 };
 export type BatchTask = { id:string; stage:string; variant:number; status:string; progress:number; progressInfo?:unknown; error?:string; errorCode?:string;
   referenceCoverage?:{mode:string;omittedSegments:number}|null; missingFacts?:string[];
+  contentRejection?:{taskId:string;variant:number;reason:string;upstreamCode:string;upstreamRequestId?:string};
   referenceQuality?:{policyVersion:number;status:'passed'|'warning'|'blocked';issues:string[];generationAllowed?:boolean;creativeBasis?:string};
   audioChunks?:{completed:number;total:number;completedSeconds:number;runId:string};
   visualWindows?:{completed:number;total:number;runId:string};

@@ -43,6 +43,18 @@ function directorPlan(factCount: number) {
 }
 
 /** Canonical model draft only. IDs, snapshots, execution projections and reviews are server-owned. */
+export function draftScriptContract(factCount: number): OutputContract {
+  return { name: 'editable_script_v1', version: 1, schema: object({
+    title: text(200), creativeConcept: text(1500, 0), adaptationNotes: text(1500, 0), publishCopy: text(2000, 0),
+    shots: array(object({ durationSeconds: seconds, visual: text(24000), videoPrompt: text(24000),
+      voiceover: text(12000, 0), sellingPoint: text(4000, 0), factIds: facts(factCount),
+      subtitle: text(4000, 0), camera: text(4000, 0), action: text(12000, 0),
+      performance: text(4000, 0), delivery: text(4000, 0), music: text(2000, 0),
+      soundEffect: text(2000, 0), transition: text(2000, 0) }), 45, 1),
+    claimWarnings: array(text(2000), 30),
+  }) };
+}
+
 export function originalScriptContract(options: { factCount: number; director: boolean; reference: boolean; batch: boolean; repair: boolean }): OutputContract {
   const ids = facts(options.factCount);
   const shot = options.director ? { shotPlan: directorPlan(options.factCount), logicStage: text(500, 0), analysis: text(1200, 0) }

@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const output=resolve(root,'artifacts/creation-regression/'+new Date().toISOString().replace(/[:.]/g,'-'));
 mkdirSync(output,{recursive:true});
-const nodeTests=files=>['--env-file=.env','--import','tsx','--test','--test-concurrency=1',...files.map(f=>'tests/'+f)];
+const nodeTests=files=>['--import', './scripts/register-runtime-config.mjs','--import','tsx','--test','--test-concurrency=1',...files.map(f=>'tests/'+f)];
 const stages=[
   {name:'web',cwd:'apps/web',args:[resolve(root,'node_modules/vitest/vitest.mjs'),'run','--maxWorkers=1','--fileParallelism=false',
     'src/services/reference-image-api.test.ts','src/services/request-identity.test.ts','src/services/creation-entry.test.ts',

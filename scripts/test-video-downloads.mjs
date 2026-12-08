@@ -18,7 +18,8 @@ try {
  await admin.connect();await admin.query('CREATE DATABASE "'+name+'"');created=true;
  const url=new URL(process.env.DATABASE_URL);url.pathname='/'+name;
  const env={...process.env,DATABASE_URL:url.href};
- await run(['--import','tsx','apps/server/src/migrations/run.ts'],env);
+ await run(['--import','tsx','--input-type=module','-e',
+  "import pg from 'pg'; import {applyDatabaseMigrations} from './apps/server/src/migrations/apply.ts'; const pool=new pg.Pool({connectionString:process.env.DATABASE_URL,options:'-c search_path=commerce,public'}); try {await applyDatabaseMigrations(pool,'apps/server/migrations/postgres');} finally {await pool.end();}"],env);
  await run(['--import','tsx','--test','tests/video-ingest.test.mts','tests/video-resolver.test.mts','tests/dysync-client.test.mts','tests/product-video-archive.test.mts','tests/product-video-archive.integration.test.mts','tests/video-downloads.integration.test.mts'],env);
 } catch(error) { console.error(error.message);process.exitCode=1; }
 finally {try{if(created)await admin.query('DROP DATABASE "'+name+'" WITH (FORCE)');}finally{await admin?.end();}}

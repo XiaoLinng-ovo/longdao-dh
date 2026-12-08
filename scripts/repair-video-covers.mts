@@ -4,7 +4,7 @@ import { closeDatabase, query } from '../apps/server/src/infrastructure/postgres
 import { loadRootEnv } from '../apps/server/src/infrastructure/load-env.js';
 import { cacheRemoteVideoCover } from '../apps/server/src/modules/video-cover-cache.js';
 
-loadRootEnv();
+await loadRootEnv();
 
 type PendingCover = {
   id: string;

@@ -79,7 +79,7 @@ export async function rehearse(pgBin: string) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   if (args.length !== 1 || !args[0].startsWith('--pg-bin=')) {
-    console.error('Usage: node --env-file=.env --import tsx scripts/resource-center-backup-rehearsal.mts --pg-bin=<PostgreSQL bin directory>');
+    console.error('Usage: node --import ./scripts/register-runtime-config.mjs --import tsx scripts/resource-center-backup-rehearsal.mts --pg-bin=<PostgreSQL bin directory>');
     process.exitCode = 1;
   } else {
     rehearse(args[0].slice('--pg-bin='.length)).then(report => console.log(JSON.stringify(report, null, 2))).catch(() => {

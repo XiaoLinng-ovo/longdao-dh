@@ -58,7 +58,7 @@ if(action==='prepare'){
   await save('scope',{checkedAt:new Date().toISOString(),status:'passed',releaseDigest:release.digest,previous:previous.id,sourceHashes,changed,migrationRequired:false});
   console.log(JSON.stringify({id,changed,migrations:release.migrations.length}));
 }else if(action==='tests'){
-  await run('server-tests',['--env-file=.env','--import','tsx','--test','--test-concurrency=1','tests/original-native-timing.test.mts','tests/recreation-options.test.mts','tests/original-native-storyboard.integration.test.mts','tests/original-shot-retry.integration.test.mts','tests/original-native-workflow.mock.test.mts','tests/generation-execution-recovery.integration.test.mts']);
+  await run('server-tests',['--import', './scripts/register-runtime-config.mjs','--import','tsx','--test','--test-concurrency=1','tests/original-native-timing.test.mts','tests/recreation-options.test.mts','tests/original-native-storyboard.integration.test.mts','tests/original-shot-retry.integration.test.mts','tests/original-native-workflow.mock.test.mts','tests/generation-execution-recovery.integration.test.mts']);
   await run('web-tests',['node_modules/vitest/vitest.mjs','--run','--root','apps/web','src/pages/content-fission/RecreationGenerationSettings.test.tsx','src/pages/content-fission/FissionStageActivity.test.tsx','src/components/ShotRetrySummary.test.tsx','src/pages/content-fission/FissionPartialClips.test.tsx']);
   await run('web-typecheck',['node_modules/typescript/bin/tsc','--noEmit','-p','apps/web/tsconfig.json']);
   await run('browser-fixture',['tests/native-timing.browser.mjs']);

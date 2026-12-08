@@ -8,7 +8,7 @@ const activeAgents=new Map<string,ChildProcess>();
 function startAgent(workspaceId:string,args:string[]){
  const existing=activeAgents.get(workspaceId);
  if(existing&&existing.exitCode===null)return false;
- const child=spawn(process.execPath,['--env-file=.env','--import','tsx','scripts/video-download-agent.mts','--workspace',workspaceId,...args],{
+ const child=spawn(process.execPath,['--import','./scripts/register-runtime-config.mjs','--import','tsx','scripts/video-download-agent.mts','--workspace',workspaceId,...args],{
   cwd:projectRoot,windowsHide:true,stdio:'ignore',
  });
  activeAgents.set(workspaceId,child);

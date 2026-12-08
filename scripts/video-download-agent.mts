@@ -10,7 +10,7 @@ import { MAX_VIDEO_BYTES, verifyIngestEnvironment } from '../apps/server/src/inf
 import { openBrowserJob, requeueOnBrowserDisconnect } from './video-download-agent-state.mjs';
 import { mediaFromDetail, videoIdFromUrl } from './douyin-player-media.mjs';
 
-loadRootEnv();
+await loadRootEnv();
 const option=(name:string)=>{const index=process.argv.indexOf(name);return index>=0?process.argv[index+1]:undefined;};
 const workspaceId=option('--workspace')??process.env.DOWNLOAD_WORKSPACE_ID;
 if(!workspaceId||!/^[0-9a-f-]{36}$/i.test(workspaceId))throw new Error('请提供 --workspace 工作空间UUID，或设置 DOWNLOAD_WORKSPACE_ID');
@@ -27,7 +27,7 @@ const waitForLogin=process.argv.includes('--wait-for-login');
 const drain=process.argv.includes('--drain');
 await mkdir(outputRoot,{recursive:true});
 await verifyIngestEnvironment();
-if (!getObjectStorage().isConfigured()) throw new Error('素材存储未配置，请检查项目 .env');
+if (!getObjectStorage().isConfigured()) throw new Error('素材存储未配置，请检查 PostgreSQL 配置');
 if (!(await query('SELECT 1 FROM workspaces WHERE id=$1',[workspaceId]))?.rowCount) throw new Error('工作空间不存在');
 if (process.argv.includes('--check')) {
  await getObjectStorage().ensureBucket();

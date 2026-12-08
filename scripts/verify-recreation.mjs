@@ -3,7 +3,7 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseEnv } from 'node:util';
+import { loadRuntimeConfig } from '@longdao/runtime-config';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -108,9 +108,8 @@ export async function verify() {
   };
   const actions = {
     preflight: async () => {
-      let local = {};
-      try { local = parseEnv(await readFile(join(root, '.env'), 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      config = { ...local, ...process.env };
+      await loadRuntimeConfig(root);
+      config = { ...process.env };
       database = localDatabaseUrl(config.DATABASE_URL);
       origin = localUiOrigin(config.RECREATION_UI_URL ?? 'http://127.0.0.1:5173');
       secrets.push(database, config.DATABASE_URL, new URL(database).password, decodeURIComponent(new URL(database).password));

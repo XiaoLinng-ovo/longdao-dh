@@ -2,7 +2,7 @@ import { loadRootEnv } from '../apps/server/src/infrastructure/load-env.js';
 import { closeDatabase, withTransaction } from '../apps/server/src/infrastructure/postgres.js';
 import { audit } from '../apps/server/src/infrastructure/http.js';
 
-loadRootEnv();
+await loadRootEnv();
 const email = process.argv[2]?.trim().toLowerCase();
 const revoke = process.argv[3] === '--revoke';
 try {

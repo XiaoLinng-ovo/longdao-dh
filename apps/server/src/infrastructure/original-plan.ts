@@ -19,7 +19,7 @@ import { storyboardDeliveryContext } from './storyboard-delivery-review.js';
 import { hasExplicitPacingStyle } from './script-expressiveness.js';
 export type ProductBrief = { name: string; facts: string[]; appearance: string; prohibitedClaims: string; imageAssetIds: string[]; revision?: string };
 export type CreativeMethod = { hookPattern: string; pacing: string; demonstration: string; conversion: string; reusableTechniques: string[]; avoidCopying: string[] };
-export type OriginalShot = ShotGuidance & { productionContext?: ShotProductionContext; globalVisualAnchor?: string; index: number; durationSeconds: number; visual: string; videoPrompt: string; voiceover: string; sellingPoint: string; factIds: number[];shotPlan?:DirectorShotPlan };
+export type OriginalShot = ShotGuidance & { freeformScriptVersion?: 1; productionContext?: ShotProductionContext; globalVisualAnchor?: string; index: number; durationSeconds: number; visual: string; videoPrompt: string; voiceover: string; sellingPoint: string; factIds: number[];shotPlan?:DirectorShotPlan };
 export type OriginalPlan = ScriptGuidance & { referenceAdaptation?: ReferenceAdaptationPlan; creativeBible?: CreativeBible; storyTimeline?: StoryTimeline; continuityContracts?: ContinuityContract[]; globalVisualAnchor?: string; title: string; creativeConcept: string; adaptationNotes: string; publishCopy: string; shots: OriginalShot[]; adaptation?: ContentAdaptation; claimWarnings?: string[] };
 export type OriginalPlanDraft = Omit<OriginalPlan, keyof OriginalProductionDraft> & OriginalProductionDraft;
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);

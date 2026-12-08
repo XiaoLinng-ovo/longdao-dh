@@ -71,7 +71,7 @@ test('new creative tasks are enabled independently of reference analysis rollout
   const previous = process.env.REFERENCE_ADAPTATION_ENABLED;
   try {
     delete process.env.REFERENCE_ADAPTATION_ENABLED;
-    assert.deepEqual(referenceCreativeSnapshot(), { referenceAdaptationVersion: 1, creativePolicyVersion: 1, directorPlanVersion: 1, scriptExpressivenessVersion: 1, draftFirstVersion: 1, structuredOutputVersion: 1, generationContractVersion: 1, evidenceReferenceVersion: 1, creativeEfficiencyVersion: 1, copywritingPolicyVersion: 1 });
+    assert.deepEqual(referenceCreativeSnapshot(), { referenceAdaptationVersion: 1, creativePolicyVersion: 1, draftFirstVersion: 1, structuredOutputVersion: 1, generationContractVersion: 1, evidenceReferenceVersion: 1, creativeEfficiencyVersion: 1, copywritingPolicyVersion: 1 });
     process.env.REFERENCE_ADAPTATION_ENABLED = 'false';
     assert.deepEqual(referenceCreativeSnapshot(), {});
   } finally { if (previous === undefined) delete process.env.REFERENCE_ADAPTATION_ENABLED; else process.env.REFERENCE_ADAPTATION_ENABLED = previous; }

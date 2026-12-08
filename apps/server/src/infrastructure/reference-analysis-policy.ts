@@ -42,15 +42,17 @@ export function assertReferencePolicySnapshot(parameters:Record<string,unknown>)
     (parameters.referenceMotionVersion!==undefined&&(parameters.referenceMotionVersion!==1||parameters.referenceSamplingVersion!==2||parameters.referenceModelJournalVersion!==1))||
     (parameters.referenceObservationVersion!==undefined&&(parameters.referenceObservationVersion!==1||parameters.referenceSamplingVersion!==2||parameters.referenceModelJournalVersion!==1))||
     (parameters.referenceSubtitleVersion!==undefined&&parameters.referenceSubtitleVersion!==1)||
-    (parameters.outputCandidateLifecycleVersion!==undefined&&(parameters.outputCandidateLifecycleVersion!==1||parameters.outputQualityPolicyVersion!==1))||
-    (parameters.nativeSpeechRecoveryVersion!==undefined&&(parameters.nativeSpeechRecoveryVersion!==1||parameters.outputQualityPolicyVersion!==1))||
+    (parameters.directorPlanVersion!==undefined&&parameters.directorPlanVersion!==1)||
+    (parameters.outputQualityPolicyVersion!==undefined&&parameters.outputQualityPolicyVersion!==1)||
+    (parameters.outputCandidateLifecycleVersion!==undefined&&(parameters.outputCandidateLifecycleVersion!==1||(parameters.outputQualityPolicyVersion!==1&&parameters.draftFirstVersion!==1)))||
+    (parameters.nativeSpeechRecoveryVersion!==undefined&&(parameters.nativeSpeechRecoveryVersion!==1||(parameters.outputQualityPolicyVersion!==1&&parameters.draftFirstVersion!==1)))||
     (parameters.referenceEmbeddedSubtitleVersion!==undefined&&(parameters.referenceEmbeddedSubtitleVersion!==1||parameters.referenceSubtitleVersion!==1))||
     (parameters.referenceNativeSilenceVersion!==undefined&&parameters.referenceNativeSilenceVersion!==1)||
     (parameters.referenceBoundaryRecoveryVersion!==undefined&&parameters.referenceBoundaryRecoveryVersion!==1)||
     (parameters.referenceSecondaryAsrVersion!==undefined&&parameters.referenceSecondaryAsrVersion!==1)||
     (parameters.referenceProofreadJournalVersion!==undefined&&parameters.referenceProofreadJournalVersion!==1)||
     (parameters.videoQuoteJournalVersion!==undefined&&parameters.videoQuoteJournalVersion!==1)||
-    (parameters.referenceAdaptationVersion!==undefined&&(parameters.referenceAdaptationVersion!==1||parameters.creativePolicyVersion!==1||parameters.directorPlanVersion!==1))||
+    (parameters.referenceAdaptationVersion!==undefined&&(parameters.referenceAdaptationVersion!==1||parameters.creativePolicyVersion!==1||(parameters.directorPlanVersion!==1&&parameters.draftFirstVersion!==1)))||
     (parameters.scriptExpressivenessVersion!==undefined&&parameters.scriptExpressivenessVersion!==1)||
     (parameters.referenceModelJournalVersion!==undefined&&parameters.referenceModelJournalVersion!==1))
     throw new HttpError(409,'REFERENCE_POLICY_SNAPSHOT_UNSUPPORTED','参考分析策略快照缺失、被修改或版本不受支持，已停止模型调用');

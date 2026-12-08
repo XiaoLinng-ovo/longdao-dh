@@ -12,7 +12,7 @@ export function getPool() {
     connectionString: process.env.DATABASE_URL,
     options: '-c search_path=commerce,public',
     max: Number(process.env.DATABASE_POOL_MAX ?? 10),
-    ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
+    ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: true } : undefined,
   });
   return pool;
 }

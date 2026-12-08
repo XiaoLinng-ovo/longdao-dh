@@ -126,7 +126,12 @@ export async function originalShot(input:{workspaceId:string;taskId:string;varia
     if(error instanceof VideoProviderError) {
       error.configuration={model:input.config.model,sourceConfigId:input.config.identity?.sourceConfigId??null,
         sourceName:input.config.identity?.sourceName??null,sourceRevision:input.config.identity?.sourceRevision??null,configUpdatedAt:input.config.identity?.configUpdatedAt??null,
-        size:input.config.size,seconds:clipSeconds,...requestSpec};
+        size:input.config.size,seconds:clipSeconds,...requestSpec,variantIndex,shotIndex:shot.index,attemptId};
+      if(error.contentRejectionReason)await query(
+        `UPDATE generation_tasks SET provider_result=COALESCE(provider_result,'{}'::jsonb)||jsonb_build_object('metadata',
+          COALESCE(provider_result->'metadata','{}'::jsonb)||jsonb_build_object('videoAttempt',$3::jsonb)) WHERE id=$1 AND workspace_id=$2`,
+        [taskId,workspaceId,JSON.stringify({...error.configuration,stage:error.stage,upstreamCode:error.upstreamCode,
+          upstreamRequestId:error.upstreamRequestId,contentRejectionReason:error.contentRejectionReason,failedAt:new Date().toISOString()})]);
     }
     if(submissionStarted)await query("UPDATE original_shot_attempts SET status=$2,updated_at=now() WHERE id=$1 AND provider_job_id IS NULL",[attemptId,error instanceof VideoProviderError&&error.submissionRejected?'prepared':'unknown']);
     // Only this invocation's fresh checkpoint can be cleared before dispatch or after a confirmed rejection.

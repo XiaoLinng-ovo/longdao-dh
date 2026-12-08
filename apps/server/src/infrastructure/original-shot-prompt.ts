@@ -28,7 +28,7 @@ export function originalShotPrompt(shot: OriginalShot, brief: ProductBrief, cont
   if(director)shot={...shot,...director.projection};
   const staging=director?Object.fromEntries(Object.entries(director.plan).filter(([key])=>!['voiceover','delivery','soundDesign','editPlan'].includes(key))):null;
   const context = shot.productionContext;
-  const internalCuts=Boolean((director?.plan.actionBeats.length??0)>1||(context?.beats.length??0)>1);
+  const internalCuts=shot.freeformScriptVersion===1 || Boolean((director?.plan.actionBeats.length??0)>1||(context?.beats.length??0)>1);
   const environment = context?.creativeBible.environments.find(item => item.id === context.environmentId);
   if (context && !environment) throw new OriginalProductionError('当前镜头缺少CreativeBible中的环境布局，未提交视频');
   const prefix = context ? '[全局视觉锚点] ' + context.creativeBible.globalVisualAnchor + '\n[环境布局] ' + environment!.layout + '\n' : '';
@@ -40,7 +40,9 @@ export function originalShotPrompt(shot: OriginalShot, brief: ProductBrief, cont
       ? 'The reference image is the actual last decoded frame of the preceding generated shot. Continue its subject, clothing, pose, composition, lighting and motion naturally into this scene. Preserve product identity using the reference and product facts. Do not introduce an abrupt appearance or instant dressing within this ' + (internalCuts?'clip; explicitly planned internal cuts remain allowed.':'continuous shot.')
       : 'Preserve the exact product identity from the product reference image. The reference constrains the product, not the staging: a product-only or person-removed image does not prohibit a new model wearing that same product when this shot explicitly calls for one. Follow the current shot scene and visual for model presence, pose and setting; do not inherit product-only staging from a preceding shot. Coordinate opening and ending composition, product position, lighting and motion for a natural editorial cut, not a guaranteed seamless transformation.')
       + ' User-specified prohibitions remain binding. ' + (internalCuts
-        ? 'Generate ONE video clip for the full requested duration. Follow the clip-local timed actionBeats and productionBeats, including planned internal cuts, framing changes and linked actions within this same clip. Beat-specific staging and framing take precedence over the general camera plan. Internal cuts are not separate generation requests. Do not add unplanned scenes or transitions to preceding or following clips. '
+        ? (shot.freeformScriptVersion===1
+          ? 'Generate ONE video clip for the full requested duration. Follow the complete videoPrompt, visual and action directions, including planned internal cuts and transitions. Internal cuts are not separate generation requests. '
+          : 'Generate ONE video clip for the full requested duration. Follow the clip-local timed actionBeats and productionBeats, including planned internal cuts, framing changes and linked actions within this same clip. Beat-specific staging and framing take precedence over the general camera plan. Internal cuts are not separate generation requests. Do not add unplanned scenes or transitions to preceding or following clips. ')
         : 'Camera and transition are visual staging and editorial guidance only; do not generate another shot or add effects across clips. ') + (audio ? 'No subtitles, text overlays or logos added.' : 'No subtitles, text overlays, logos added, dialogue or voiceover.') + ' Do not recreate another creator or existing reference footage.'
       + (audio ? ' Generate synchronized native audio. Current visual, camera and spokenScript are authoritative; older scene summaries or staging in performanceDirection must not override them. Speak only spokenScript verbatim, without additions, paraphrases, omissions or rushed delivery. Keep a consistent narrator identity, natural expressive delivery, emphasis and pauses. Finish speech before the shot ends. Audio directions are not spoken dialogue.' : ' No dialogue or voiceover.'),
     product: { name: brief.name, appearance: brief.appearance, facts: shot.factIds.map(i => brief.facts[i - 1]), prohibitedClaims: brief.prohibitedClaims },
@@ -53,6 +55,7 @@ export function originalShotPrompt(shot: OriginalShot, brief: ProductBrief, cont
       ...(!audio.soundEffects ? { background: 'No music, sound effects or ambience.' } : {}) } } : {}),
     ...(context ? { productionBeats: context.beats, sharedCharacters: context.creativeBible.characters, sharedEnvironment: environment } : {}),
     visual: shot.visual,
+    ...(shot.freeformScriptVersion===1?{videoPrompt:shot.videoPrompt}:{}),
     ...(internalCuts?{generationScope:{requestCount:1,durationSeconds:shot.durationSeconds,timeBase:'clip-local-seconds',internalCutsAllowed:true}}:{}),
     ...(compiled?{executionCompilerVersion:1,durationSeconds:shot.durationSeconds,
       ...(director?{directorPlan:staging,executionMapping:director.manifest,executionMappingSha256:director.hash}:{}),

@@ -34,7 +34,7 @@ if (process.argv[2] === 'prepare') {
   await writeFile(join(report, 'scope.json'), JSON.stringify({ id, releaseDigest: release.digest, previous: previous.id, changed, migration: '0096_persistent_enterprise_invitations.sql', asrPreserved: true }, null, 2), { flag: 'wx' });
   console.log(JSON.stringify({ id, digest: release.digest, changed }));
 } else if (process.argv[2] === 'tests') {
-  await run('server-tests', ['--env-file=.env', '--import', 'tsx', '--test', '--test-concurrency=1', 'tests/enterprise-invitations.integration.test.mts', 'tests/enterprise-tenancy.integration.test.mts', 'tests/reference-audio-optional.test.mts', 'tests/fission-reference.test.mts', 'tests/transcript-evidence.test.mts']);
+  await run('server-tests', ['--import', './scripts/register-runtime-config.mjs', '--import', 'tsx', '--test', '--test-concurrency=1', 'tests/enterprise-invitations.integration.test.mts', 'tests/enterprise-tenancy.integration.test.mts', 'tests/reference-audio-optional.test.mts', 'tests/fission-reference.test.mts', 'tests/transcript-evidence.test.mts']);
   console.log('Invitation and ASR regressions passed');
 } else if (process.argv[2] === 'browser') {
   const release = await verifyRelease(join(root, '.local/releases', id, 'manifest.json'), { projectRoot: root });
@@ -45,7 +45,7 @@ if (process.argv[2] === 'prepare') {
       if (server.exitCode !== null) throw Error('Invitation test static server exited');
       try { if ((await fetch('http://127.0.0.1:5173')).ok) break; } catch {}
     }
-    await run('invitation-browser', ['--env-file=.env', '--import', 'tsx', 'tests/enterprise-invitations.browser.mts']);
+    await run('invitation-browser', ['--import', './scripts/register-runtime-config.mjs', '--import', 'tsx', 'tests/enterprise-invitations.browser.mts']);
   } finally {
     if (server.exitCode === null) { const exited = new Promise(done => server.once('exit', done)); server.kill(); await exited; }
   }

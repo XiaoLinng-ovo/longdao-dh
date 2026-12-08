@@ -255,6 +255,7 @@ test(draftFixture?'draft-first creation integrates once, persists editable draft
       const edited=structuredClone(output);edited.variants[0].shots[0].voiceover='用户原文'.repeat(100);
       edited.variants[0].shots[0].shotPlan.voiceover=edited.variants[0].shots[0].voiceover;
       edited.variants[0].shots[0].shotPlan.actionBeats=[];
+      edited.variants[0].shots[0].durationSeconds=0;
       batch=await call('PATCH',path+'/items/'+batch.items[0].id,{revision:batch.items[0].revision,draft:{storyboardOutput:edited}});
       assert.ok(batch.items[0].storyboardToken,'incomplete execution still permits draft confirmation');
       batch=await call('POST',path+'/confirm-storyboard',{itemId:batch.items[0].id,token:batch.items[0].storyboardToken});
@@ -282,6 +283,31 @@ test(draftFixture?'draft-first creation integrates once, persists editable draft
       await call('POST',path+'/commit',{operationId:videoPlan.operationId});
       assert.equal(videoCalls,0,'planning and committing only enqueue video work; fixture never dispatches paid jobs');
       assert.equal(audits.length,0);assert.equal(scriptCalls,6);
+      const videoTask=(await query("SELECT g.id,g.parameters FROM generation_tasks g JOIN fission_batch_tasks bt ON bt.task_id=g.id WHERE bt.batch_id=$1 AND bt.stage='generate' ORDER BY g.created_at DESC LIMIT 1",[batch.id]))!.rows[0];
+      const originalStoryboard=videoTask.parameters.confirmedStoryboard;
+      const failedMetadata=(code:string)=>JSON.stringify({metadata:{videoAttempt:{stage:'poll',upstreamCode:code,contentRejectionReason:'效果承诺不符合要求'}}});
+      await query("UPDATE generation_tasks SET status='failed',error_code='VIDEO_PROVIDER_JOB_FAILED',provider_result=$2::jsonb WHERE id=$1",[videoTask.id,failedMetadata('invalid_api_key')]);
+      const technical=await plan('revise');assert.equal(technical.specs.length,0,'technical failures cannot rewrite scripts');
+      await query("UPDATE generation_tasks SET provider_result=$2::jsonb WHERE id=$1",[videoTask.id,failedMetadata('ContentModerationFailed')]);
+      batch=await call('GET',path);
+      assert.equal(batch.items[0].tasks.find((t:any)=>t.id===videoTask.id).contentRejection.reason,'效果承诺不符合要求');
+      const revisionKey=randomUUID();
+      const revision=await call('POST',path+'/plan',{stage:'revise',itemIds:[batch.items[0].id],requestKey:revisionKey});
+      assert.equal(revision.specs.length,1,JSON.stringify(revision));assert.equal(revision.specs[0].stage,'storyboard');
+      const repeated=await call('POST',path+'/plan',{stage:'revise',itemIds:[batch.items[0].id],requestKey:revisionKey});
+      assert.equal(repeated.operationId,revision.operationId);
+      const feedback=revision.specs[0].body.parameters.rejectionFeedback;
+      assert.equal(feedback.receipts[0].taskId,videoTask.id);assert.equal(feedback.receipts[0].reason,'效果承诺不符合要求');
+      assert.deepEqual(feedback.originalConfirmedStoryboard,originalStoryboard);
+      await call('POST',path+'/commit',{operationId:revision.operationId});
+      await call('POST',path+'/commit',{operationId:revision.operationId});
+      batch=await call('GET',path);assert.equal(batch.items[0].storyboardConfirmed,false);
+      await drain();
+      assert.equal(conceptCalls,2,'revision reuses the saved comprehensive prompt');assert.equal(scriptCalls,8);assert.equal(audits.length,0);assert.equal(videoCalls,0);
+      assert.equal(batch.items[0].storyboardConfirmed,false,'the new version needs explicit confirmation');
+      assert.notEqual(batch.items[0].tasks.find((t:any)=>t.stage==='storyboard').id,storyboard.id);
+      assert.equal((await query('SELECT status FROM generation_tasks WHERE id=$1',[videoTask.id]))!.rows[0].status,'failed','original video task is preserved');
+      assert.ok((await query('SELECT id FROM generation_versions WHERE task_id=$1',[storyboard.id]))!.rowCount,'original script version is preserved');
       return;
     }
     if(referenceFixture) {

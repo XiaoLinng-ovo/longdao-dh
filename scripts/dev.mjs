@@ -2,7 +2,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { existsSync, readFileSync, readdirSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseEnv } from 'node:util';
+import { loadRuntimeConfig, bootstrapPath } from '@longdao/runtime-config';
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { OwnedProcesses, assertFreePorts, atomicJson } from './public-test-site.mjs';
@@ -14,7 +14,7 @@ const apiPort = 4000, webPort = 5173, controlPort = 4201;
 const apiOrigin = `http://127.0.0.1:${apiPort}`;
 const webOrigin = `http://127.0.0.1:${webPort}`;
 const source = join(root, 'apps/server/src/index.ts');
-const sourceDirectories = ['apps/server/src', 'packages/contracts', 'packages/domain'];
+const sourceDirectories = ['apps/server/src', 'packages/contracts', 'packages/domain', 'packages/runtime-config'];
 
 export function readSourceSnapshot(directory) {
   const snapshot = new Map();
@@ -33,7 +33,8 @@ export function readSourceSnapshot(directory) {
     }
   }
   for (const relative of sourceDirectories) visit(relative, true);
-  visit('.env');
+  const bootstrap = bootstrapPath(directory);
+  if (bootstrap.startsWith(join(directory, '.local'))) visit('.local/bootstrap/connection.json');
   return snapshot;
 }
 
@@ -92,12 +93,10 @@ async function run() {
 
   async function startApi() {
     if (stopping) return;
-    const envPath = join(root, '.env');
-    const local = existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {};
-    const env = { ...local, ...process.env, HOST: '127.0.0.1', PORT: String(apiPort),
-      ENABLE_WORKERS: 'true', ENABLE_VIDEO_DOWNLOADS: 'true', PUBLIC_TEST_RELEASE: 'source-development',
-      WEB_ORIGIN: [...new Set([...(process.env.WEB_ORIGIN ?? local.WEB_ORIGIN ?? '').split(',').filter(Boolean),
-        webOrigin, `http://localhost:${webPort}`])].join(',') };
+    await loadRuntimeConfig(root);
+    const env = { ...process.env, APP_PROJECT_ROOT: root, RUNTIME_HOST: '127.0.0.1', RUNTIME_PORT: String(apiPort),
+      PUBLIC_TEST_RELEASE: 'source-development' };
+    state.workers = env.ENABLE_WORKERS === 'true';
     if (!env.DATABASE_URL || !env.REDIS_URL) throw Error('DATABASE_URL and REDIS_URL are required for full development mode.');
     api = owned.spawn(process.execPath, ['--import', 'tsx', source], {
       cwd: root, env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
@@ -210,7 +209,7 @@ async function run() {
       const path = join(root, directory);
       if (existsSync(path)) watchers.push(watch(path, { recursive: true }, changed));
     }
-    watchers.push(watch(root, (_event, name) => { if (String(name) === '.env') changed(); }));
+    watchers.push(watch(join(root, '.local/bootstrap'), changed));
     for (const watcher of watchers) watcher.on('error', error => { state.phase = 'failed'; state.error = error.message; save(); console.error(error); });
     state.phase = 'ready'; save(); web.printUrls();
     changed();

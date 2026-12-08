@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm, readFile, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { BUYIN_RUNTIME_FILES, createRelease, verifyRelease, planRollback } from '../scripts/production-artifacts.mjs';
+import { BUYIN_RUNTIME_FILES, RUNTIME_CONFIG_FILES, createRelease, verifyRelease, planRollback } from '../scripts/production-artifacts.mjs';
 import { evaluateReleaseGate, requiredAcceptance, verifyReleaseAdmission } from '../scripts/production-release-gate.mjs';
 
 async function fixture(run) {
@@ -18,6 +18,8 @@ async function fixture(run) {
       await mkdir(join(root, path, '..'), { recursive: true });
       await writeFile(join(root, path), '# fixture runtime');
     }
+    await mkdir(join(root, 'packages/runtime-config'), { recursive: true });
+    for (const file of RUNTIME_CONFIG_FILES) await writeFile(join(root, 'packages/runtime-config', file), file === 'package.json' ? '{"type":"module"}' : '// fixture runtime');
     const create = id => createRelease({ sourceServerDir: join(root, 'server'), sourceWebDir: join(root, 'build-qa'), destination: join(root, id), id, projectRoot: root });
     await run({ root, create });
   } finally { await rm(root, { recursive: true }); }
@@ -27,6 +29,7 @@ test('release copies backend, frontend, runtime and schema; refuses overwrite an
   assert.equal(await readFile(release.serverEntry, 'utf8'), 'export {};');
   assert.equal(release.files.some(file => file.path === 'schema/0001.sql'), true);
   for (const path of BUYIN_RUNTIME_FILES) assert.equal(release.files.some(file => file.path === path), true, path);
+  for (const file of RUNTIME_CONFIG_FILES) assert.equal(release.files.some(item => item.path === 'node_modules/@longdao/runtime-config/' + file), true);
   await assert.rejects(create('release-one'), /EEXIST/);
   await writeFile(join(root, 'release-one/web/build-qa/assets/app.js'), 'changed');
   await assert.rejects(verifyRelease(release.manifestPath, { projectRoot: root }), /CHECKSUM/);

@@ -8,8 +8,30 @@ const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 /** Editorial reviews are not video execution requirements. Do not send them into the legacy content gate. */
 export function validateStoryboardExecution(value: unknown, brief: ProductBrief, _referenceText = '', _referenceVisuals: string[] = [], durationSeconds?: number, settings?: unknown): OriginalPlan {
   if(!record(value))return validateOriginalPlan(value,brief,'',[],durationSeconds,settings);
-  const { adaptation:_adaptation,referenceAdaptation:_reference,claimWarnings:_warnings,storyboardEditReview:_review,...execution }=value;
-  return validateOriginalPlan(execution,brief,'',[],durationSeconds,settings,'execution-only');
+  const plan = validateStoryboardDraft(value, brief);
+  let total = 0;
+  for (const [index, shot] of plan.shots.entries()) {
+    if (!Number.isInteger(shot.durationSeconds) || shot.durationSeconds <= 0)
+      throw new OriginalPlanValidationError(`第 ${index + 1} 个生成片段需要填写整数秒时长`);
+    if (!shot.visual.trim() && !shot.videoPrompt.trim())
+      throw new OriginalPlanValidationError(`第 ${index + 1} 个生成片段缺少视频生成内容`);
+    if (!shot.visual.trim()) shot.visual = shot.videoPrompt;
+    if (!shot.videoPrompt.trim()) shot.videoPrompt = shot.visual;
+    if (shot.shotPlan) {
+      try { compileDirectorShotPlan(shot.shotPlan, brief.facts); }
+      catch {
+        const editable=shot as OriginalShot & {uncompiledFields?:Record<string,unknown>};
+        editable.uncompiledFields = { ...editable.uncompiledFields, shotPlan:shot.shotPlan };
+        delete shot.shotPlan;
+      }
+    }
+    // Fact links are optional display metadata, not a content approval gate.
+    shot.factIds = shot.factIds.filter(id => Number.isInteger(id) && id >= 1 && id <= brief.facts.length);
+    total += shot.durationSeconds;
+  }
+  if (durationSeconds !== undefined && total !== durationSeconds)
+    throw new OriginalPlanValidationError(`请求片段总时长 ${total} 秒与已选 ${durationSeconds} 秒不一致，请确认实际生成计划`);
+  return plan;
 }
 
 /** Draft storage is not execution approval. Keep incomplete work and report advice separately. */

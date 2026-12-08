@@ -6,7 +6,7 @@ import { buildApp } from '../apps/server/src/app.js';
 import { query } from '../apps/server/src/infrastructure/postgres.js';
 import { billingTestDatabase } from './billing-test-database.mts';
 
-loadRootEnv();
+await loadRootEnv();
 process.env.WEB_ORIGIN ??= 'http://127.0.0.1:5173';
 
 const cleanup = {

@@ -49,9 +49,10 @@ test('SMTP administration persists protected settings and verifies real SMTP del
   const keys = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'SMTP_FROM_NAME', 'SMTP_REPLY_TO', 'REDIS_URL', 'BILLING_REQUIRE_ACCOUNT'] as const;
   const previous = new Map(keys.map(key => [key, process.env[key]]));
   const sink = await smtpSink();
+  const environmentPassword = randomUUID(), replacementPassword = randomUUID();
   delete process.env.REDIS_URL;
   process.env.BILLING_REQUIRE_ACCOUNT = 'false';
-  Object.assign(process.env, { SMTP_HOST: '127.0.0.1', SMTP_PORT: String(sink.port), SMTP_SECURE: 'false', SMTP_USER: 'sender@example.com', SMTP_PASS: 'environment-secret-123', SMTP_FROM: 'sender@example.com', SMTP_FROM_NAME: 'Environment sender', SMTP_REPLY_TO: 'reply@example.com' });
+  Object.assign(process.env, { SMTP_HOST: '127.0.0.1', SMTP_PORT: String(sink.port), SMTP_SECURE: 'false', SMTP_USER: 'sender@example.com', SMTP_PASS: environmentPassword, SMTP_FROM: 'sender@example.com', SMTP_FROM_NAME: 'Environment sender', SMTP_REPLY_TO: 'reply@example.com' });
   const app = buildApp();
   app.log.level = 'error';
   async function fixture(role: string, accountOnly = false) {
@@ -94,17 +95,17 @@ test('SMTP administration persists protected settings and verifies real SMTP del
       const saved = await call(admin, 'PUT', '', input);
       assert.equal(saved.source, 'settings');
       assert.equal(saved.senderName, input.senderName);
-      assert.equal((await getPlatformSmtpConfig()).password, 'environment-secret-123');
-      assert.ok(!JSON.stringify(saved).includes('environment-secret-123'));
+      assert.equal((await getPlatformSmtpConfig()).password, environmentPassword);
+      assert.ok(!JSON.stringify(saved).includes(environmentPassword));
       const row = (await query('SELECT password_ciphertext FROM platform_smtp_settings'))!.rows[0];
       assert.ok(row.password_ciphertext);
-      assert.notEqual(row.password_ciphertext, 'environment-secret-123');
+      assert.notEqual(row.password_ciphertext, environmentPassword);
       const log = (await query("SELECT resource_id FROM audit_logs WHERE action='settings.smtp.update'"))!.rows;
       assert.equal(log.length, 1);
       assert.equal(log[0].resource_id, null);
     });
     await t.test('does not overwrite existing text fields or encrypted password with whitespace', async () => {
-      await call(admin, 'PUT', '', { ...input, password: 'replacement-secret-456' });
+      await call(admin, 'PUT', '', { ...input, password: replacementPassword });
       const saved = await call(admin, 'PUT', '', { ...input, host: ' ', username: '', sender: '', senderName: ' ', replyTo: '', password: '   ' });
       assert.equal(saved.host, input.host);
       assert.equal(saved.username, input.username);
@@ -112,7 +113,7 @@ test('SMTP administration persists protected settings and verifies real SMTP del
       assert.equal(saved.senderName, input.senderName);
       assert.equal(saved.replyTo, input.replyTo);
       assert.deepEqual(saved.password, { configured: true, masked: '********' });
-      assert.equal((await getPlatformSmtpConfig()).password, 'replacement-secret-456');
+      assert.equal((await getPlatformSmtpConfig()).password, replacementPassword);
     });
     await t.test('read-only preflight recognizes saved SMTP with all environment SMTP values absent', async () => {
       for (const key of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'SMTP_FROM_NAME', 'SMTP_REPLY_TO']) delete process.env[key];

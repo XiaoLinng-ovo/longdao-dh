@@ -57,7 +57,7 @@ if (process.argv[2] === 'prepare') {
     enterpriseInvitationModuleSha256: await hashFile(join(release.directory, 'server/modules/enterprise.js')) });
   console.log(JSON.stringify({ id, digest: release.digest, changedFiles: changed.length, migrations: release.migrations.length }));
 } else if (process.argv[2] === 'tests') {
-  await run('server-tests', ['--env-file=.env', '--import', 'tsx', '--test', '--test-concurrency=1',
+  await run('server-tests', ['--import', './scripts/register-runtime-config.mjs', '--import', 'tsx', '--test', '--test-concurrency=1',
     'tests/reference-guidance.test.mts', 'tests/reference-guidance.integration.test.mts',
     'tests/reference-audio-optional.test.mts', 'tests/fission-reference.test.mts',
     'tests/reference-analysis-latency.integration.test.mts', 'tests/fission-batches.integration.test.mts',
@@ -74,7 +74,7 @@ if (process.argv[2] === 'prepare') {
 } else if (process.argv[2] === 'switch') {
   const previous = await read(join(report, 'previous-production-active.json'));
   assert.deepEqual(await read(pointerPath), previous, 'Production pointer changed');
-  await run('pre-switch-database', ['--env-file=.env', '--import', 'tsx', 'scripts/verify-reference-guidance-release.mts', 'database']);
+  await run('pre-switch-database', ['--import', './scripts/register-runtime-config.mjs', '--import', 'tsx', 'scripts/verify-reference-guidance-release.mts', 'database']);
   await run('candidate-stop', ['scripts/production-service.mjs', 'stop', '--control-port=4206']);
   await run('production-stop', ['scripts/production-service.mjs', 'stop', '--control-port=4202']);
   try {

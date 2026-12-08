@@ -5,6 +5,7 @@ import { resolve, join, relative, isAbsolute, basename, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
+export const RUNTIME_CONFIG_FILES = ['index.mjs', 'index.d.mts', 'keys.mjs', 'package.json'];
 export const BUYIN_RUNTIME_FILES = ['scripts/buyin-browser-login.py', 'scripts/buyin-single-product-collector.py',
   'scripts/check-buyin-runtime.py', 'scripts/buyin-video-download.py', 'scripts/buyin-video-requirements.txt', '爬取抖音百应/buyin_hot_video.py'];
 export async function hashFile(path) {
@@ -62,6 +63,9 @@ export async function createRelease({ sourceServerDir, sourceWebDir, destination
   await mkdir(target); // Exclusive release directory; never overwrite a previous release.
   await copyTree(server, join(target, 'server'), serverFiles);
   await copyTree(web, inside(target, webDist), webFiles);
+  // Keep the configuration reader immutable with the backend, not the mutable workspace link.
+  await copyTree(join(projectRoot, 'packages/runtime-config'), join(target, 'node_modules/@longdao/runtime-config'),
+    await inventory(join(projectRoot, 'packages/runtime-config')));
   const extras = ['package-lock.json', 'scripts/serve-public-web.mjs', ...BUYIN_RUNTIME_FILES];
   const migrationDir = join(projectRoot, 'apps/server/migrations/postgres');
   const migrations = await inventory(migrationDir);

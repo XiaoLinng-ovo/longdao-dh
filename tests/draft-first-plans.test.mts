@@ -90,7 +90,7 @@ test('checkpoint cache is stable across JSON object ordering and excludes task i
   const reordered={...input,taskId:'new-task',parameters:{...input.parameters,productBrief:Object.fromEntries(Object.entries(brief).reverse())}};
   assert.equal(comprehensiveFingerprint(input),comprehensiveFingerprint(reordered));
   for(const patch of [{requiredFacts:['改变卖点']},{productImageFingerprint:'image-2'},{durationSeconds:60},{comprehensivePromptRevision:1},
-    {creativeInstructions:{system:'新后台提示词'}},{recreationOptions:{language:'en-US'}},{creativeModelFingerprint:'new-config'}])
+    {creativeInstructions:{system:'新后台提示词'}},{systemPrompt:'新后台系统提示词'},{userPrompt:'新后台用户提示词'},{recreationOptions:{language:'en-US'}},{creativeModelFingerprint:'new-config'}])
     assert.notEqual(comprehensiveFingerprint(input),comprehensiveFingerprint({...input,parameters:{...input.parameters,...patch}}));
 });
 
@@ -149,6 +149,57 @@ test('incomplete auxiliary metadata cannot crash a draft summary and original da
   assert.ok(Array.isArray(output.adaptation?.selectedFactIds)||output.adaptation===undefined);
   assert.equal(output.storyTimeline,undefined);assert.deepEqual(output.uncompiledMetadata.storyTimeline,{});
   assert.equal(output.productionTips,undefined);assert.deepEqual(output.uncompiledMetadata.productionTips,[null]);
+});
+
+test('simple script has no director document or reading-speed gate, and twelve seconds is one request',async()=>{
+  const calls:AiGenerateInput[]=[];
+  const value=draft();value.shots[0].durationSeconds=12;value.shots[0].visual='0-2秒近景，2-4秒转场，4-12秒静止展示';
+  const result=await generateOriginalPlans(fake(calls,value),{...input,parameters:{...input.parameters,durationSeconds:12,videoGenerationModel:'seedance-2.0'}},1);
+  const request=calls[1];
+  assert.equal(request.parameters.outputContract.name,'editable_script_v1');
+  assert.doesNotMatch(String(request.parameters.systemPrompt),/默认快节奏高动态/);
+  const contract=request.parameters.outputContract.schema as any;
+  assert.equal(contract.properties.creativeBible,undefined);assert.equal(contract.properties.shots.items.properties.shotPlan,undefined);
+  const execution=validateStoryboardExecution((result.outputReferences!.structured as any).variants[0],brief,'',[],12);
+  assert.equal(execution.shots[0].voiceover,value.shots[0].voiceover);
+  assert.equal(compileVideoGenerationPlan([execution],'seedance-2.0').requestCount,1);
+  const prompt=JSON.parse(originalShotPrompt(execution.shots[0],brief,false));
+  assert.equal(prompt.generationScope.internalCutsAllowed,true);
+});
+
+test('Markdown is retained as editable work without parsing headings into paid requests',async()=>{
+  const text='# 脚本\n## 0-2秒\n近景\n## 2-12秒\n转场后展示';
+  const calls:AiGenerateInput[]=[];const provider=fake(calls);const generate=provider.generate;
+  provider.generate=async r=>r.taskType==='creative-screening'?generate(r):(calls.push(r),{status:'failed',metadata:{errorCode:'AI_OUTPUT_JSON_INVALID'},outputReferences:{text}});
+  const result=await generateOriginalPlans(provider,{...input,parameters:{...input.parameters,durationSeconds:12,videoGenerationModel:'seedance-2.0'}},1);
+  const output=(result.outputReferences!.structured as any).variants[0];
+  assert.equal(result.status,'succeeded');assert.equal(calls.length,2);assert.equal(output.sourceMarkdown,text);
+  assert.equal(output.shots.length,1);assert.equal(output.shots[0].visual,text);assert.equal(output.shots[0].durationSeconds,12);
+});
+
+test('explicit revision reuses the saved brief and passes diagnostic data and the original script once',async()=>{
+  const first=await generateOriginalPlans(fake([]),input,1);
+  const saved=(first.outputReferences!.structured as any).comprehensiveBrief;
+  const feedback={receipts:[{reason:'不允许的效果承诺'}],originalConfirmedStoryboard:draft()};
+  const calls:AiGenerateInput[]=[];
+  await generateOriginalPlans(fake(calls),{...input,parameters:{...input.parameters,cachedComprehensiveBrief:saved,rejectionFeedback:feedback}},1);
+  assert.equal(calls.length,1);assert.deepEqual(JSON.parse(String(calls[0].parameters.userPrompt)).rejectionFeedback,feedback);
+  assert.equal(comprehensiveFingerprint(input),comprehensiveFingerprint({...input,parameters:{...input.parameters,rejectionFeedback:feedback}}));
+});
+
+test('unrecoverable JSON syntax keeps the original text draft without retrying, but refusal and truncation are not completed scripts',async()=>{
+  const first=await generateOriginalPlans(fake([]),input,1);
+  const parameters={...input.parameters,cachedComprehensiveBrief:(first.outputReferences!.structured as any).comprehensiveBrief};
+  for(const code of ['AI_OUTPUT_JSON_INVALID','AI_OUTPUT_REFUSED','AI_OUTPUT_TRUNCATED']) {
+    let calls=0;const text='{"title":"脚本","shots":[{"visual":"展示商品"}';
+    const provider:AiProvider={name:'fixture',capabilities:{taskTypes:[]},generate:async()=>{calls++;return {status:'failed',metadata:{errorCode:code},outputReferences:{text}};}};
+    const result=await generateOriginalPlans(provider,{...input,parameters},1);
+    assert.equal(calls,1);
+    if(code==='AI_OUTPUT_JSON_INVALID'){
+      assert.equal(result.status,'succeeded');
+      assert.equal((result.outputReferences!.structured as any).variants[0].sourceMarkdown,text);
+    } else {assert.equal(result.status,'failed');assert.equal(result.metadata!.errorCode,code);}
+  }
 });
 
 test('draft-first transport never retries after timeout or unknown upstream result even without efficiency flag',()=>{

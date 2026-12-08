@@ -40,6 +40,27 @@ function clickBatchAction(name:string){
   fireEvent.click(screen.getByRole('button',{name}));
 }
 describe('多素材裂变工作台',()=>{
+  it('上游明确内容拒绝才能发起脚本修订，确认前不提交且不会制作视频',async()=>{
+    batch.items[0].tasks=[{id:'failed-video',stage:'generate',variant:1,status:'failed',progress:0,
+      contentRejection:{taskId:'failed-video',variant:1,reason:'效果承诺不符合要求',upstreamCode:'content_policy_violation'}}];
+    vi.mocked(fissionBatchApi.plan).mockResolvedValueOnce({operationId:'revision-plan',stage:'revise',total:0,durationSeconds:12,maxCredits:0,available:null,committed:false,
+      specs:[{itemId:'item0',stage:'storyboard',variant:0}],skipped:[]});
+    vi.mocked(fissionBatchApi.commit).mockResolvedValueOnce(batch);
+    open();await screen.findByText('素材标题0');
+    fireEvent.click(screen.getByRole('button',{name:'根据拒绝原因重新生成脚本'}));
+    const dialog=await screen.findByRole('dialog',{name:'确认按拒绝原因修订脚本'});
+    expect(dialog).toHaveTextContent('不会自动提交视频生成');
+    expect(fissionBatchApi.plan).toHaveBeenCalledWith('batch','revise',['item0'],expect.any(String));
+    expect(fissionBatchApi.commit).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button',{name:'确认并开始'}));
+    await waitFor(()=>expect(fissionBatchApi.commit).toHaveBeenCalledWith('batch','revision-plan'));
+    expect(fissionBatchApi.plan).toHaveBeenCalledTimes(1);
+  });
+  it('普通技术失败不显示内容修订入口',async()=>{
+    batch.items[0].tasks=[{id:'failed-video',stage:'generate',variant:1,status:'failed',progress:0,error:'content policy',errorCode:'VIDEO_SUBMISSION_UNCERTAIN'}];
+    open();await screen.findByText('素材标题0');
+    expect(screen.queryByRole('button',{name:'根据拒绝原因重新生成脚本'})).not.toBeInTheDocument();
+  });
   it('保存资料使旧脚本过期时，重试改为核对最新资料创作计划，确认前不提交',async()=>{
     vi.mocked(fissionBatchApi.plan).mockResolvedValueOnce({operationId:'stale',stage:'retry',total:0,durationSeconds:5,maxCredits:0,available:null,committed:false,specs:[],
       skipped:[{itemId:'item0',reason:'参考文件或商品资料已更新',recoveryStage:'create'}]})

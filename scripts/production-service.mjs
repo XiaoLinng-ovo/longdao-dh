@@ -1,3 +1,4 @@
+import { loadRuntimeConfig } from '@longdao/runtime-config';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { randomBytes,createHash } from 'node:crypto';
@@ -44,7 +45,7 @@ async function request(state, action) {
 }
 
 async function supervise() {
-  process.loadEnvFile(join(root, '.env'));
+  await loadRuntimeConfig(root);
   const {release,manifestPath}=await readRelease();
   const apiPort = Number(value('api-port') ?? 4012), webPort = Number(value('web-port') ?? 4173);
   if (new Set([apiPort, webPort, controlPort]).size !== 3) throw Error('PORTS_MUST_BE_DISTINCT');
@@ -57,7 +58,7 @@ async function supervise() {
   const owned = new OwnedProcesses();
   const state = { root, managerPid: process.pid, token: randomBytes(32).toString('hex'),
     phase: 'starting', release: release.id, build: release.webDist.split(/[\\/]/).at(-1),
-    manifestPath, apiPort, webPort, controlPort, workers: value('workers') !== 'false', directory };
+    manifestPath, apiPort, webPort, controlPort, workers: value('workers') !== 'false' && process.env.ENABLE_WORKERS === 'true', directory };
   const runtimeIssues = new Set();
   const save = () => {
     try { atomicJson(stateFile, { ...state, updatedAt: new Date().toISOString() }); delete state.persistenceError; return true; }
@@ -110,7 +111,7 @@ async function supervise() {
     try {
       out = createBoundedLog(join(directory, name + '.out.log'));
       err = createBoundedLog(join(directory, name + '.err.log'));
-      const child = owned.spawn(process.execPath, [script], { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+      const child = owned.spawn(process.execPath, [script, ...(name === 'api' && !state.workers ? ['--disable-workers'] : [])], { cwd: root, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
       const record=(log,bytes)=>{try{log.write(bytes);}catch{try{log.close();}catch{}runtimeIssues.add('LOG_WRITE_FAILED');state.health={status:'attention',issues:[...runtimeIssues],checkedAt:new Date().toISOString()};save();}};
       child.stdout.on('data',bytes=>record(out,bytes));child.stderr.on('data',bytes=>record(err,bytes));
       child.once('close',()=>{out.close();err.close();});
@@ -149,11 +150,11 @@ async function supervise() {
   try {
     await new Promise((done, reject) => { control.once('error', reject); control.listen(controlPort, '127.0.0.1', done); });
     if(!save())throw Error('INITIAL_STATE_WRITE_FAILED');
-    api = launch('api', release.serverEntry, { HOST: '127.0.0.1', PORT: String(apiPort),
+    api = launch('api', release.serverEntry, { HOST: '127.0.0.1', PORT: String(apiPort), RUNTIME_HOST: '127.0.0.1', RUNTIME_PORT: String(apiPort),
       APP_PROJECT_ROOT: root, PUBLIC_TEST_RELEASE: release.id, PUBLIC_WEB_ORIGIN_FILE: join(runtime, 'public-web-origin.json'),
       BUYIN_RUNTIME_ROOT: release.files?.some(file => file.path === 'scripts/buyin-single-product-collector.py') ? release.directory : root,
       SPEECH_GATEWAY_REVISION:existsSync(join(root,'services/speech-gateway/gateway.py'))?createHash('sha256').update(readFileSync(join(root,'services/speech-gateway/gateway.py'))).digest('hex'):'',
-      ENABLE_WORKERS: String(state.workers), ENABLE_VIDEO_DOWNLOADS: String(state.workers),
+      ENABLE_WORKERS: String(state.workers),
       TASK_FAILURE_LOG_DIR: join(root, 'logs/task-failures') });
     web = launch('web', release.webServerEntry ?? join(root, 'scripts/serve-public-web.mjs'), {
       PUBLIC_WEB_PORT: String(webPort), PUBLIC_API_TARGET: 'http://127.0.0.1:' + apiPort, PUBLIC_WEB_DIST: release.webDist,

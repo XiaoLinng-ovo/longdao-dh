@@ -229,5 +229,5 @@ try {
   if (process.argv[2] === '--apply' && process.argv[3]) await apply(process.argv[3]);
   else if (process.argv[2] === '--postverify') await postverify();
   else if (process.argv.length === 2) await plan();
-  else fail('Usage: node --env-file=.env scripts/cleanup-uploaded-video-copies.mjs [--apply PLAN | --postverify]');
+  else fail('Usage: node --import ./scripts/register-runtime-config.mjs scripts/cleanup-uploaded-video-copies.mjs [--apply PLAN | --postverify]');
 } finally { await db.end(); s3.destroy(); }

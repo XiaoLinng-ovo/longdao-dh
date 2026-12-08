@@ -74,6 +74,14 @@ credentials*.json
 secrets*.json
 *secret*.json
 service-account*.json
+secure-config*.json
+*config-export*.json
+*.dump
+*.backup
+*.sql.gz
+*.sql.zip
+*.pgpass
+pgpass.conf
 
 # Browser authentication state (never publish collector logins)
 **/.chrome-profile/

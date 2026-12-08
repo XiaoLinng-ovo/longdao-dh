@@ -1,5 +1,7 @@
 # 服务端模式开发上手
 
+> 配置说明已更新：服务不再读取 `.env`。当前初始化和配置管理以 `postgresql-runtime-configuration-2026-12-08.md` 及 `source-distribution.md` 为准。下文保留的环境变量示例仅用于说明配置字段，不是当前启动入口。
+
 ## 完整源码开发入口
 
 在仓库根目录执行 `npm run dev`，使用当前工作区源码启动前端、API、队列 Worker 和视频下载 Worker：
@@ -7,7 +9,7 @@
 - 开发页面：`http://127.0.0.1:5173`，API 通过 Vite 同源代理访问 `4000`。
 - 前端使用 Vite 热更新；后端及共享包源码变化后，先通过 IPC 等待旧 API/Worker 退出，再重新加载源码。不会启动 `dist` 或 `.local-release-*`。
 - `npm run dev:status` 查询运行状态，`npm run dev:stop` 停止开发进程。
-- 根目录 `.env` 变化会重启后端；新增数据库迁移仍需执行 `npm run db:migrate:server`。不自动执行 seed。
+- 修改 PostgreSQL 启动配置后重启服务；新增数据库迁移仍需执行 `npm run db:migrate:server`。不自动执行 seed。
 
 首次切换前执行 `npm run service:stop`，停止旧发布服务，避免新旧 Worker 双开。发布模式的 `4173`/公网入口在此期间不可用。已占用的开发端口不会被启动器强行清理。
 
@@ -70,7 +72,7 @@ npm install
 示例 `DATABASE_URL`：
 
 ```text
-postgresql://postgres:1qaz%21QAZ@127.0.0.1:5432/longdao_commerce
+postgresql://YOUR_DB_USER:YOUR_URL_ENCODED_PASSWORD@127.0.0.1:5432/YOUR_DATABASE
 ```
 
 注意：密码中的特殊字符需要 URL 编码，例如 `!` 写为 `%21`。
@@ -78,7 +80,7 @@ postgresql://postgres:1qaz%21QAZ@127.0.0.1:5432/longdao_commerce
 可以根据平台设置环境变量。例如 PowerShell：
 
 ```powershell
-$env:DATABASE_URL = 'postgresql://postgres:1qaz%21QAZ@127.0.0.1:5432/longdao_commerce'
+$env:DATABASE_URL = 'postgresql://YOUR_DB_USER:YOUR_URL_ENCODED_PASSWORD@127.0.0.1:5432/YOUR_DATABASE'
 ```
 
 也可以把该值放入根目录 `.env` 中，但不要提交真实凭据。
@@ -229,10 +231,10 @@ $env:WEB_ORIGIN = 'http://localhost:5173'
 
 `DATABASE_URL` 是标准 PostgreSQL URL。密码里如果包含 `!@#%` 等字符，要把特殊字符进行百分号编码。
 
-例如原密码 `1qaz!QAZ` 写为：
+例如原密码 `<YOUR_DATABASE_PASSWORD>` 写为：
 
 ```text
-postgresql://postgres:1qaz%21QAZ@127.0.0.1:5432/longdao_commerce
+postgresql://YOUR_DB_USER:YOUR_URL_ENCODED_PASSWORD@127.0.0.1:5432/YOUR_DATABASE
 ```
 
 如果使用 `.env` 文件，不要提交真实密码。

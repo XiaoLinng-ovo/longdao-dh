@@ -1,14 +1,12 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
-import { loadLocalEnv } from './load-local-env.mjs';
+import { loadBootstrap } from '@longdao/runtime-config';
 
 const rootDir = join(dirname(fileURLToPath(import.meta.url)), '..');
-await loadLocalEnv(rootDir);
+await loadBootstrap(rootDir);
 
-const DEFAULT_DATABASE_URL =
-  'postgresql://postgres:1qaz%21QAZ@127.0.0.1:5432/longdao_commerce';
-const connectionString = process.env.DATABASE_URL || DEFAULT_DATABASE_URL;
+const connectionString = process.env.DATABASE_URL;
 
 function required(value, label) {
   if (!value) throw new Error(`${label} is required.`);
@@ -21,7 +19,7 @@ function parsePostgresConnectionUrl(value) {
     url = new URL(value);
   } catch {
     throw new Error(
-      `DATABASE_URL 不是合法 URL：${redactConnectionString(value)}。请检查根目录 .env。`,
+      `DATABASE_URL 不是合法 URL：${redactConnectionString(value)}。请检查受保护的 bootstrap 配置。`,
     );
   }
 
@@ -115,10 +113,10 @@ function printNoPasswordGuidance() {
 - 将 127.0.0.1/32 行的 METHOD 从 scram-sha-256（或 md5）改为 trust。
 - 重启 PostgreSQL 服务，例如：
   Restart-Service postgresql-x64-17
-- 然后把根目录 .env 中 DATABASE_URL 改为无密码形式，例如：
+- 在受保护的 PostgreSQL bootstrap 文件中调整 DATABASE_URL：
   postgresql://postgres@127.0.0.1:5432/longdao_commerce
 
-继续使用密码也同样适用于本地开发，当前 .env 中的 1qaz!QAZ 已验证可连接。
+继续使用密码也同样适用于本地开发。务必限制 bootstrap 文件的本机访问权限。
 修改认证策略有风险；正式环境必须保持带密码和更严格的 pg_hba.conf 配置。
 `);
 }
@@ -146,7 +144,7 @@ function printConnectionFailureHint(error, connection) {
     console.error(
       [
         'PostgreSQL 可访问，但用户名/密码校验失败。',
-        '请检查根目录 .env 中 DATABASE_URL 的 postgres 密码是否为 1qaz!QAZ。',
+        '请运行 npm run config:list 检查 PostgreSQL 连接配置，再用 config:import 从可信配置导入。',
         '如果仅想本地无密码开发，设置 LOCAL_PG_NO_PASSWORD=1 可查看说明，但不要降低正式环境安全策略。',
       ].join('\n'),
     );
@@ -162,7 +160,7 @@ function printConnectionFailureHint(error, connection) {
     console.error(
       [
         '无法完成 SELECT 1 检测。',
-        '请确认 PostgreSQL 已启动、监听 127.0.0.1:5432，且 .env 中 DATABASE_URL 正确。',
+        '请确认 PostgreSQL 已启动、监听 127.0.0.1:5432，连接参数来自受保护的 PostgreSQL bootstrap 文件。',
         '详细步骤见 docs/local-postgres-quickstart.md。',
       ].join('\n'),
     );

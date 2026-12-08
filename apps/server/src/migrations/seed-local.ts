@@ -2,7 +2,7 @@ import { loadRootEnv } from '../infrastructure/load-env.js';
 import { createHash } from 'node:crypto';
 import { closeDatabase, query, withTransaction } from '../infrastructure/postgres.js';
 
-loadRootEnv();
+await loadRootEnv();
 
 const organizationId = '10000000-0000-0000-0000-000000000001';
 const workspace1Id = '20000000-0000-0000-0000-000000000001';

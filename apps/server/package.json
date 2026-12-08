@@ -12,6 +12,7 @@
     "seed:local": "tsx src/migrations/seed-local.ts"
   },
   "dependencies": {
+    "@longdao/runtime-config": "*",
     "@aws-sdk/client-s3": "^3.1129.0",
     "@aws-sdk/s3-request-presigner": "^3.1129.0",
     "@types/pg": "^8.23.1",

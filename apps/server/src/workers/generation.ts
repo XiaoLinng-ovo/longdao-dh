@@ -693,7 +693,7 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
         ...(parameters.evidenceReferenceVersion===1?{evidenceReferenceVersion:1}:{}),
         ...(parameters.creativeEfficiencyVersion===1?{creativeEfficiencyVersion:1}:{}),
         ...(parameters.draftFirstVersion===1?{draftFirstVersion:1,cachedComprehensiveBrief:parameters.cachedComprehensiveBrief,
-          previousComprehensiveBrief:parameters.previousComprehensiveBrief,
+          previousComprehensiveBrief:parameters.previousComprehensiveBrief, rejectionFeedback:parameters.rejectionFeedback,
           comprehensivePromptRevision:parameters.comprehensivePromptRevision??0,
           productImageFingerprint:imageEvidence.fingerprint,creativeModelFingerprint:configured?.cacheFingerprint}:{}),
         ...(parameters.copywritingPolicyVersion===1?{copywritingPolicyVersion:1}:{}),
@@ -1166,6 +1166,7 @@ async function executeGenerationJob(job: Job<GenerationJobPayload>, { downloadPr
     const videoAttempt = error instanceof VideoProviderError && error.configuration ? {
       ...error.configuration, failedAt: new Date().toISOString(), stage: error.stage, httpStatus: error.httpStatus,
       upstreamCode: error.upstreamCode, upstreamRequestId: error.upstreamRequestId, submissionRejected: error.submissionRejected,
+      contentRejectionReason: error.contentRejectionReason,
     } : null;
     // Keep failed model output for diagnosis, but never reuse an invalid plan on retry.
     const diagnosticResult = original ? {

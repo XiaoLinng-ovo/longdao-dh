@@ -1,9 +1,9 @@
-import { loadRootEnv } from '../infrastructure/load-env.js';
+import { loadDatabaseBootstrap } from '../infrastructure/load-env.js';
 import { fileURLToPath } from 'node:url';
 import { getPool, closeDatabase } from '../infrastructure/postgres.js';
 import { applyDatabaseMigrations } from './apply.js';
 
-loadRootEnv();
+await loadDatabaseBootstrap();
 
 const migrationsDirectory = fileURLToPath(new URL('../../migrations/postgres', import.meta.url));
 

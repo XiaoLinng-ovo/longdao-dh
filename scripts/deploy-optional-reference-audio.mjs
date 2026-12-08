@@ -43,7 +43,7 @@ if (process.argv[2] === 'prepare') {
     schemaChanged: false, webChanged: false, unrelatedMigrationExcluded: '0096_persistent_enterprise_invitations.sql' }, null, 2), { flag: 'wx' });
   console.log(JSON.stringify({ id, digest: release.digest, changedFiles: changed.length }));
 } else if (process.argv[2] === 'tests') {
-  await run('server-tests', ['--env-file=.env', '--import', 'tsx', '--test', '--test-concurrency=1',
+  await run('server-tests', ['--import', './scripts/register-runtime-config.mjs', '--import', 'tsx', '--test', '--test-concurrency=1',
     'tests/reference-audio-optional.test.mts', 'tests/fission-reference.test.mts', 'tests/transcript-evidence.test.mts',
     'tests/reference-analysis-latency.test.mts', 'tests/fission-adaptation-summary.test.mts',
     'tests/original-native-audio.test.mts', 'tests/original-saved-captions.test.mts',

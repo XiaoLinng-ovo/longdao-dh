@@ -222,7 +222,7 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
     }
     if(batchActionsOpen){setBatchActionsOpen(false);batchActionsButtonRef.current?.focus();}
     setPlan(next);
-  },{stage,title:stage==='create'?'正在核对脚本创作计划':stage==='prepare'?'正在核对分析素材':stage==='storyboard'?'正在准备分镜任务':stage==='generate'?'正在核对视频生成计划':'正在核对失败任务'});
+  },{stage,title:stage==='revise'?'正在核对脚本修订计划':stage==='create'?'正在核对脚本创作计划':stage==='prepare'?'正在核对分析素材':stage==='storyboard'?'正在准备分镜任务':stage==='generate'?'正在核对视频生成计划':'正在核对失败任务'});
   const sourceQuery=useQuery({queryKey:[...key,'source',item?.sourceVideoId,item?.productId],
     queryFn:()=>apiClient.videos.getFissionSource(item!.sourceVideoId,item?.productId?[item.productId]:[]),enabled:Boolean(item?.source?.available),retry:false});
   const outputIds=batch?.items.flatMap(i=>i.outputs??[]).map(o=>o.id)??[];
@@ -319,12 +319,14 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
     {(tasks.length>0||batch.paused||batch.stopped)&&<section className="batch-progress" aria-label="任务进度">
       <h3>任务进度</h3>
       <div className="batch-progress-counts"><span>排队中 <b>{queued}</b></span><span>执行中 <b>{running}</b></span><span>已成功 <b>{tasks.filter(t=>t.status==='succeeded').length}</b></span><span>失败 <b>{failed}</b></span></div>
+      {item?.tasks.some(t=>t.contentRejection)&&<ul aria-label="上游内容拒绝原因">{item.tasks.filter(t=>t.contentRejection).map(t=><li key={t.id}>{t.variant>0?'第 '+t.variant+' 版：':''}{t.contentRejection!.reason}</li>)}</ul>}
       {batch.paused&&<p role="status">已暂停后续派发，已提交的任务仍会继续。</p>}{batch.stopped&&<p role="status">批次已停止派发，已提交的任务和结果保留。</p>}
       {!batch.stopped&&(queued+running>0||batch.paused||hasRetryable)&&<div className="batch-toolbar" role="group" aria-label="批次任务控制">
         {(queued+running>0||batch.paused)&&<>
           <button className="btn outline" disabled={busy} onClick={()=>control(batch.paused?'resume':'pause')}>{batch.paused?<Play size={16}/>:<Pause size={16}/ >}{batch.paused?'恢复派发':'暂停后续'}</button>
           <button className="btn outline" disabled={busy} onClick={()=>{if(window.confirm('停止尚未启动的任务？已提交的生成仍会继续并保留结果。'))control('stop');}}><Square size={15}/>停止后续</button>
         </>}
+        {item?.tasks.some(t=>t.contentRejection)&&<button className="btn outline" disabled={busy||batch.paused||queued+running>0} onClick={()=>prepare('revise',[item.id])}><RotateCcw size={16}/>根据拒绝原因重新生成脚本</button>}
         {hasRetryable&&<button className="btn outline" disabled={busy||batch.paused||!selectedRetryable} onClick={()=>prepare('retry')}><RotateCcw size={16}/>重试所选失败项</button>}
       </div>}
     </section>}
@@ -333,8 +335,9 @@ export function FissionBatchWorkspace({state,notify,recreationMode:requestedRecr
     <FissionResults results={[]} serverMode generatedMaterials={visibleOutputs} onNotify={notify} onPush={()=>undefined} onExportJson={()=>{const blob=new Blob([JSON.stringify(visibleOutputs,null,2)],{type:'application/json'});saveExport(blob,'批次素材.json');}} />
     {(view==='all'?batch.items:item?[item]:[]).map(entry=><FissionPartialClips key={entry.id} item={entry} scope={archiveScope} disabled={busy||batch.paused} onRetry={()=>prepare('retry',[entry.id])}/>)}
     <CreationAttemptHistory key={batch.id} batchId={batch.id}/>
-    {plan&&<div className="batch-modal-backdrop"><section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="batch-plan-title" className="batch-plan-dialog"><h3 id="batch-plan-title">{plan.stage==='create'?'确认仿写脚本创作':plan.stage==='retry'?'确认恢复失败任务':plan.stage==='generate'?'确认批量视频生成':plan.stage==='storyboard'?'确认分镜生成':'确认素材分析'}</h3>
+    {plan&&<div className="batch-modal-backdrop"><section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="batch-plan-title" className="batch-plan-dialog"><h3 id="batch-plan-title">{plan.stage==='revise'?'确认按拒绝原因修订脚本':plan.stage==='create'?'确认仿写脚本创作':plan.stage==='retry'?'确认恢复失败任务':plan.stage==='generate'?'确认批量视频生成':plan.stage==='storyboard'?'确认分镜生成':'确认素材分析'}</h3>
       {planNotice&&<p role="note">{planNotice}</p>}
+      {plan.stage==='revise'&&<p role="note">将结合上游内容拒绝原因与原稿创作新版本。原稿及已生成片段保留，新稿需重新确认，不会自动提交视频生成。</p>}
       {plan.stage==='retry'?<p>是否继续恢复失败任务？</p>:<>
       {plan.specs.some(s=>s.body?.parameters?.mediaTimingPolicyVersion===2)&&<p>媒体时长策略 v2：保留完整音画，小幅偏差自动适配；超出范围保留片段待核对。请求秒数与报价不变。</p>}
       {plan.specs.some(s=>s.body?.parameters?.storyboardRepairSource)&&<p role="note">本次重新规划不兼容的生成片段，保留原口播、字幕、卖点与全片视觉设定。原稿保留，新稿需重新确认。</p>}

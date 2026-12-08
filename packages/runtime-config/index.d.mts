@@ -1,0 +1,13 @@
+export type Environment = Record<string, string | undefined>;
+export type Bootstrap = { version: 1; values: Record<string,string>; configEncryptionKey: string };
+export const runtimeKeys: string[];
+export const bootstrapKeys: string[];
+export function bootstrapPath(root: string, environment?: Environment): string;
+export function readBootstrap(root: string, environment?: Environment): Promise<Bootstrap>;
+export function loadBootstrap(root: string, environment?: Environment): Promise<Bootstrap>;
+export function loadRuntimeConfig(root: string, environment?: Environment): Promise<number>;
+export function encryptValue(key: string, value: string, master: string): Record<string, unknown>;
+export function decryptValue(key: string, value: any, master: string): string;
+export function applyRuntimeSnapshot(rows: any[], master: string, environment?: Environment): number;
+export function withConfigClient<T>(bootstrap: Bootstrap, callback: (client: import('pg').Client) => Promise<T>): Promise<T>;
+export function saveRuntimeConfig(bootstrap: Bootstrap, entries: Record<string,string>, options?: { overwrite?: boolean }): Promise<void>;

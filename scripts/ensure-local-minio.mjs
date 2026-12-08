@@ -18,7 +18,7 @@ if (process.env.STORAGE_PROVIDER !== 'minio' || STORAGE_ENDPOINT !== 'http://127
   throw new Error('This launcher only manages local MinIO at http://127.0.0.1:9000.');
 }
 if (!STORAGE_ACCESS_KEY || !STORAGE_SECRET_KEY || !STORAGE_BUCKET) {
-  throw new Error('Configure storage credentials and bucket in .env before starting MinIO.');
+  throw new Error('Configure storage credentials and bucket in PostgreSQL before starting MinIO.');
 }
 const s3 = new S3Client({ endpoint: STORAGE_ENDPOINT, region: process.env.STORAGE_REGION || 'us-east-1',
   forcePathStyle: true, maxAttempts: 1,
