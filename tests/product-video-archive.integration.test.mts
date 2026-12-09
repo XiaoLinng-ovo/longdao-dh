@@ -11,7 +11,7 @@ import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { renderProductVideo } from '../apps/server/src/infrastructure/media-renderer.ts';
 import { importArchivedSourceVideo } from '../apps/server/src/modules/video-download-service.ts';
-import { loadArchiveCatalogue, pruneProductVideoArchiveCopies, syncProductVideoArchive } from '../apps/server/src/modules/product-video-archive.ts';
+import { archiveCollectedPluginVideos, loadArchiveCatalogue, pruneProductVideoArchiveCopies, syncProductVideoArchive } from '../apps/server/src/modules/product-video-archive.ts';
 import { scoreVideoMaterial } from '../apps/server/src/modules/video-scoring.ts';
 import { importBuyinCsv } from '../apps/server/src/modules/product-selection/csv-importer.ts';
 
@@ -44,6 +44,7 @@ test('product folders → real validated upload → original card playback, incr
       await client.query('INSERT INTO organizations(id,name) VALUES($1,$2)', [organizationId, 'Archive integration']);
       await client.query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3),($4,$2,$3)', [workspaceId, organizationId, 'Archive integration', otherWorkspaceId]);
       await client.query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [userId, userId + '@archive.invalid', 'Archive operator']);
+      await client.query('INSERT INTO platform_administrators(user_id) VALUES($1)', [userId]);
       await client.query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'platform_admin')", [userId, workspaceId]);
     });
     await writeFile(productsFile, `商品ID,商品标题,行业类目,销量\n${productId},Archive product,家居日用,120\n${secondProduct},Empty product,食品饮料,10\n`);
@@ -70,8 +71,9 @@ test('product folders → real validated upload → original card playback, incr
     const address = dysync.address() as { port: number };
     const downloads = join(root, 'dysync', 'author');
     await mkdir(downloads, { recursive: true });
-    for (const videoId of [firstVideo, secondVideo]) await writeFile(join(downloads, videoId + '.mp4'), media.buffer);
-    const options = { workspaceId, userId, root: join(root, 'archive'), localRoot: join(root, 'dysync'), upload: true, limit: 1 };
+    await writeFile(join(downloads, `${secondVideo}_已授权测试视频.mp4`), media.buffer);
+    const options = { workspaceId, userId, root: join(root, 'archive'), localRoot: join(root, 'dysync'),
+      localFilenameFormat: 'id-title' as const, upload: true, limit: 1 };
     const firstProgress: string[] = [];
     const first = await syncProductVideoArchive({
       ...options,
@@ -86,6 +88,16 @@ test('product folders → real validated upload → original card playback, incr
     assert.equal(second.summary.uploaded, 1); assert.equal(second.summary.reused, 1); assert.equal(second.summary.deferred, 0);
     const third = await syncProductVideoArchive(options);
     assert.equal(third.summary.uploaded, 0); assert.equal(third.summary.reused, 2);
+    const staging = join(root, 'plugin-videos');
+    await mkdir(staging);
+    await writeFile(join(staging, `${firstVideo}.mp4`), media.buffer);
+    const failures: string[] = [];
+    const plugin = { workspaceId, userId, runDirectory: root, productId,
+      videoIds: [firstVideo, firstVideo, secondVideo], onFailure: (id: string) => { failures.push(id); } };
+    assert.equal(await archiveCollectedPluginVideos(plugin), 1);
+    assert.deepEqual(failures, [secondVideo], 'No fallback to non-staged files');
+    assert.equal(await archiveCollectedPluginVideos({ ...plugin, productId: secondProduct, videoIds: [firstVideo] }), 1,
+      'A verified file matched to another product cannot attach to this product');
     const after = (await query<any>('SELECT *,duration_seconds AS "durationSeconds",conversion_rate::float AS "conversionRate" FROM video_materials WHERE workspace_id=$1 ORDER BY id', [workspaceId]))!.rows;
     assert.equal(after.length, before.length, 'Archive must not duplicate source cards');
     for (let index = 0; index < after.length; index++) {
@@ -93,6 +105,8 @@ test('product folders → real validated upload → original card playback, incr
       assert.equal(saved.id, old.id); assert.equal(saved.product_id, old.product_id);
       assert.equal(saved.views, old.views); assert.equal(saved.conversionRate, old.conversionRate); assert.equal(saved.duration_seconds, old.duration_seconds);
       assert.deepEqual(saved.metadata.rawCsv, old.metadata.rawCsv);
+      assert.equal(saved.metadata.sourceUrl, undefined);
+      assert.equal(saved.metadata.originalSourceUrl, undefined);
       assert.equal(scoreVideoMaterial(saved).score, scoreVideoMaterial(old).score);
       assert.equal(saved.metadata.mediaValidated, true); assert.equal(saved.metadata.downloadStatus, 'downloaded'); assert.ok(saved.asset_id);assert.ok(saved.metadata.coverAssetId);
     }
@@ -104,7 +118,7 @@ test('product folders → real validated upload → original card playback, incr
     for (const video of refreshed) { assert.equal(video.metadata.mediaValidated, true); assert.equal(video.metadata.downloadStatus, 'downloaded'); assert.ok(video.asset_id); }
     const session = await createSession(userId, workspaceId);
     const response = await app.inject({ method: 'POST', url: '/api/v1/video-materials/preview', headers: { authorization: 'Bearer ' + session.token }, payload: { sourceId: sources[0].sourceId } });
-    assert.equal(response.statusCode, 200);
+    assert.equal(response.statusCode, 200, response.body);
     const preview = response.json().data;
     assert.equal(preview.materialId, sources[0].sourceId);
     // Storage outages and genuinely missing objects must not look like never-uploaded videos.
@@ -169,17 +183,36 @@ test('product folders → real validated upload → original card playback, incr
     await assert.rejects(() => importArchivedSourceVideo(workspaceId, userId, sources[1].sourceId, Buffer.from('not a video')), /损坏|解码|视频/);
     assert.equal((await query<{asset_id:string|null}>('SELECT asset_id FROM video_materials WHERE workspace_id=$1 AND id=$2', [workspaceId, sources[1].sourceId]))!.rows[0].asset_id, null);
     assert.equal((await query<{count:string}>('SELECT count(*) FROM assets WHERE workspace_id=$1', [workspaceId]))!.rows[0].count, assetCount);
+
+    // A fresh ID-only record exercises the first-upload path through the plugin bridge.
+    const pluginVideo = '7600000000000000003';
+    await writeFile(videosFile, `商品ID,商品标题,行业类目,视频ID,视频标题,发布时间,播放量,视频时长(秒)\n${secondProduct},Plugin product,食品饮料,${pluginVideo},Plugin fixture,2026-10-15 12:00:00,89,3\n`);
+    await importBuyinCsv({ productsFile, videosFile, workspaceId, dataPeriod: '近30天', replace: false });
+    const freshSource = (await loadArchiveCatalogue(workspaceId)).find(product => product.sourceProductId === secondProduct)!.videos[0]!;
+    assert.equal(freshSource.videoId, pluginVideo);
+    assert.equal(freshSource.assetId, null);
+    await writeFile(join(staging, `${pluginVideo}.mp4`), media.buffer);
+    assert.equal(await archiveCollectedPluginVideos({ ...plugin, productId: secondProduct, videoIds: [pluginVideo],
+      onFailure: (_id, reason) => assert.fail(reason) }), 0);
+    const pluginPreview = await app.inject({ method: 'POST', url: '/api/v1/video-materials/preview',
+      headers: { authorization: 'Bearer ' + session.token }, payload: { sourceId: freshSource.sourceId } });
+    assert.equal(pluginPreview.statusCode, 200, pluginPreview.body);
+    assert.equal(pluginPreview.json().data.materialId, freshSource.sourceId);
+    const pluginPlayback = await app.inject({ method: 'GET', url: pluginPreview.json().data.previewUrl,
+      headers: { authorization: 'Bearer ' + session.token, range: 'bytes=0-63' } });
+    assert.equal(pluginPlayback.statusCode, 206);
   } finally {
     if (dysync.listening) await new Promise<void>((resolve, reject) => dysync.close(error => error ? reject(error) : resolve()));
     const objects = await query<{bucket:string;object_key:string}>('SELECT bucket,object_key FROM assets WHERE workspace_id=$1', [workspaceId]);
     for (const object of objects?.rows ?? []) await storage.deleteObject(object.bucket, object.object_key);
     await app.close();
     await withTransaction(async client => {
-      for (const table of ['video_download_jobs', 'video_download_batches', 'audit_logs', 'product_metrics', 'workspace_settings', 'video_materials', 'assets', 'products', 'sessions', 'memberships']) {
+      for (const table of ['video_download_jobs', 'video_download_batches', 'audit_logs', 'product_metrics', 'workspace_settings', 'video_materials', 'video_fingerprints', 'assets', 'products', 'sessions', 'memberships']) {
         await client.query('DELETE FROM ' + table + ' WHERE workspace_id=ANY($1::uuid[])', [[workspaceId, otherWorkspaceId]]);
       }
       await client.query('DELETE FROM workspaces WHERE id=ANY($1::uuid[])', [[workspaceId, otherWorkspaceId]]);
       await client.query('DELETE FROM organizations WHERE id=$1', [organizationId]);
+      await client.query('DELETE FROM platform_administrators WHERE user_id=$1', [userId]);
       await client.query('DELETE FROM users WHERE id=$1', [userId]);
     });
     await rm(root, { recursive: true, force: true });

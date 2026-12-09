@@ -62,7 +62,7 @@ def fetch_product(context, product, args):
         while not (out / "allow-second").exists():
             if time.monotonic() > limit: raise RuntimeError("test fixture wait timed out")
             time.sleep(0.05)
-    return {"info": {"price": 19}, "videos": [{"id": "987654"}], "collection": {"source_exhausted": True, "total_videos": 1}, "incomplete_first": product['product_id'] == '1', "broken": (out / 'fail-first').exists() and product['product_id'] == '1'}
+    return {"info": {"price": 19}, "videos": [{"id": "7690847101840456063"}], "collection": {"source_exhausted": True, "total_videos": 1}, "incomplete_first": product['product_id'] == '1', "broken": (out / 'fail-first').exists() and product['product_id'] == '1'}
 
 def detail_complete(detail, target):
     return not (os.environ.get('BUYIN_FIXTURE_INCOMPLETE_FIRST') == '1' and detail.get('incomplete_first'))
@@ -72,5 +72,5 @@ def build_product_rows(products, details, display):
 
 def build_video_rows(products, details):
     if any(details[p['promotion_id']].get('broken') for p in products):
-        return [{"商品ID": p['product_id'], "视频ID": "987654", "一级类目ID": "4", "二级类目ID": "1000003282", "视频链接": "https://invalid.invalid"} for p in products]
-    return [{"商品ID": p["product_id"], "视频ID": "987654", "行业类目": "服装", "一级类目ID": "4", "二级类目": "服装", "二级类目ID": "1000003282", "视频链接": "https://www.douyin.com/video/987654", "发布时间": "2026-11-01 10:00:00", "播放量": "100", "视频时长(秒)": "10"} for p in products]
+        return [{"商品ID": p['product_id'], "视频ID": "7690847101840456063", "一级类目ID": "4", "二级类目ID": "1000003282"} for p in products]
+    return [{"商品ID": p["product_id"], "视频ID": "7690847101840456063", "行业类目": "服装", "一级类目ID": "4", "二级类目": "服装", "二级类目ID": "1000003282", "发布时间": "2026-11-01 10:00:00", "播放量": "100", "视频时长(秒)": "10"} for p in products]

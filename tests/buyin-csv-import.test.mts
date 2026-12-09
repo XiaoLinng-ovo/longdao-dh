@@ -80,7 +80,8 @@ test('maps original ranges, source scores, units and publication timezone withou
   assert.equal(plan.videos[0].metadata.durationSecondsExact, 33.03);
   assert.equal(plan.videos[0].publishedAt, '2026-09-29T06:54:41.000Z');
   assert.equal(plan.videos[0].metadata.settlementAmountRaw, '25万+');
-  assert.deepEqual(plan.videos[0].metadata.rawCsv, video);
+  const { ['视频链接']: _downloadOnlyUrl, ...collectedVideo } = video;
+  assert.deepEqual(plan.videos[0].metadata.rawCsv, collectedVideo);
   assert.deepEqual((plan.items[0].metadata.rawCollection as Record<string, unknown>).rawCsv, product);
   const scored = scoreProductSelectionPool(plan.items)[0];
   assert.equal(scored.score, 70);
@@ -97,6 +98,17 @@ test('rejects empty files, duplicate IDs, unknown product references and mismatc
   assert.throws(() => build([product], [video, video]), /Duplicate product\/video/);
   assert.throws(() => build([product], [{ ...video, 商品ID: '123' }]), /unknown product/);
   assert.throws(() => build([product], [{ ...video, 视频链接: 'https://www.douyin.com/video/123' }]), /mismatch/);
+});
+
+test('video rows import without download-only URLs and do not persist them', () => {
+  const { ['视频链接']: _downloadOnlyUrl, ...withoutDownloadUrl } = video;
+  const plan = buildCsvCollection([product], [withoutDownloadUrl], randomUUID());
+  assert.equal(plan.videos[0]!.sourceVideoId, video['视频ID']);
+  assert.equal('sourceUrl' in plan.videos[0]!.metadata, false);
+  assert.equal('视频链接' in (plan.videos[0]!.metadata.rawCsv as Record<string, string>), false);
+  const rawCollection = plan.items[0]!.metadata.rawCollection as { videoAppearances: { videos: Array<{ videoId: string; videoUrl?: string }> } };
+  assert.equal(rawCollection.videoAppearances.videos[0]!.videoId, video['视频ID']);
+  assert.equal(rawCollection.videoAppearances.videos[0]!.videoUrl, undefined);
 });
 
 test('reports products without collected videos without omitting them', () => {
@@ -157,6 +169,8 @@ test('database import is repeatable, workspace-scoped and prevents approving lin
     const rows = (await query('SELECT * FROM video_materials WHERE workspace_id=$1', [workspaceId]))!.rows;
     assert.equal(rows.length, 1);
     assert.equal(rows[0].id, before);
+    assert.equal(rows[0].metadata.sourceUrl, undefined);
+    assert.equal(rows[0].metadata.sourceVideoId, video['视频ID']);
     assert.equal(rows[0].asset_id, null);
     assert.equal(rows[0].metadata.archivedAt, undefined);
     assert.equal(rows[0].review_status, 'pending');

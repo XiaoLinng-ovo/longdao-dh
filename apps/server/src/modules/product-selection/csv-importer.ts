@@ -39,13 +39,18 @@ export function buildCsvCollection(productRows: Row[], videoRows: Row[], workspa
   });
   const videoIds = new Set<string>();
   const videos = videoRows.map((row, index) => {
-    required(row, ['商品ID', '视频ID', '视频链接', '发布时间'], index);
+    required(row, ['商品ID', '视频ID', '发布时间'], index);
     if (!ids.has(row['商品ID'])) throw new Error(`Video references unknown product: ${row['商品ID']}`);
     const identity = `${row['商品ID']}:${row['视频ID']}`;
     if (videoIds.has(identity)) throw new Error(`Duplicate product/video pair: ${identity}`);
     videoIds.add(identity);
-    const url = new URL(row['视频链接']);
-    if (url.protocol !== 'https:' || url.hostname !== 'www.douyin.com' || url.pathname !== `/video/${row['视频ID']}`) throw new Error(`Video URL/ID mismatch: ${identity}`);
+    const sourceUrl = row['视频链接']?.trim();
+    if (sourceUrl) {
+      let url: URL;
+      try { url = new URL(sourceUrl); } catch { throw new Error(`Video URL/ID mismatch: ${identity}`); }
+      if (url.protocol !== 'https:' || url.hostname !== 'www.douyin.com' || url.pathname !== `/video/${row['视频ID']}`) throw new Error(`Video URL/ID mismatch: ${identity}`);
+    }
+    const { ['视频链接']: _downloadOnlyUrl, ...collectedFields } = row;
     const publishedAt = new Date(row['发布时间'].replace(' ', 'T') + '+08:00');
     if (!Number.isFinite(publishedAt.getTime())) throw new Error(`Invalid publish time: ${identity}`);
     const views = number(row['播放量']);
@@ -59,7 +64,7 @@ export function buildCsvCollection(productRows: Row[], videoRows: Row[], workspa
       metadata: {
         collectionFormat: CSV_COLLECTION_FORMAT, importedFrom: 'buyin_videos.csv', importedAt,
         dataPeriod, collectionPeriodDays: dataPeriod === '近7天' ? 7 : 30,
-        sourceVideoId: row['视频ID'], sourceProductId: row['商品ID'], sourceUrl: url.href,
+        sourceVideoId: row['视频ID'], sourceProductId: row['商品ID'],
         productName: row['商品标题'], productUrl: productUrl(row['商品ID']),
         categoryPath: [row['行业类目'], row['二级类目']].filter(Boolean).join(' / '),
         coverUrl: row['视频封面'], creatorLevelRaw: row['达人等级'], creatorFollowers: number(row['达人粉丝数']),
@@ -70,8 +75,8 @@ export function buildCsvCollection(productRows: Row[], videoRows: Row[], workspa
         clickThroughRate: number(row['点击率']), durationSecondsExact: duration,
         creatorLevel: views >= 1000000 ? '头部达人' : views >= 100000 ? '腰部达人' : '素人博主',
         collectionMethod: 'buyin_csv', downloadStatus: 'link_only', mediaValidated: false,
-        copyrightStatus: 'unknown', copyrightHint: '仅采集原视频链接，下载与使用前需确认授权。',
-        rawCsv: row, titleMissing: !row['视频标题'],
+        copyrightStatus: 'unknown', copyrightHint: '已采集原视频 ID，下载与使用前需确认授权。',
+        rawCsv: collectedFields, titleMissing: !row['视频标题'],
       },
     };
   });
@@ -84,7 +89,7 @@ export function buildCsvCollection(productRows: Row[], videoRows: Row[], workspa
     ranks.set(category, rank);
     const related = videos.filter((video) => video.productSourceId === sourceId);
     const appearances = related.map((video) => ({
-      videoId: video.sourceVideoId, videoTitle: video.title, videoUrl: video.metadata.sourceUrl,
+      videoId: video.sourceVideoId, videoTitle: video.title,
       publishedAt: video.publishedAt, playCount: video.views, playCountRaw: String(video.views),
       totalPlayCountK: video.views / 1000, creatorName: video.creatorName,
       creator: { name: video.creatorName, followers: video.metadata.creatorFollowers },
@@ -337,9 +342,9 @@ export async function importBuyinCsv(options: { productsFile: string; videosFile
     const coverTargets = new Map<string, ImportedVideoCover>();
     const unavailable = await client.query<{url:string}>(`SELECT DISTINCT source_url AS url FROM video_download_jobs
       WHERE workspace_id=$1 AND source_metadata->>'sourceUnavailable'='true'`, [options.workspaceId]);
-    const unavailableUrls = new Set(unavailable.rows.map(row => row.url));
+    const unavailableVideoIds = new Set(unavailable.rows.flatMap(row => /^https:\/\/www\.douyin\.com\/video\/(\d+)(?:[/?#]|$)/.exec(row.url)?.[1] ?? []));
     for (const video of plan.videos) {
-      if (unavailableUrls.has(String(video.metadata.sourceUrl))) continue;
+      if (unavailableVideoIds.has(video.sourceVideoId)) continue;
       const saved = await client.query<{ id: string }>(`INSERT INTO video_materials(workspace_id,product_id,title,source_platform,creator_name,views,conversion_rate,duration_seconds,metadata,review_status)
         VALUES($1,$2,$3,'抖音',$4,$5,$6,$7,$8::jsonb,'pending')
         ON CONFLICT (workspace_id,product_id,(metadata->>'sourceVideoId')) WHERE metadata->>'collectionFormat'='buyin-csv-v1'

@@ -47,11 +47,12 @@ test('confirmed missing sources are fenced, hidden, covers cleaned durably, and 
       await importBuyinCsv({workspaceId:workspace,productsFile:'fixture',videosFile:'fixture',dataPeriod:'近30天',
         rows:{confirmedEmpty:false,products:[{'商品ID':'12345','商品标题':'Product','行业类目':'服装'}],videos:[{
           '商品ID':'12345','视频ID':new URL(job.sourceUrl).pathname.split('/').at(-1)!,
-          '视频链接':job.sourceUrl,'发布时间':'2026-11-01 12:00:00','播放量':'10','视频时长(秒)':'10',
+          '发布时间':'2026-11-01 12:00:00','播放量':'10','视频时长(秒)':'10',
         }]}});
       const retained=(await query('SELECT metadata FROM video_materials WHERE id=$1',[job.sourceId]))!.rows[0].metadata;
       assert.ok(retained.archivedAt);
-      assert.equal((await query('SELECT count(*)::int AS n FROM video_materials WHERE metadata->>\'sourceUrl\'=$1',[job.sourceUrl]))!.rows[0].n,1);
+      assert.equal((await query('SELECT count(*)::int AS n FROM video_materials WHERE workspace_id=$1 AND metadata->>\'sourceVideoId\'=$2',
+        [workspace,new URL(job.sourceUrl).pathname.split('/').at(-1)]))!.rows[0].n,1);
     });
     await t.test('shared covers are retained for other video records',async()=>{
       const job=await fixture();

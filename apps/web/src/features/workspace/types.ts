@@ -230,6 +230,7 @@ export interface VideoMaterial {
   productUrl?: string;
   videoRank?: number;
   collectionMethod?: string;
+  sourceVideoId?: string;
   downloadStatus?: 'downloaded' | 'link_only' | 'failed' | string;
 }
 

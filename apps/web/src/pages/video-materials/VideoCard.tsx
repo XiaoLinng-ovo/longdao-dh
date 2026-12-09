@@ -8,7 +8,8 @@ const copyrightLabel = (status?: VideoMaterial['copyrightStatus']) => status ===
 
 interface Props { video: VideoMaterial; selected: boolean; favorite: boolean; favoriteDisabled?: boolean; liked?:boolean; likeDisabled?:boolean; onLike?():void; onPreview(): void; onFavorite(): void; onSelect(): void; }
 export function VideoCard({ video, selected, favorite, favoriteDisabled = false, liked=false, likeDisabled=false, onLike, onPreview, onFavorite, onSelect }: Props) {
-  const originalUrl = video.originalSourceUrl || video.sourceUrl;
+  const originalUrl = video.originalSourceUrl || (/^\d{10,25}$/.test(video.sourceVideoId ?? '')
+    ? `https://www.douyin.com/video/${video.sourceVideoId}` : video.sourceUrl);
   const { playable: uploaded, readyForFission, label: ingestLabel } = videoReadiness(video);
   const fieldLabels: Record<string, string> = {
     creatorFollowers: '达人粉丝数', creatorFollowersRuleAbove50000Unspecified: '5万粉以上计分规则未明确',

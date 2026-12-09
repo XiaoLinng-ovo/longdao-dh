@@ -98,7 +98,7 @@ data_module=dynamic
 
 | 字段 | 用途 |
 |---|---|
-| `content_id` | 视频去重和视频链接生成 |
+| `content_id` | 视频去重，以及下载后按视频 ID 匹配本地文件 |
 | `content_title` | 视频标题 |
 | `content_cover` / `media_info.cover_url` | 视频封面 |
 | `author_name` | 带货达人 |

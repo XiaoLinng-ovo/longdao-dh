@@ -22,7 +22,8 @@ const noProductIds: string[] = [];
 const pageSize = 48;
 
 function hasOriginalVideo(video: VideoMaterial): boolean {
-  return Boolean(video.sourceUrl?.trim());
+  return Boolean(video.sourceUrl?.trim() ||
+    ((video.downloadStatus === 'link_only' || video.downloadStatus === 'downloaded') && /^\d{10,25}$/.test(video.sourceVideoId ?? '')));
 }
 
 function keepOriginalVideoMaterials(videos: VideoMaterial[]): VideoMaterial[] {
@@ -193,7 +194,7 @@ export function VideoMaterialsPage({
   useEffect(() => { setPage(1); }, [filters, favorites, showImportedLibrary, safeOnly, highScoreOnly, reload]);
 
   const visibleVideos = videos.filter((item) => {
-    const isImportedLibraryItem = item.downloadStatus === 'link_only' && Boolean(item.sourceUrl);
+    const isImportedLibraryItem = item.downloadStatus === 'link_only' && hasOriginalVideo(item);
     const matchesSelectedProduct = !hasSelectedProducts || videoMatchesSelectedProducts(item, scopedProductIds);
     return (!isImportedLibraryItem || showImportedLibrary) &&
       matchesSelectedProduct &&

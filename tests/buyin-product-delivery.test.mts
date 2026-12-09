@@ -9,7 +9,7 @@ export function bundle(id = '123456'): ProductBundle {
   const common = { '商品ID': id, '行业类目': '服装', '一级类目ID': '4', '二级类目': '服装', '二级类目ID': '1000003282' };
   return { type: 'product', productId: id, periods: config.timeRanges.map((timeRange) => ({ timeRange, sourceExhausted: true, totalVideos: 1,
     product: { ...common, '商品标题': '测试商品', '详情状态': 'OK', '价格': '19', '销量': '100' },
-    videos: [{ ...common, '视频ID': '987654', '视频链接': 'https://www.douyin.com/video/987654', '发布时间': '2026-11-01 10:00:00', '播放量': '100', '视频时长(秒)': '10' }],
+    videos: [{ ...common, '视频ID': '7690847101840456063', '视频封面': 'https://example.invalid/fixture.jpg', '发布时间': '2026-11-01 10:00:00', '播放量': '100', '视频时长(秒)': '10' }],
   })) };
 }
 

@@ -205,6 +205,25 @@ describe('VideoMaterialsPage', () => {
     expect(screen.getByTestId('video.card.source-v1')).toBeInTheDocument();
   });
 
+  it('不保存原链接时仍按采集视频 ID 展示百应素材', async () => {
+    const listVideos = vi.fn().mockResolvedValue([
+      { id: 'source-id-only', productId: 'source-product', title: '百应采集视频', creatorName: '采集达人', platform: '抖音', views: 10, conversionRate: 1, durationSeconds: 5, sourceVideoId: '7690847101840456063', downloadStatus: 'link_only' },
+    ]);
+    render(<VideoMaterialsPage selectedProductIds={['source-product']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+    const link = await screen.findByTestId('video.source.source-id-only');
+    expect(link).toHaveAttribute('href', 'https://www.douyin.com/video/7690847101840456063');
+    expect(screen.getByTestId('video.card.source-id-only')).toBeInTheDocument();
+  });
+
+  it('插件下载入库后仍展示没有原链接的同一张素材卡片', async () => {
+    const listVideos = vi.fn().mockResolvedValue([
+      { id: 'source-id-only', productId: 'source-product', title: '百应采集视频', creatorName: '采集达人', platform: '抖音', views: 10, conversionRate: 1, durationSeconds: 5, sourceVideoId: '7690847101840456063', downloadStatus: 'downloaded', assetId: 'archive-asset', previewUrl: '/api/preview.mp4' },
+    ]);
+    render(<VideoMaterialsPage selectedProductIds={['source-product']} selectedVideoIds={[]} listVideos={listVideos} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+    expect(await screen.findByTestId('video.preview.open.source-id-only')).toHaveAccessibleName('播放百应采集视频');
+    expect(screen.getByTestId('video.ingest.source-id-only')).toHaveTextContent('已入库，可播放');
+  });
+
   it('下载期间静默轮询，并在原素材入库后自动切换为可播放状态', async () => {
     vi.useFakeTimers();
     const pending = { id: 'source-v1', productId: 'source-product', title: '百应采集链接', creatorName: '采集达人', platform: '抖音', views: 0, conversionRate: 0, durationSeconds: 0, sourceUrl: 'https://www.douyin.com/video/12345', downloadStatus: 'link_only' };

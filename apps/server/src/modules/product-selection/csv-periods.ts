@@ -46,7 +46,7 @@ export function projectCsvProduct<T extends ProductRow>(row: T, period?: string)
 // Only collected values belong to a period. Download, review and authorization state belong to shared media.
 const videoFields = [
   'collectionFormat', 'importedFrom', 'importedAt', 'dataPeriod', 'collectionPeriodDays',
-  'collectionBatchId', 'collectionSourceFiles', 'sourceVideoId', 'sourceProductId', 'sourceUrl',
+  'collectionBatchId', 'collectionSourceFiles', 'sourceVideoId', 'sourceProductId',
   'productName', 'productUrl', 'categoryPath', 'coverUrl', 'creatorLevelRaw', 'creatorFollowers',
   'creatorRegion', 'publishedAt', 'likes', 'comments', 'shares', 'salesCountRaw',
   'settlementAmountRaw', 'conversionRateRaw', 'conversionRateExact', 'clickThroughRate',

@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path';
 import { buyinRuntimePath } from '../infrastructure/project-root.js';
 import { createInterface } from 'node:readline';
 import { requireBuyinCategory } from './buyin-categories.js';
-import { commitBuyinProduct, recordSkippedBuyinProduct } from './buyin-product-delivery.js';
+import { commitBuyinProduct, recordSkippedBuyinProduct, type ProductBundle } from './buyin-product-delivery.js';
+import { archiveCollectedPluginVideos } from './product-video-archive.js';
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { buyinBrowserLogins } from './buyin-browser-login.js';
@@ -17,6 +18,8 @@ const DEFAULT_TIMEOUT_MS = 90 * 60_000;
 const activeCollectorChildren = new Map<string, ChildProcess>();
 const activeCollectionExecutions = new Map<string, Promise<void>>();
 const pausedCollectionRuns = new Set<string>();
+// Chrome's download destination is browser-wide; never run plugin downloads concurrently.
+let activePluginRun: string | undefined;
 
 export type BuyinCollectionStatus = 'queued' | 'running' | 'importing' | 'paused' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
 export type BuyinCollectionSourceMode = 'official_api' | 'browser_legacy';
@@ -267,17 +270,19 @@ async function queueBuyinCollectionRun(client: PoolClient, workspaceId: string, 
   return runFromRow(inserted.rows[0]);
 }
 
-function runCommand(root: string, config: BuyinCollectionConfig, destination: string, batchDate: string, loginEndpoint?: string) {
+function runCommand(root: string, config: BuyinCollectionConfig, destination: string, batchDate: string, loginEndpoint?: string, pluginDownloads = false) {
   const moduleRoot = buyinRuntimePath();
   const args = [join(moduleRoot, 'scripts', 'buyin-single-product-collector.py'),
     '--collector-root', root, '--config', JSON.stringify(config), '--out-dir', destination, '--batch-date', batchDate];
   const cdpUrl = loginEndpoint || process.env.BUYIN_COLLECTOR_CDP_URL?.trim();
   if (cdpUrl) args.push('--cdp-url', cdpUrl);
   if (process.env.BUYIN_COLLECTOR_HEADLESS?.trim().toLowerCase() === 'true') args.push('--headless');
+  if (pluginDownloads) args.push('--plugin-downloads');
   return { executable: process.env.BUYIN_COLLECTOR_PYTHON?.trim() || (process.platform === 'win32' ? 'py' : 'python3'), args };
 }
 
-async function executeProductProcess(run: RunRow, executable: string, args: string[], cwd: string) {
+async function executeProductProcess(run: RunRow, executable: string, args: string[], cwd: string,
+  pluginArchive?: { runDirectory: string; userId: string }) {
   const child = spawn(executable, args, { cwd, shell: false, windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } });
   activeCollectorChildren.set(run.id, child);
   let log = '';
@@ -286,12 +291,14 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
   let done = false;
   let doneCount = -1;
   let doneSkipped = 0;
+  let pluginPending = 0;
+  const appendLog = (line: string) => { log = (log + line).slice(-MAX_LOG_LENGTH); };
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const closed = new Promise<number | null>((resolveClose) => {
     child.once('error', (error) => { protocolError = error; });
     child.once('close', resolveClose);
   });
-  child.stderr.on('data', (chunk: Buffer) => { log = (log + chunk.toString('utf8')).slice(-MAX_LOG_LENGTH); });
+  child.stderr.on('data', (chunk: Buffer) => appendLog(chunk.toString('utf8')));
   child.stdout.on('data', (chunk: Buffer) => {
     for (const byte of chunk) {
       lineBytes = byte === 10 ? 0 : lineBytes + 1;
@@ -315,6 +322,19 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
           ? await recordSkippedBuyinProduct(run.id, run.workspaceId, run.config, message)
           : await commitBuyinProduct(run.id, run.workspaceId, run.config, message);
         if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
+        if (pluginArchive && message.type === 'product') {
+          // Metadata is committed first; media failure must not undo the receipt or skip the product.
+          const videoIds = [...new Set((message as ProductBundle).periods.flatMap(period => period.videos.map(video => video['视频ID']!)))];
+          try {
+            pluginPending += await archiveCollectedPluginVideos({ ...pluginArchive, workspaceId: run.workspaceId,
+              productId: receipt.productId, videoIds,
+              onFailure: (id, reason) => appendLog(`[插件入库] ${receipt.productId}/${id}: ${reason}\n`) });
+          } catch (error) {
+            pluginPending += videoIds.length;
+            appendLog(`[插件入库] ${receipt.productId}: ${error instanceof Error ? error.message : '归档失败'}\n`);
+          }
+        }
+        if (pluginArchive && await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
         child.stdin.write(JSON.stringify({ type: 'ack', productId: receipt.productId }) + '\n');
       }
     }
@@ -325,7 +345,7 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
     if (count?.rows[0]?.count !== doneCount) throw new Error('BUYIN_RECEIPT_COUNT_MISMATCH');
     const finalRun = await getRun(run.id);
     if (Number(finalRun?.importSummary?.skippedCount ?? 0) !== doneSkipped) throw new Error('BUYIN_SKIP_COUNT_MISMATCH');
-    return log;
+    return { log, pluginPending };
   } catch (error) {
     child.kill();
     await closed;
@@ -366,22 +386,38 @@ async function executeBuyinCollectionRunInternal(runId: string) {
   if (!claimed?.rowCount) return;
   let login: ReturnType<typeof buyinBrowserLogins.acquire> | undefined;
   let loginExpired = false;
+  let ownsPluginBrowser = false;
   try {
     requireBuyinCategory(run.config);
+    const pluginDownloads = environmentFlag(process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS);
+    const archiveUserId = pluginDownloads ? readBuyinVideoArchiveConfig().serviceUserId || run.requestedBy : undefined;
+    if (pluginDownloads && (!environmentFlag(process.env.BUYIN_COLLECTOR_VIDEO_ARCHIVE_CONFIRMED_RIGHTS) || !archiveUserId)) {
+      throw new Error('插件视频归档需要确认下载授权，并配置有工作空间写权限的入库账号');
+    }
     const destination = run.outputDirectory ? resolve(run.outputDirectory) : join(collectorRunsRoot(), run.workspaceId, run.id);
     const root = await assertCollectorAvailable(destination);
     if (!await updateRun(run.id, { outputDirectory: destination })) return;
     if (process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN !== 'false') login = buyinBrowserLogins.acquire(run.workspaceId, run.requestedBy);
-    const command = runCommand(root, run.config, destination, shanghaiDate(run.createdAt), login?.endpoint);
-    const log = await executeProductProcess(run, command.executable, command.args, root);
+    if (pluginDownloads) {
+      if (!login?.endpoint && !process.env.BUYIN_COLLECTOR_CDP_URL?.trim()) {
+        throw new Error('插件下载需要装有店透视的本机专用 Chrome 调试会话');
+      }
+      if (activePluginRun) throw new Error('另一个任务正在使用插件下载，请待其结束后重试');
+      activePluginRun = run.id;
+      ownsPluginBrowser = true;
+    }
+    const command = runCommand(root, run.config, destination, shanghaiDate(run.createdAt), login?.endpoint, pluginDownloads);
+    const { log, pluginPending } = await executeProductProcess(run, command.executable, command.args, root,
+      archiveUserId ? { runDirectory: destination, userId: archiveUserId } : undefined);
     if (await isCollectionRunPaused(run.id)) return;
     const finalRun = await getRun(run.id);
     const skipped = Number(finalRun?.importSummary?.skippedCount ?? 0);
     const skippedItems = (finalRun?.importSummary?.skippedProducts ?? []) as Array<{ productId: string; timeRange: string; reason: string }>;
-    const skipMessage = [`已处理完所选商品，${skipped} 个商品数据不完整，尝试三次后已跳过；完整商品已入库。`,
-      ...skippedItems.map(item => `商品 ${item.productId} · ${item.timeRange === '3' ? '近7天' : '近30天'}：${item.reason === 'product metrics missing' ? '价格、销量、结算金额及每日数据均未取得' : item.reason}`)].join('\n').slice(0, 4000);
-    await updateRun(run.id, { status: skipped ? 'partial' : 'succeeded', exitCode: 0, logExcerpt: log, finished: true,
-      ...(skipped ? { errorMessage: skipMessage } : {}) });
+    const warnings = skipped ? [`已处理完所选商品，${skipped} 个商品数据不完整，尝试三次后已跳过；完整商品已入库。`,
+      ...skippedItems.map(item => `商品 ${item.productId} · ${item.timeRange === '3' ? '近7天' : '近30天'}：${item.reason === 'product metrics missing' ? '价格、销量、结算金额及每日数据均未取得' : item.reason}`)] : [];
+    if (pluginPending) warnings.unshift(`${pluginPending} 条商品视频未取得或未完成归档。对应视频资料已保留；请查看插件下载及入库日志。`);
+    await updateRun(run.id, { status: warnings.length ? 'partial' : 'succeeded', exitCode: 0, logExcerpt: log, finished: true,
+      ...(warnings.length ? { errorMessage: warnings.join('\n').slice(0, 4000) } : {}) });
   } catch (error) {
     if (await isCollectionRunPaused(run.id)) return;
     const message = error instanceof Error ? error.message : String(error);
@@ -389,6 +425,7 @@ async function executeBuyinCollectionRunInternal(runId: string) {
     // Keep checkpoints and committed records; retry requires an administrator.
     await updateRun(run.id, { status: 'paused', errorMessage: message.slice(0, 4000), logExcerpt: message });
   } finally {
+    if (ownsPluginBrowser) activePluginRun = undefined;
     login?.release();
     if (loginExpired) await buyinBrowserLogins.invalidate(run.workspaceId, run.requestedBy);
   }

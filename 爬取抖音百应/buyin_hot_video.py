@@ -48,8 +48,11 @@ DEFAULT_CHROME_DEBUG_PORT = 9222
 import argparse
 import csv
 import json
+import math
+import os
 import random
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -57,6 +60,7 @@ from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
+from weakref import WeakSet
 
 from playwright.sync_api import TimeoutError as PWTimeoutError
 from playwright.sync_api import Error as PWError
@@ -164,7 +168,6 @@ VIDEO_COLUMNS = [
     "视频ID",
     "视频标题",
     "视频封面",
-    "视频链接",
     "带货达人",
     "达人等级",
     "达人粉丝数",
@@ -783,15 +786,341 @@ def video_next_button(page):
     return buttons.first if buttons.count() == 1 else None
 
 
+class PluginVideoDownloads:
+    """Bind a card's download to the current page and Chrome's download GUID."""
+
+    panel_selector = "[id^='rc-tabs-'][id$='-panel-content']:visible"
+    card_selector = "div.aurora-spin-nested-loading > div > div > div > div:visible"
+    filename_pattern = re.compile(r"([0-9]{10,25})(?:_.+)?\.mp4", re.IGNORECASE)
+    guid_pattern = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+    maximum_bytes = 250 * 1024 * 1024
+    preview_samples = (0.16, 0.47, 0.78)
+    preview_frame_bytes = 48 * 48 * 3
+
+    def __init__(self, browser, out_dir: Path, timeout: float = 30):
+        self.inbox = out_dir / "plugin-downloads"
+        self.verified = out_dir / "plugin-videos"
+        self.timeout = timeout
+        self.unconfirmed_pages = WeakSet()
+        for directory in (self.inbox, self.verified):
+            directory.mkdir(exist_ok=True)
+            if directory.is_symlink() or directory.resolve().parent != out_dir.resolve():
+                raise RuntimeError("插件下载目录必须位于本次采集目录内")
+        self.session = browser.new_browser_cdp_session()
+        try:
+            self.session.send("Browser.setDownloadBehavior", {
+                "behavior": "allowAndName", "eventsEnabled": True,
+                "downloadPath": str(self.inbox.resolve())})
+        except Exception:
+            self.session.detach()
+            raise
+
+    def close(self):
+        try:
+            self.session.send("Browser.setDownloadBehavior", {"behavior": "default"})
+        finally:
+            self.session.detach()
+
+    def download_page(self, page, items, wanted_ids, product):
+        product_id = str(product.get("product_id") or "")
+        promotion_id = str(product.get("promotion_id") or "")
+        if not re.fullmatch(r"[0-9]{1,25}", product_id) or not re.fullmatch(r"[0-9]{1,25}", promotion_id):
+            log("      [插件下载] 商品身份不完整，本页只采集元数据")
+            return
+        expected = urlparse(DETAIL_URL.format(pid=promotion_id))
+        actual = urlparse(page.url)
+        if (actual.scheme, actual.netloc, actual.path, parse_qs(actual.query).get("id")) != (
+                expected.scheme, expected.netloc, expected.path, [promotion_id]):
+            log(f"      [插件下载] {product_id} 商品页面与采集记录不一致，本页只采集元数据")
+            return
+        titles = [str(item.get("content_title") or "").strip() for item in items]
+        for item, title in zip(items, titles):
+            video_id = str(item.get("content_id") or "")
+            if video_id not in wanted_ids or not re.fullmatch(r"[0-9]{10,25}", video_id):
+                continue
+            check_risk(page)
+            target = self.verified / f"{video_id}.mp4"
+            try:
+                if target.is_file() and not target.is_symlink() and 0 < target.stat().st_size <= self.maximum_bytes:
+                    continue
+                self.download(page, video_id, title if titles.count(title) == 1 else "", target)
+                log(f"      [插件下载] {product_id}/{video_id} 已按卡片和下载事件核对")
+            except (OSError, ValueError, PWTimeoutError) as exc:
+                check_risk(page)
+                log(f"      [插件下载] {product_id}/{video_id} 未取得可归档文件：{exc}")
+
+    def download(self, page, video_id, title, target):
+        if page in self.unconfirmed_pages:
+            raise ValueError("上一次点击的下载归属未确认，本页不再点击")
+        panel = page.locator(self.panel_selector)
+        cards = panel.locator(self.card_selector)
+        identity = f'[data-video-id="{video_id}"], [data-content-id="{video_id}"]'
+        card = cards.and_(page.locator(identity)).or_(cards.filter(has=page.locator(identity)))
+        if card.count() == 0 and title:
+            exact_title = page.get_by_title(title, exact=True).or_(page.get_by_text(title, exact=True))
+            card = cards.filter(has=exact_title)
+        if card.count() != 1:
+            raise ValueError("无法唯一匹配视频卡片，未点击")
+        # Keep the hover-only arrow clear of page overlays near viewport edges.
+        card.evaluate("element => element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'})",
+                      timeout=2500)
+        card.hover(timeout=2500)
+        icon = page.locator("[title='下载视频'], [aria-label='下载视频']")
+        named = card.get_by_role("button", name="下载视频", exact=True)
+        labelled_icon = card.locator("button").filter(has=icon)
+        button = named.or_(labelled_icon).and_(page.locator("button:visible"))
+        if button.count() == 0:
+            for image in card.locator("img:visible").all()[:4]:
+                image.hover(timeout=1500)
+                if button.count():
+                    break
+        if button.count() != 1:
+            raise ValueError("卡片内未找到唯一可见的「下载视频」按钮，未点击")
+        self.capture_download(page, video_id, target, lambda: self.activate_button(page, card, button),
+                              lambda path: self.match_card_preview(page, card, path))
+
+    def activate_button(self, page, card, button):
+        check_risk(page)
+        try:
+            button.click(trial=True, timeout=1200)
+        except PWTimeoutError:
+            # A player's hover controls can cover the extension arrow. Activate
+            # the same visible native button by keyboard rather than force-clicking.
+            card.hover(timeout=2500)
+            if button.count() != 1 or not button.is_enabled(timeout=1500):
+                raise ValueError("下载按钮被遮挡且无法确认，未点击")
+            button.focus(timeout=1500)
+            check_risk(page)
+            if not button.evaluate("element => element.ownerDocument.activeElement === element", timeout=1500):
+                raise ValueError("下载按钮未取得键盘焦点，未点击")
+            page.keyboard.press("Enter")
+        else:
+            check_risk(page)
+            button.click(timeout=2500)
+
+    @staticmethod
+    def media_command(tool, args, data=None):
+        return subprocess.run([os.environ.get(tool.upper() + "_PATH", "").strip() or tool, *args],
+                              input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              check=True, timeout=8).stdout
+
+    @staticmethod
+    def frame_difference(first, second):
+        if len(first) != 48 * 48 * 3 or len(first) != len(second):
+            raise ValueError("视频画面采样不完整")
+        differences = [abs(a - b) for a, b in zip(first, second)]
+        return sum(differences) / len(differences), sum(d > 32 for d in differences) / len(differences)
+
+    def match_card_preview(self, page, card, path):
+        probe = json.loads(self.media_command("ffprobe", ["-v", "error", "-protocol_whitelist", "file,pipe",
+            "-show_entries", "format=format_name,duration", "-of", "json", str(path)]))["format"]
+        duration = float(probe["duration"])
+        if "mp4" not in probe["format_name"].split(",") or not math.isfinite(duration) or duration < 2:
+            return False
+        check_risk(page)
+        player = card.locator("video:visible")
+        if player.count() != 1:
+            card.hover(timeout=1500)
+            for image in card.locator("img:visible").all()[:4]:
+                image.hover(timeout=1500)
+                if player.count() == 1:
+                    break
+        try:
+            player.wait_for(state="visible", timeout=2000)
+        except PWTimeoutError:
+            return False
+        canvas_id = "buyin-preview-check-" + path.name
+        state = player.evaluate("""async v => {
+            if (v.readyState < 1 && !v.error) {
+                await new Promise(resolve => {
+                    const done = () => {
+                        clearTimeout(timer);
+                        v.removeEventListener('loadedmetadata', done);
+                        v.removeEventListener('error', done);
+                        resolve();
+                    };
+                    const timer = setTimeout(done, 3000);
+                    v.addEventListener('loadedmetadata', done);
+                    v.addEventListener('error', done);
+                });
+            }
+            return {src: v.currentSrc, time: v.currentTime, paused: v.paused, duration: v.duration};
+        }""", timeout=2000)
+        # The ranking payload can report a different duration from the actual player.
+        preview_duration = state.get("duration")
+        if not state.get("src") or not isinstance(preview_duration, (int, float)) or \
+                not math.isfinite(preview_duration) or abs(preview_duration - duration) > 0.3:
+            return False
+        options = ["-vf", "scale=48:48:flags=area,format=rgb24", "-an", "-c:v", "rawvideo",
+                   "-threads", "1", "-f", "rawvideo", "pipe:1"]
+        originals = []
+        try:
+            for fraction in self.preview_samples:
+                check_risk(page)
+                position = round(duration * fraction, 3)
+                # Screenshot the visible canvas; do not read cross-origin canvas data from JavaScript.
+                player.evaluate("""async (v, {id, src, position}) => {
+                    if (v.currentSrc !== src) throw new Error('Preview changed');
+                    v.pause();
+                    if (Math.abs(v.currentTime - position) > 0.01 || v.seeking || v.readyState < 2) {
+                        await new Promise((resolve, reject) => {
+                            const done = () => { clearTimeout(timer); resolve(); };
+                            const timer = setTimeout(() => {
+                                v.removeEventListener('seeked', done); reject(new Error('Preview seek timed out'));
+                            }, 3000);
+                            v.addEventListener('seeked', done, {once:true});
+                            v.currentTime = position;
+                        });
+                    }
+                    if (v.currentSrc !== src || !v.videoWidth || !v.videoHeight) throw new Error('Preview changed');
+                    let canvas = document.getElementById(id);
+                    if (!canvas) {
+                        canvas = document.createElement('canvas'); canvas.id = id;
+                        canvas.style.cssText = 'position:fixed;top:2px;left:2px;width:144px;height:144px;' +
+                            'z-index:2147483647;pointer-events:none;background:#000';
+                        document.body.append(canvas);
+                    }
+                    canvas.width = canvas.height = 144;
+                    canvas.getContext('2d').drawImage(v, 0, 0, 144, 144);
+                }""", {"id": canvas_id, "src": state["src"], "position": position}, timeout=2500)
+                screenshot = page.locator("#" + canvas_id).screenshot(timeout=2000, scale="css")
+                visible = self.media_command("ffmpeg", ["-v", "error", "-f", "image2pipe", "-i", "pipe:0",
+                    "-frames:v", "1", *options], screenshot)
+                # Chrome may display the frame just before a seek time; FFmpeg -ss starts after it.
+                offline = self.media_command("ffmpeg", ["-v", "error", "-protocol_whitelist", "file,pipe",
+                    "-ss", f"{position - 0.1:.3f}", "-i", str(path), "-t", "0.2", "-fps_mode", "passthrough",
+                    "-frames:v", "30", "-map", "0:v:0", *options])
+                size = self.preview_frame_bytes
+                if not offline or len(offline) % size:
+                    return False
+                matches = (self.frame_difference(visible, offline[i:i + size]) for i in range(0, len(offline), size))
+                if not any(mean <= 9 and outliers <= 0.09 for mean, outliers in matches):
+                    return False
+                originals.append(visible)
+            # Static or near-identical frames cannot establish the identity of a background file.
+            return all(self.frame_difference(a, b)[0] >= 5 for i, a in enumerate(originals) for b in originals[:i])
+        finally:
+            if not page.is_closed():
+                try:
+                    page.locator("#" + canvas_id).evaluate_all("nodes => nodes.forEach(node => node.remove())")
+                    if player.count() == 1:
+                        player.evaluate("""(v, before) => {
+                            if (v.currentSrc !== before.src) return;
+                            v.currentTime = before.time;
+                            if (!before.paused) v.play().catch(() => {});
+                        }""", state, timeout=1200)
+                except PWError:
+                    pass
+
+    def capture_download(self, page, video_id, target, activate, verify_background=None):
+        page_session = page.context.new_cdp_session(page)
+        try:
+            frame_id = page_session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+        finally:
+            page_session.detach()
+        origin_page = page.url
+        started, progress, other_downloads = {}, {}, set()
+        existing_files = {path.name.casefold() for path in self.inbox.iterdir()}
+
+        def new_files():
+            return [path for path in self.inbox.iterdir() if self.guid_pattern.fullmatch(path.name)
+                    and path.name.casefold() not in existing_files]
+
+        def on_start(event):
+            guid = event.get("guid", "")
+            if not self.guid_pattern.fullmatch(guid):
+                return
+            if event.get("frameId") == frame_id:
+                started[guid] = event.get("suggestedFilename", "")
+            else:
+                other_downloads.add(guid)
+
+        def on_progress(event):
+            guid = event.get("guid")
+            if guid in started:
+                progress[guid] = event
+
+        self.session.on("Browser.downloadWillBegin", on_start)
+        self.session.on("Browser.downloadProgress", on_progress)
+        self.unconfirmed_pages.add(page)
+        try:
+            activate()
+            deadline = time.monotonic() + self.timeout
+            last_completed = None
+            candidate_seen = None
+            while time.monotonic() < deadline:
+                check_risk(page)
+                if page.url != origin_page or len(started) > 1:
+                    raise ValueError("页面已切换或同一次点击触发多个下载，未归档")
+                files = new_files()
+                if len(files) > 1 or (files and started and files[0].name not in started):
+                    raise ValueError("同一次点击观察到多个下载，未归档")
+                if started:
+                    guid, name = next(iter(started.items()))
+                    matched_id = self.filename_pattern.fullmatch(name)
+                    if matched_id is not None and matched_id.group(1) != video_id:
+                        raise ValueError("下载文件名包含其他视频 ID，未归档")
+                    if matched_id is None and name.casefold() != "download.mp4":
+                        raise ValueError("下载不是可识别的视频 MP4，未归档")
+                    event = progress.get(guid, {})
+                    received = event.get("receivedBytes", 0)
+                    if event.get("state") == "canceled" or received > self.maximum_bytes:
+                        raise ValueError("视频下载取消或超过 250MB，未归档")
+                    if event.get("state") == "completed":
+                        if last_completed is None:
+                            last_completed = time.monotonic()
+                        path = self.inbox / guid
+                        if time.monotonic() - last_completed >= 0.3 and path in files and path.is_file() and not path.is_symlink():
+                            if not 0 < path.stat().st_size == received <= self.maximum_bytes:
+                                raise ValueError("下载文件大小与浏览器记录不一致，未归档")
+                            path.replace(target)
+                            self.unconfirmed_pages.discard(page)
+                            return
+                elif verify_background is not None and files and not other_downloads:
+                    path = files[0]
+                    if path.is_symlink() or not path.is_file():
+                        raise ValueError("后台下载不是普通文件，未归档")
+                    stat = path.stat()
+                    if not 0 < stat.st_size <= self.maximum_bytes:
+                        raise ValueError("后台下载文件大小无效，未归档")
+                    signature = (path, stat.st_size, stat.st_mtime_ns)
+                    if candidate_seen is None or candidate_seen[0] != signature:
+                        candidate_seen = (signature, time.monotonic())
+                    elif time.monotonic() - candidate_seen[1] >= 0.75:
+                        try:
+                            matched = verify_background(path)
+                        except (subprocess.SubprocessError, PWError, KeyError, TypeError, ValueError, OSError) as exc:
+                            raise ValueError("后台下载无法和当前卡片的预览核对，文件待核对") from exc
+                        check_risk(page)
+                        current = path.stat()
+                        if not matched or page.url != origin_page or new_files() != [path] or started or other_downloads or \
+                                path.is_symlink() or (current.st_size, current.st_mtime_ns) != signature[1:]:
+                            raise ValueError("后台下载与当前卡片的归属证据不足，文件待核对")
+                        path.replace(target)
+                        self.unconfirmed_pages.discard(page)
+                        log(f"      [插件下载] {video_id} 已用卡片预览的多个画面确认后台下载归属")
+                        return
+                page.wait_for_timeout(100)
+            raise ValueError("未收到此视频卡片对应的完整 Chrome 下载事件，未归档")
+        finally:
+            self.session.remove_listener("Browser.downloadWillBegin", on_start)
+            self.session.remove_listener("Browser.downloadProgress", on_progress)
+
+
 def collect_video_pages(page, payloads: List[Dict[str, Any]],
-                        pages: Dict[int, Dict[str, Any]], args) -> Dict[str, Any]:
+                        pages: Dict[int, Dict[str, Any]], args, product=None) -> Dict[str, Any]:
     exhausted = False
     reason = ""
+    downloads = getattr(args, "plugin_downloads", None)
     while True:
-        count = len(merge_videos(payloads))
+        collected = merge_videos(payloads)
+        count = len(collected)
         totals = [p["total"] for p in pages.values() if p["total"] is not None]
         total = max(totals) if totals else None
         contiguous = bool(pages) and sorted(pages) == list(range(1, max(pages) + 1))
+        if downloads is not None and contiguous and product is not None:
+            current = merge_videos([pages[max(pages)]["payload"]])
+            downloads.download_page(page, current, {str(v["content_id"]) for v in collected[:args.videos]}, product)
         if contiguous and total is not None and count >= total:
             exhausted = True
             break
@@ -889,7 +1218,7 @@ def fetch_product(context, product: Dict[str, Any], args) -> Dict[str, Any]:
         if page_no < 1 or (total is not None and total < 0):
             return
         videos.append(data)
-        video_pages[page_no] = {"total": total}
+        video_pages[page_no] = {"total": total, "payload": data}
 
     page.on("response", on_response)
     try:
@@ -915,7 +1244,7 @@ def fetch_product(context, product: Dict[str, Any], args) -> Dict[str, Any]:
                 page.wait_for_timeout(800)
         check_risk(page)
 
-        collection = collect_video_pages(page, videos, video_pages, args)
+        collection = collect_video_pages(page, videos, video_pages, args, product)
         if api_errors:
             collection["api_errors"] = api_errors
             for error in api_errors:
@@ -1117,8 +1446,6 @@ def build_video_rows(products: List[Dict[str, Any]],
                 "视频ID": item.get("content_id") or "",
                 "视频标题": item.get("content_title") or "",
                 "视频封面": item.get("content_cover") or media.get("cover_url") or "",
-                "视频链接": f"https://www.douyin.com/video/{item.get('content_id')}"
-                if item.get("content_id") else "",
                 "带货达人": item.get("author_name") or "",
                 "达人等级": item.get("author_level"),
                 "达人粉丝数": item.get("author_fans_count"),

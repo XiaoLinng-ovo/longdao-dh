@@ -819,6 +819,7 @@ function mapVideo(record: ServerVideoMaterial): VideoMaterial {
     topFiveQualified: rule.topFiveQualified === true,
     copyrightStatus,
     copyrightHint: typeof record.copyrightHint === "string" && record.copyrightHint.trim() ? record.copyrightHint : undefined,
+    sourceVideoId: metadata.collectionFormat === 'buyin-csv-v1' && typeof metadata.sourceVideoId === 'string' ? metadata.sourceVideoId : undefined,
     sourceUrl: typeof record.sourceUrl === 'string' && record.sourceUrl.trim()
       ? record.sourceUrl
       : typeof metadata.sourceUrl === 'string' && metadata.sourceUrl.trim() ? metadata.sourceUrl : undefined,

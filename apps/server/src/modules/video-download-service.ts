@@ -17,7 +17,7 @@ import { storageOperationError } from '../infrastructure/storage-errors.js';
 import { pauseStalledDownloads, refreshDownloadLifecycle } from './video-download-lifecycle.js';
 import { resolveResourceAsset } from './resource-reuse.js';
 
-type Source = { id:string; productId:string; sourceUrl:string; title:string; creatorName?:string; platform?:string; views?:number; conversionRate?:number; productName?:string; categoryPath?:string; productUrl?:string; assetId?:string; sharedWorkspaceId?:string; sharedMaterialId?:string; attachToSource?:boolean; autoArchive?:boolean; storageReuse?:'shared_reference'|'workspace_existing' };
+type Source = { id:string; productId:string; sourceUrl:string; videoId?:string; title:string; creatorName?:string; platform?:string; views?:number; conversionRate?:number; productName?:string; categoryPath?:string; productUrl?:string; assetId?:string; sharedWorkspaceId?:string; sharedMaterialId?:string; attachToSource?:boolean; autoArchive?:boolean; storageReuse?:'shared_reference'|'workspace_existing' };
 export type DownloadJob = {id:string;batchId:string;workspaceId:string;sourceId:string;sourceUrl:string;downloadUrl:string|null;productId:string;title:string;mode:'direct'|'browser'|'resolve';status:string;attempts:number;error:string|null;materialId:string|null;leaseToken:string|null;sourceMetadata:Source;objectKey:string|null;bucket:string|null};
 const fields = `id,batch_id AS "batchId",workspace_id AS "workspaceId",source_id AS "sourceId",source_url AS "sourceUrl",download_url AS "downloadUrl",product_id AS "productId",source_metadata->>'title' AS title,mode,status,attempts,error_message AS error,result_material_id AS "materialId",lease_token AS "leaseToken",source_metadata AS "sourceMetadata",object_key AS "objectKey",bucket`;
 const storage=getObjectStorage();
@@ -100,7 +100,7 @@ export async function createDownloadBatch(workspaceId:string,userId:string,reque
    }
    source={...known};
   }else if(/^[0-9a-f-]{36}$/i.test(id)){
-   const found=await query<Source>(    `SELECT v.id,v.product_id AS "productId",v.title,v.creator_name AS "creatorName",v.source_platform AS platform,v.views,v.conversion_rate AS "conversionRate",CASE WHEN a.status='ready' AND a.deleted_at IS NULL AND a.byte_size>0 AND a.mime_type LIKE 'video/%' THEN a.id END AS "assetId",(v.metadata->>'collectionFormat'='buyin-csv-v1') AS "attachToSource",COALESCE(v.metadata->>'originalSourceUrl',v.metadata->>'sourceUrl','') AS "sourceUrl" FROM video_materials v LEFT JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id WHERE v.workspace_id=$1 AND v.id=$2 AND v.metadata->>'archivedAt' IS NULL`,[workspaceId,id]);
+   const found=await query<Source>(    `SELECT v.id,v.product_id AS "productId",v.title,v.creator_name AS "creatorName",v.source_platform AS platform,v.views,v.conversion_rate AS "conversionRate",CASE WHEN a.status='ready' AND a.deleted_at IS NULL AND a.byte_size>0 AND a.mime_type LIKE 'video/%' THEN a.id END AS "assetId",(v.metadata->>'collectionFormat'='buyin-csv-v1') AS "attachToSource",v.metadata->>'sourceVideoId' AS "videoId",COALESCE(v.metadata->>'originalSourceUrl',v.metadata->>'sourceUrl','') AS "sourceUrl" FROM video_materials v LEFT JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id WHERE v.workspace_id=$1 AND v.id=$2 AND v.metadata->>'archivedAt' IS NULL`,[workspaceId,id]);
    source=found?.rows[0]; productId=source?.productId;
    if(contexts.length&&!contexts.some(p=>p.productId===productId))productId=undefined;
   }
@@ -110,7 +110,10 @@ export async function createDownloadBatch(workspaceId:string,userId:string,reque
   let mode:'direct'|'browser';
   // Canonical Douyin pages require the authorized browser session. Do not send
   // them to the anonymous resolver because it causes avoidable login failures.
-  try { mode=source.assetId||classifyVideoUrl(source.sourceUrl)==='direct'?'direct':'browser'; }
+  const idOnlySource = source.attachToSource===true && !source.sourceUrl && /^\d{10,25}$/.test(source.videoId??'');
+  const idOnlyArchive = idOnlySource && purpose==='preview-upload' && forcedMode==='direct';
+  if(idOnlySource&&!idOnlyArchive&&!source.assetId)throw new HttpError(422,'DOWNLOAD_SOURCE_URL_INVALID','该视频尚未入库，请先导入已下载的原视频文件');
+  try { mode=idOnlyArchive||source.assetId||classifyVideoUrl(source.sourceUrl)==='direct'?'direct':'browser'; }
   catch { throw new HttpError(422,'DOWNLOAD_SOURCE_URL_INVALID','该素材没有有效的视频地址，请更新原视频链接'); }
   const reusableMaterialId=['selection','bulk'].includes(purpose)&&source.assetId&&!source.sharedWorkspaceId?source.id:undefined;
   sources.push({source,productId,mode,reusableMaterialId});
@@ -316,7 +319,7 @@ export async function ingestDownloadBuffer(job:DownloadJob,buffer:Buffer,attachT
     const product=await client.query<{title:string}>("SELECT title FROM products WHERE workspace_id=$1 AND id=$2 AND status='active' FOR SHARE",[job.workspaceId,job.productId]);
     if(!product.rowCount)throw new Error('关联商品已停用，任务无法完成');
     const coverAssetId=randomUUID();
-     const metadata={coverAssetId,coverSource:poster.source,...job.sourceMetadata,requiresIngest:false,source:'video-download',originalSourceId:job.sourceId,originalSourceUrl:job.sourceUrl,downloadJobId:job.id,downloadMethod:job.status==='uploading'?'manual':job.mode,downloadStatus:'downloaded',mediaValidated:true,checksum:media.checksum,productArchive:{productId:job.productId,productName:product.rows[0].title,objectPrefix:productPrefix}};
+     const metadata={coverAssetId,coverSource:poster.source,...job.sourceMetadata,requiresIngest:false,source:'video-download',originalSourceId:job.sourceId,...(job.sourceUrl?{originalSourceUrl:job.sourceUrl}:{}),downloadJobId:job.id,downloadMethod:job.status==='uploading'?'manual':job.mode,downloadStatus:'downloaded',mediaValidated:true,checksum:media.checksum,productArchive:{productId:job.productId,productName:product.rows[0].title,objectPrefix:productPrefix}};
    const asset=await client.query(`INSERT INTO assets(workspace_id,storage_provider,bucket,object_key,asset_type,mime_type,byte_size,checksum,width,height,duration_seconds,status,metadata) VALUES($1,$2,$3,$4,'video','video/mp4',$5,$6,$7,$8,$9,'ready',$10::jsonb) RETURNING id`,[job.workspaceId,storage.storageProvider,published!.bucket,key,media.byteSize,media.checksum,media.width,media.height,media.durationSeconds,JSON.stringify(metadata)]);
    await client.query(`INSERT INTO assets(id,workspace_id,storage_provider,bucket,object_key,asset_type,mime_type,byte_size,checksum,width,height,status,source_asset_id,metadata) VALUES($1,$2,$3,$4,$5,'thumbnail','image/jpeg',$6,$7,$8,$9,'ready',$10,$11::jsonb)`,[coverAssetId,job.workspaceId,storage.storageProvider,publishedPoster!.bucket,posterKey,poster.byteSize,poster.checksum,poster.width,poster.height,asset.rows[0].id,JSON.stringify({kind:'video-poster',coverSource:poster.source})]);
    const source=job.sourceMetadata;
@@ -326,7 +329,7 @@ export async function ingestDownloadBuffer(job:DownloadJob,buffer:Buffer,attachT
     ? await client.query(`UPDATE video_materials SET asset_id=$4,metadata=metadata || $5::jsonb,updated_at=now()
        WHERE workspace_id=$1 AND id::text=$2 AND product_id=$3 AND metadata->>'archivedAt' IS NULL
          AND metadata->>'collectionFormat'='buyin-csv-v1' RETURNING id`,
-       [job.workspaceId,job.sourceId,job.productId,asset.rows[0].id,JSON.stringify({mediaValidated:true,downloadStatus:'downloaded',checksum:media.checksum,downloadJobId:job.id,originalSourceUrl:job.sourceUrl,productArchive:metadata.productArchive,coverAssetId,coverSource:poster.source})])
+       [job.workspaceId,job.sourceId,job.productId,asset.rows[0].id,JSON.stringify({mediaValidated:true,downloadStatus:'downloaded',checksum:media.checksum,downloadJobId:job.id,...(job.sourceUrl?{originalSourceUrl:job.sourceUrl}:{}),productArchive:metadata.productArchive,coverAssetId,coverSource:poster.source})])
     : await client.query(`INSERT INTO video_materials(workspace_id,asset_id,product_id,title,source_platform,creator_name,views,conversion_rate,duration_seconds,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) RETURNING id`,[job.workspaceId,asset.rows[0].id,job.productId,source.title,source.platform??null,source.creatorName??null,source.views??0,source.conversionRate??0,Math.round(media.durationSeconds),JSON.stringify(metadata)]);
      if(!material.rowCount)throw new HttpError(409,'ARCHIVE_SOURCE_CHANGED','采集视频已移除或商品关联已变化，未覆盖原数据');
      await syncMaterialResource(client,job.workspaceId,job.sourceId,asset.rows[0].id);

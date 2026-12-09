@@ -23,6 +23,24 @@ test('local dysync directories match exact video ID filenames, never titles or u
     assert.deepEqual([...result.keys()].sort(), ['7600000000000000001', '7600000000000000002']);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+test('opt-in import matches a leading complete ID followed by an underscore and title', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'longdao-archive-id-title-'));
+  try {
+    const id = '7600000000000000001';
+    const titleFile = join(root, `${id}_连衣裙 2026.MP4`);
+    const duplicate = join(root, `${id}.mp4`);
+    for (const path of [titleFile, duplicate, join(root, '7600000000000000002_.mp4'),
+      join(root, 'title_7600000000000000003.mp4'), join(root, '7600000000000000004_标题.mp4.crdownload'),
+      join(root, '7600000000000000005-标题.mp4'), join(root, '123456789_标题.mp4')]) {
+      await writeFile(path, 'scanner fixture only');
+    }
+    assert.deepEqual((await scanLocalVideos(root)).get(id), [duplicate]);
+    const found = await scanLocalVideos(root, 'id-title');
+    assert.deepEqual([...found.keys()], [id]);
+    assert.deepEqual(new Set(found.get(id)), new Set([duplicate, titleFile]));
+    assert.throws(() => selectLocalVideo(found.get(id)), /多个本地文件/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 test('archive guards reject missing actor and invalid limits before accessing the database', async () => {
   await assert.rejects(() => syncProductVideoArchive({ workspaceId: 'unused', root: 'unused', upload: true }), /操作人/);
   for (const limit of [0, -1, NaN, 1.5]) await assert.rejects(() => syncProductVideoArchive({ workspaceId: 'unused', root: 'unused', limit }), /正整数/);

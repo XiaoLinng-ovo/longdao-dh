@@ -8,7 +8,7 @@ import { createDysyncClient, type DysyncVideo } from '../infrastructure/dysync-c
 import { downloadResolvedVideo } from '../infrastructure/video-resolver.js';
 import { createDownloadBatch, importArchivedSourceVideo } from './video-download-service.js';
 
-export type ArchiveVideo = { sourceId: string; videoId: string; title: string; sourceUrl: string; assetId: string | null };
+export type ArchiveVideo = { sourceId: string; videoId: string; title: string; sourceUrl?: string | null; assetId: string | null };
 export type ArchiveProduct = { productId: string; sourceProductId: string; title: string; category: string; videos: ArchiveVideo[] };
 export type ArchiveStatus = { sourceId: string; videoId: string; status: 'missing' | 'local' | 'uploaded' | 'failed' | 'deferred'; file: string; error?: string; assetId?: string; coverFile?: string };
 const mediaExtensions = new Set(['.mp4', '.mov', '.m4v', '.webm']);
@@ -44,7 +44,7 @@ export async function loadArchiveCatalogue(workspaceId: string): Promise<Archive
     if (!product || product.sourceProductId !== video.sourceProductId || !sourceIdPattern.test(video.videoId)) {
       throw new Error(`视频与有效商品关联不一致：${video.sourceId}`);
     }
-    if (video.sourceUrl !== `https://www.douyin.com/video/${video.videoId}`) throw new Error(`视频链接和 ID 不一致：${video.sourceId}`);
+    if (video.sourceUrl && video.sourceUrl !== `https://www.douyin.com/video/${video.videoId}`) throw new Error(`视频链接和 ID 不一致：${video.sourceId}`);
     const pair = `${product.productId}:${video.videoId}`;
     if (seen.has(pair)) throw new Error(`重复商品视频关联：${pair}`);
     seen.add(pair);
@@ -122,7 +122,43 @@ async function fileBytes(path: string) {
   return data;
 }
 
-export async function scanLocalVideos(root: string): Promise<Map<string, string[]>> {
+export type LocalVideoFilenameFormat = 'id' | 'id-title';
+
+/** Only files verified by the current collector run, for the just-committed product. */
+export async function archiveCollectedPluginVideos(options: {
+  workspaceId: string; userId: string; runDirectory: string; productId: string; videoIds: string[];
+  onFailure: (videoId: string, reason: string) => void;
+}) {
+  const ids = [...new Set(options.videoIds)];
+  if (!ids.length) return 0;
+  const staged = archiveChild(options.runDirectory, 'plugin-videos');
+  const directory = await realpath(staged).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (!directory) return ids.length;
+  if (relative(await realpath(options.runDirectory), directory) !== 'plugin-videos') throw new Error('插件归档目录不在本次采集目录内');
+  const sources = await query<{ id: string; videoId: string }>(`SELECT id,metadata->>'sourceVideoId' AS "videoId"
+    FROM video_materials WHERE workspace_id=$1 AND metadata->>'collectionFormat'='buyin-csv-v1'
+    AND metadata->>'sourceProductId'=$2 AND metadata->>'sourceVideoId'=ANY($3::text[])
+    AND metadata->>'archivedAt' IS NULL`, [options.workspaceId, options.productId, ids]);
+  let pending = 0;
+  for (const id of ids) {
+    try {
+      const matches = (sources?.rows ?? []).filter(row => row.videoId === id);
+      if (!sourceIdPattern.test(id) || matches.length !== 1) throw new Error('未找到唯一的原素材记录');
+      const bytes = await fileBytes(archiveChild(directory, id + '.mp4'));
+      await importArchivedSourceVideo(options.workspaceId, options.userId, matches[0]!.id, bytes);
+    } catch (error) {
+      pending++;
+      options.onFailure(id, (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? '未取得核对过的 MP4'
+        : error instanceof Error ? error.message : '视频归档失败');
+    }
+  }
+  return pending;
+}
+
+export async function scanLocalVideos(root: string, format: LocalVideoFilenameFormat = 'id'): Promise<Map<string, string[]>> {
   const result = new Map<string, string[]>();
   const resolved = await realpath(root);
   let visited = 0;
@@ -133,9 +169,10 @@ export async function scanLocalVideos(root: string): Promise<Map<string, string[
       const path = join(directory, entry.name);
       if (entry.isDirectory()) await visit(path);
       else if (entry.isFile() && mediaExtensions.has(extname(entry.name).toLowerCase())) {
-        const videoId = basename(entry.name, extname(entry.name));
-        // dysync's default naming is the exact aweme_id; titles are not identities.
-        if (!sourceIdPattern.test(videoId)) continue;
+        const stem = basename(entry.name, extname(entry.name));
+        const videoId = sourceIdPattern.test(stem) ? stem
+          : format === 'id-title' ? /^(\d{10,25})_.+$/u.exec(stem)?.[1] : undefined;
+        if (!videoId) continue;
         result.set(videoId, [...(result.get(videoId) ?? []), path]);
       }
     }
@@ -193,7 +230,7 @@ export function selectLocalVideo(paths: string[] | undefined) {
 }
 
 export type ArchiveOptions = {
-  workspaceId: string; root: string; prepare?: boolean; localRoot?: string; dysyncUrl?: string;
+  workspaceId: string; root: string; prepare?: boolean; localRoot?: string; localFilenameFormat?: LocalVideoFilenameFormat; dysyncUrl?: string;
   download?: boolean; upload?: boolean; userId?: string; limit?: number; productIds?: string[];
   onProgress?: (message: string) => void;
 };
@@ -215,7 +252,7 @@ export async function syncProductVideoArchive(options: ArchiveOptions) {
   const root = resolve(options.root);
   await mkdir(root, { recursive: true });
   const realRoot = await realpath(root);
-  const local = options.localRoot ? await scanLocalVideos(options.localRoot) : new Map<string, string[]>();
+  const local = options.localRoot ? await scanLocalVideos(options.localRoot, options.localFilenameFormat) : new Map<string, string[]>();
   const dysync = options.dysyncUrl ? createDysyncClient(options.dysyncUrl, process.env.DYSYNC_TOKEN) : undefined;
   const remote = new Map<string, DysyncVideo[]>();
   if (dysync) for (const video of await dysync.list()) remote.set(video.awemeId, [...(remote.get(video.awemeId) ?? []), video]);
@@ -255,7 +292,10 @@ export async function syncProductVideoArchive(options: ArchiveOptions) {
             const candidates = remote.get(video.videoId)!;
             if (candidates.length !== 1) throw new Error('dysync 中同一视频 ID 有多个版本，请改用明确的本地文件');
             data = await dysync.download(candidates[0]);
-          } else if (options.download) data = await downloadResolvedVideo(video.sourceUrl);
+          } else if (options.download) {
+            if (!video.sourceUrl) throw new Error('该视频没有保存下载链接；请使用插件下载文件后按视频 ID 导入');
+            data = await downloadResolvedVideo(video.sourceUrl);
+          }
           if (data) {
             const inspected = await inspectVideoFile(data);
             await atomicWrite(file, inspected.buffer);
@@ -290,12 +330,16 @@ export async function syncProductVideoArchive(options: ArchiveOptions) {
     }
     await atomicWrite(join(folder, 'manifest.json'), JSON.stringify({ format: 'product-video-archive-v1', workspaceId: options.workspaceId, productId: product.productId,
       sourceProductId: product.sourceProductId, title: product.title, category: product.category,
-      videos: product.videos.map((video, index) => ({ ...video, ...productStatuses[index] })) }, null, 2));
-    await atomicWrite(join(folder, 'links.txt'), product.videos.map(video => video.sourceUrl).join('\n') + (product.videos.length ? '\n' : ''));
+      videos: product.videos.map((video, index) => {
+        const {sourceUrl: _downloadOnlyUrl, ...identity} = video;
+        const {sourceId: _sourceId, videoId: _videoId, ...status} = productStatuses[index]!;
+        return {...identity, ...status};
+      }) }, null, 2));
+    await atomicWrite(join(folder, 'video-ids.txt'), product.videos.map(video => video.videoId).join('\n') + (product.videos.length ? '\n' : ''));
   }
   const report = { format: 'product-video-archive-v1', updatedAt: new Date().toISOString(), workspaceId: options.workspaceId, root, summary,
     products: products.map(product => ({ ...product, folder: product.sourceProductId, videos: undefined, videoCount: product.videos.length })), statuses };
   await atomicWrite(join(root, 'archive.json'), JSON.stringify(report, null, 2));
-  await atomicWrite(join(root, 'download-links.txt'), [...new Set(products.flatMap(product => product.videos.map(video => video.sourceUrl)))].join('\n') + '\n');
+  await atomicWrite(join(root, 'video-ids.txt'), [...new Set(products.flatMap(product => product.videos.map(video => video.videoId)))].join('\n') + '\n');
   return { dryRun: false, root, summary };
 }

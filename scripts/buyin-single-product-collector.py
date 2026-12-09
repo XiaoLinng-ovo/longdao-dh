@@ -6,6 +6,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 class ProductCollectionIncomplete(RuntimeError):
@@ -64,7 +65,11 @@ def main():
     parser.add_argument("--batch-date", required=True)
     parser.add_argument("--cdp-url")
     parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--plugin-downloads", action="store_true")
     cli = parser.parse_args()
+    if cli.plugin_downloads and (cli.headless or not cli.cdp_url or
+                                 urlparse(cli.cdp_url).hostname not in ("localhost", "127.0.0.1", "::1")):
+        parser.error("插件下载需要本机专用有界面 Chrome 的调试地址（浏览器已装插件并登录百应）")
     config = json.loads(cli.config)
     industry, subcategory = config["industries"], config["subcategories"]
     if not industry.isdigit() or not subcategory.isdigit():
@@ -112,7 +117,12 @@ def main():
                 str(source.PROFILE_DIR), channel="chrome", headless=cli.headless,
                 viewport=None, slow_mo=60, args=["--disable-popup-blocking", "--start-maximized", "--remote-debugging-port=0"])
             page = context.pages[0] if context.pages else context.new_page()
+        downloads = None
         try:
+            if cli.plugin_downloads:
+                downloads = source.PluginVideoDownloads(browser, out)
+                for args in args_by_period.values():
+                    args.plugin_downloads = downloads
             page.goto(source.HOT_VIDEO_URL.format(industry=industry, level=first.level,
                       time_range=first.time_range, sort=first.sort, page_id=first.page_id),
                       wait_until="domcontentloaded", timeout=60000)
@@ -181,6 +191,11 @@ def main():
 
             collect_sequence(selected, completed, collect, commit, checkpoint, skipped, skip)
         finally:
+            if downloads is not None:
+                try:
+                    downloads.close()
+                except source.PWError:
+                    pass  # A disconnected Chrome has no remaining session to restore.
             if owns_context:
                 context.close()
             else:

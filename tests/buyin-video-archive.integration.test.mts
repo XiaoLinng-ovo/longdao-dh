@@ -32,14 +32,23 @@ test('automatic archive transaction, deduplication, three attempts, fencing, rec
     await query('INSERT INTO platform_administrators(user_id) VALUES($1)', [admin]);
     const run = randomUUID();
     await query("INSERT INTO buyin_collection_runs(id,workspace_id,requested_by,trigger_source,status,config) VALUES($1,$2,$3,'manual','running',$4::jsonb)", [run, workspace, admin, JSON.stringify(config)]);
-    await t.test('product delivery queues once, with both periods merged; rollback creates no job', async () => {
+    await t.test('product delivery saves both periods without starting the legacy URL downloader', async () => {
       const broken = bundle(); broken.periods[1].videos[0]['视频链接'] = 'https://invalid.invalid';
       await assert.rejects(commitBuyinProduct(run, workspace, config, broken));
       assert.equal((await query('SELECT count(*)::int AS n FROM video_download_jobs'))!.rows[0].n, 0);
       await commitBuyinProduct(run, workspace, config, bundle());
       await commitBuyinProduct(run, workspace, config, bundle());
+      assert.equal((await query('SELECT count(*)::int AS n FROM video_download_jobs'))!.rows[0].n, 0);
+      const collected = (await query('SELECT metadata FROM video_materials WHERE workspace_id=$1 AND metadata->>\'sourceVideoId\'=$2',
+        [workspace, bundle().periods[0]!.videos[0]!['视频ID']]))!.rows[0].metadata;
+      assert.equal(collected.sourceUrl, undefined);
+      assert.ok(collected.coverUrl);
+      const sourceUrl = `https://www.douyin.com/video/${bundle().periods[0]!.videos[0]!['视频ID']}`;
+      await query('UPDATE video_materials SET metadata=jsonb_set(metadata,\'{sourceUrl}\',$3::jsonb) WHERE workspace_id=$1 AND metadata->>\'sourceVideoId\'=$2',
+        [workspace, bundle().periods[0]!.videos[0]!['视频ID'], JSON.stringify(sourceUrl)]);
+      await withTransaction(client => enqueueBuyinVideoArchive(client, workspace!, admin));
       assert.equal((await query('SELECT count(*)::int AS n FROM video_download_jobs'))!.rows[0].n, 1);
-      assert.equal(await withTransaction(client => enqueueBuyinVideoArchive(client, workspace, admin)), 0);
+      assert.equal(await withTransaction(client => enqueueBuyinVideoArchive(client, workspace!, admin)), 0);
       assert.equal(await claimDownloadJob('browser', workspace), undefined, 'standalone agents must not consume auto archive jobs');
       const batch=(await query('SELECT batch_id FROM video_download_jobs WHERE workspace_id=$1',[workspace]))!.rows[0].batch_id;
       assert.equal((await getDownloadBatch(workspace!,admin,batch)).purpose,'buyin-auto-archive');

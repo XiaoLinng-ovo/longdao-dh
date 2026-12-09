@@ -156,7 +156,6 @@ async function main() {
           productId: product.sourceProductId,
           videoId: video.videoId,
           sourceId: video.sourceId,
-          sourceUrl: video.sourceUrl,
           file: relative(args.root, target).replaceAll('\\', '/'),
           status: 'missing',
         };
@@ -175,6 +174,7 @@ async function main() {
         const staging = archiveChild(stagingRoot, video.videoId);
         await mkdir(staging, { recursive: true });
         try {
+          if (!video.sourceUrl) throw new Error('该视频未保存下载链接；新采集请使用插件下载后按视频 ID 导入');
           const result = await runBridge(args, video.sourceUrl, staging);
           if (!result.ok) throw new Error(result.error || '下载器未生成视频');
           if (result.type !== 'video' || result.aweme_id !== video.videoId || !result.file_path) {

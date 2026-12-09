@@ -2,6 +2,17 @@
 
 ## 当前结果与边界
 
+## 历史链接下载器兼容
+
+以下 `douyin-downloader` 是历史下载路径，仅兼容数据库中已保存 `sourceUrl` 的旧素材；新采集不再保存视频链接，也不会自动创建这类下载任务。
+
+## 店透视自动下载（可选）
+
+- 使用采集服务所在机器上的专用有界面 Chrome。该 Chrome 配置已安装店透视、已通过百应正常登录，调试地址仅监听本机；不要对公网开放调试端口，也不要复用日常个人浏览器。如果仍使用项目的临时扫码窗口，必须是同一个已装扩展的浏览器会话；仅在个人电脑的 Chrome 安装扩展不影响公网服务。
+- 专用 Chrome 接入时，设置 `BUYIN_COLLECTOR_PLUGIN_DOWNLOADS=true`、`BUYIN_COLLECTOR_HEADLESS=false`、`BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN=false` 和 `BUYIN_COLLECTOR_CDP_URL`（本机专用 Chrome 的 CDP 地址）。此模式仍检查百应登录，不会尝试处理验证码。确认素材授权后设置 `BUYIN_COLLECTOR_VIDEO_ARCHIVE_CONFIRMED_RIGHTS=true`；也可设置 `BUYIN_COLLECTOR_VIDEO_ARCHIVE_USER_ID` 为有目标工作空间写权限的用户 UUID，未设置时使用任务发起人。
+- 采集脚本使用二级类目列表中的商品 ID、推广 ID，以及对应详情页的视频 ID；翻页前按视频 ID 或唯一完整标题定位卡片。每次只触发卡片内唯一的「下载视频」按钮。Chrome 用不带扩展名的下载编号暂存文件，下载列表里的编号不代表文件不是视频。优先用当前页面的下载事件认领；扩展后台未提供页面归属时，只核对本次点击后唯一、稳定的新文件，要求它与当前卡片播放器的实际时长和三个不同画面匹配。已有文件、其他标签页下载、同次多份文件或文件名含其他视频 ID 都不用于入库。核对后的正式文件为任务目录 `plugin-videos/<视频ID>.mp4`，Chrome 下载列表不随文件改名更新。元数据提交后，后端按商品 ID 和视频 ID 挂回原素材；证据不足则保留待核对文件和日志，不改走旧链接下载。
+- 建议先使用一个商品、一条已获授权的视频验证。先检查该视频在任务日志中的下载、入库结果，再检查原素材卡片能否播放；验证通过再启用批量。下载到本地但尚未上传的文件可通过下文的本地归档命令补传。
+
 ## 上游 douyin-downloader 接入
 
 本地上游项目位于 `.local/douyin-downloader-upstream`，当前核对提交为
@@ -13,8 +24,8 @@
 
 组合流程如下：
 
-1. `scripts/import-douyin-downloads.mts` 从当前工作空间已导入的百应商品/视频关系生成任务。
-2. 每条链接在本机上游下载器的独立暂存目录中执行，返回结果的 `aweme_id` 必须等于数据库视频 ID。
+1. `scripts/import-douyin-downloads.mts` 从仍有历史链接的百应商品/视频关系生成任务。
+2. 每条历史链接在本机上游下载器的独立暂存目录中执行，返回结果的 `aweme_id` 必须等于数据库视频 ID。
 3. 通过 FFprobe/FFmpeg 检查真实视频轨道、时长、分辨率和文件大小后，原子写入
    `<归档根目录>/<百应商品 ID>/<抖音视频 ID>.mp4`。
 4. 再调用现有 `syncProductVideoArchive`，复用原素材卡片并按已有对象存储流程上传；失败或
@@ -54,7 +65,7 @@ python -m venv .venv
 
 2026-10-16 核对当前工作空间 `20000000-0000-0000-0000-000000000001`：128 个有效百应商品、2,292 条视频关系，视频 ID 去重后也是 2,292 个。商品和视频来源是已经导入平台的 `buyin_products_full.csv`、`buyin_videos.csv`。归档过程读取平台数据，不修改原 CSV，不重新建立商品或素材卡片。
 
-已生成 128 个商品目录、商品清单和待下载链接。当前采集输出中没有视频文件。2026-10-16 已在本机部署并启动 dysync，入口为 `http://127.0.0.1:10101/`，详见 [dysync-local-deployment.md](dysync-local-deployment.md)。用户已更新授权，已保存授权非空，账号状态码为 0；原生视频列表仍为空。实际执行原生接口归档核对后，2,292 条均为 `missing`，真实抖音视频下载数、此次业务上传数均为 0。目录和链接清单不等于实际视频文件。
+历史归档核对时曾生成商品目录、链接清单，但没有视频文件。当前采集不再生成下载链接清单，改用视频 ID 匹配本地插件下载文件。2026-10-16 的 dysync 验证及其历史结果见 [dysync-local-deployment.md](dysync-local-deployment.md)。目录或 ID 清单不等于实际视频文件。
 
 授权后的一条定向详情请求返回 HTTP 403，不能由账号状态正常推断全部链接可下载。拟新增的授权解析扩展操作被当前执行策略拒绝，未安装；代码未保留未实现的 `/api/ProductArchive/resolve` 入口或 `--dysync-account` 参数。当前支持的链路仍是读取 dysync 原生已下载文件，或读取操作者提供的本地原视频，不会导出抖音 Cookie、开启全部收藏/喜欢同步或绕过访问限制。
 
@@ -140,7 +151,7 @@ python -m venv .venv
 流程：平台已有商品/视频 ID → 已授权下载来源 → 每商品本地文件夹 → 完整视频校验 → 平台对象存储 → 原素材卡片小窗播放。
 
 - dysync 已完成本机独立部署，用户已更新授权，尚无下载文件；本桥接不会代替账号授权，也不会自动让 dysync 下载全部 CSV 链接。
-- 本地模式递归读取已下载目录，只识别以完整数字视频 ID 命名的 `.mp4`、`.mov`、`.m4v`、`.webm` 文件。标题相似、文件夹相同都不构成匹配依据。
+- 本地模式递归读取已下载目录，默认只识别以完整数字视频 ID 命名的 `.mp4`、`.mov`、`.m4v`、`.webm` 文件。显式指定 `--local-filename-format id-title` 时也识别 `完整视频ID_标题.mp4`，仍按完整 ID 匹配已有商品视频记录，不按标题猜测。只扫描专用下载目录；不要指向混有无关文件的通用下载目录。
 - 本机服务模式读取 dysync 列表中的 `AwemeId`，再按内部 `Id` 读取播放文件；标题命名或 Docker 内部路径不会影响匹配。不直接访问列表返回的任意路径。
 - 只接收显式指定的 loopback 根地址，例如 `http://127.0.0.1:10101`，拒绝外部主机、URL 内凭据及重定向。若 dysync 位于 NAS，可先由操作者建立本机端口转发或使用本地挂载目录；不能直接传入 NAS HTTP 地址。
 - 若本机 dysync 实例启用了访问令牌，仅从环境变量 `DYSYNC_TOKEN` 读取；不把令牌或 Cookie 写入清单。未配置访问控制的服务不要暴露到公网。
@@ -151,10 +162,10 @@ python -m venv .venv
 ```text
 incoming/product-videos/20000000-0000-0000-0000-000000000001/
   archive.json                 # 本次范围、数量和每条处理状态
-  download-links.txt           # 本次范围的去重抖音链接
+  video-ids.txt                # 本次范围的去重抖音视频 ID
   <百应商品ID>/
     manifest.json              # 商品名、类目、平台UUID、来源ID及视频映射
-    links.txt
+    video-ids.txt
     <抖音视频ID>.mp4            # 只有真实取得并校验过文件后才会出现
 ```
 
@@ -179,6 +190,8 @@ npm run videos:archive -- --workspace 20000000-0000-0000-0000-000000000001 --pre
 npm run videos:archive -- --workspace 20000000-0000-0000-0000-000000000001 --local-root "D:\video-downloads" --upload --user "替换为实际平台用户UUID" --confirm-rights
 ```
 
+手动取得的授权视频若以 `完整视频ID_标题.mp4` 命名，加入 `--local-filename-format id-title`；若文件名只有标题，先核对视频 ID 后重命名。先用 `--product <百应商品ID>` 限定商品范围。不传 `--download` 时，这条命令只导入已有文件，不会重新打开抖音或解析媒体链接。下载目录须位于运行导入命令的机器上；公网部署不能直接读取个人电脑的本地目录。上线前需在目标数据库应用 `0140_buyin_video_id_only_sources.sql` 迁移。
+
 读取已运行的本机 dysync 服务：
 
 ```powershell
@@ -193,7 +206,7 @@ npm run videos:archive -- --workspace 20000000-0000-0000-0000-000000000001 --dys
 
 ## 状态与恢复
 
-- `missing`：没有取得真实文件，原链接保留。
+- `missing`：没有取得真实文件；新采集记录保留视频 ID，旧记录可能仍有原链接。
 - `local`：本地已有文件，未在此次上传。
 - `uploaded`：原素材记录已挂载平台文件；`uploaded` 统计新上传数量，`reused` 统计已入库且实际存在的文件复用数量。
 - `failed`：单条失败，记录原因；其他视频继续处理，命令最终退出码为 1。
