@@ -80,6 +80,60 @@ test('same saved prompt is reused across explicit regeneration and user edits wi
   assert.match(String(calls[0].parameters.userPrompt),/用户编辑后的综合提示词/);
 });
 
+test('story expression guidance reaches both existing requests without changing sources or delivery',async()=>{
+  const calls:AiGenerateInput[]=[];
+  const value=draft();
+  const result=await generateOriginalPlans(fake(calls,value),input,1);
+  assert.deepEqual(calls.map(c=>c.taskType),['creative-screening','storyboard']);
+  const integration=String(calls[0].parameters.systemPrompt);
+  assert.match(integration,/【叙事方向整合】/);
+  assert.match(integration,/人物目标、互动关系、悬念、信息揭示顺序和情绪变化/);
+  assert.match(integration,/证据缺失不补造原片情节/);
+  assert.match(integration,/将方向直接融入原有prompt文本，不增加字段/);
+  const script=String(calls[1].parameters.systemPrompt);
+  for(const instruction of ['【内容表达增强设置】','行动有原因、前后有变化','不要人物刚遇问题就转身念包装',
+    '对白符合人物身份、关系和当下处境','不得包装为真实买家经历','不新增硬性景别次数',
+    '不是新增拒绝或自动重写条件','shots数组的每一项代表一次视频生成请求'])assert.ok(script.includes(instruction),instruction);
+  const sources=JSON.parse(String(calls[1].parameters.userPrompt)).sources;
+  assert.deepEqual(sources.requiredFacts,input.parameters.requiredFacts);
+  assert.deepEqual(sources.creativeInstructions,input.parameters.creativeInstructions);
+  assert.deepEqual(sources.sourceEvidence,input.parameters.sourceEvidence);
+  assert.equal(calls[1].parameters.outputContract.name,'editable_script_v1');
+  const plan=(result.outputReferences!.structured as any).variants[0];
+  assert.equal(plan.shots[0].visual,value.shots[0].visual);
+  assert.equal(plan.shots[0].voiceover,value.shots[0].voiceover);
+  assert.equal(result.metadata!.automaticAuditCount,0);
+  assert.equal(result.metadata!.formatRetries,0);
+});
+
+test('cached briefs receive expression guidance without reintegration or rewriting explicit styles',async()=>{
+  for(const style of ['纯展示、无人出镜、慢节奏、无配音','英文对白，逐字保留指定台词']) {
+    const parameters={...input.parameters,creativeInstructions:{system:'后台要求',user:style},
+      durationSeconds:12,videoGenerationModel:'seedance-2.0'};
+    const request={...input,parameters};
+    const cached={version:1,fingerprint:comprehensiveFingerprint(request),prompt:'用户已编辑的旧综合提示词',advisoryNotes:[]};
+    const calls:AiGenerateInput[]=[];
+    const value=draft();value.shots[0].durationSeconds=12;value.shots[0].voiceover='';
+    const result=await generateOriginalPlans(fake(calls,value),{...request,parameters:{...parameters,cachedComprehensiveBrief:cached}},1);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].taskType,'storyboard');
+    const policy=String(calls[0].parameters.systemPrompt);
+    assert.match(policy,/【内容表达增强设置】/);
+    assert.match(policy,/纯展示、无人出镜、克制、慢节奏、无配音、语言或逐字台词时优先遵循/);
+    assert.match(policy,/不强制增加第二个人物，不为剧情新增配音/);
+    assert.match(policy,/不擅自删减、改义或绕过指定渠道及逐字保留要求/);
+    const payload=JSON.parse(String(calls[0].parameters.userPrompt));
+    assert.deepEqual(payload.comprehensiveBrief,cached);
+    assert.deepEqual(payload.sources.creativeInstructions,parameters.creativeInstructions);
+    assert.deepEqual(Object.keys(payload).sort(),['comprehensiveBrief','existingStoryboards','requestedVariantCount','sources','variantIndex','videoGeneration']);
+    const plan=(result.outputReferences!.structured as any).variants[0];
+    assert.equal(plan.shots.length,1);
+    assert.equal(plan.shots[0].durationSeconds,12);
+    assert.equal(plan.shots[0].voiceover,'');
+    assert.equal(compileVideoGenerationPlan([plan],'seedance-2.0').requestCount,1);
+  }
+});
+
 test('multiple variants share exactly one integration, with one script request each',async()=>{
   const calls:AiGenerateInput[]=[];const result=await generateOriginalPlans(fake(calls),input,3);
   assert.equal(result.status,'succeeded');assert.equal(calls.filter(c=>c.taskType==='creative-screening').length,1);
