@@ -40,10 +40,10 @@ export function BuyinVideoArchivePanel({role, api: injectedApi}: {role?: string 
     finally {if (alive.current) setBusy(false);}
   };
   const counts = data?.counts ?? {};
-  return <section className="buyin-video-archive buyin-management-section" aria-label="原视频自动入库">
+  return <section className="buyin-video-archive buyin-management-section" aria-label="历史视频入库">
     <div className="buyin-management-row">
       <div className="buyin-management-heading">
-        <div className="buyin-management-title"><Film size={17} aria-hidden="true" /><h3>原视频入库</h3></div>
+        <div className="buyin-management-title"><Film size={17} aria-hidden="true" /><h3>历史视频入库</h3></div>
         {data && <p className="buyin-management-caption" role="status">{!data.enabled ? '原视频下载服务已关闭' : !data.worker.online ? '原视频后台服务未运行' : data.worker.detail}</p>}
       </div>
       <div className="buyin-management-actions"><BuyinBrowserLoginPanel role={role} kind="video" />

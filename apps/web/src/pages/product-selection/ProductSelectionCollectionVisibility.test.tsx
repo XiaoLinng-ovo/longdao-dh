@@ -1,9 +1,17 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { AppRole } from '@longdao/contracts';
 import type { BuyinCollectionOverview } from '../../features/workspace/types';
 
 const authState = vi.hoisted(() => ({ role: 'tenant_admin' as AppRole }));
+const archiveApi = vi.hoisted(() => ({ get: vi.fn().mockResolvedValue({
+  enabled: true, worker: { online: true, detail: '等待历史视频补录' }, counts: { failed: 1 }, failed: [],
+}) }));
+
+vi.mock('../../services/api-client', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../services/api-client')>();
+  return { ...original, apiClient: { ...original.apiClient, buyinVideoArchive: archiveApi } };
+});
 
 vi.mock('../../features/auth/auth-session', () => ({
   useOptionalAuthSession: () => ({
@@ -58,6 +66,7 @@ const overview: BuyinCollectionOverview = {
 
 beforeEach(() => {
   authState.role = 'tenant_admin';
+  archiveApi.get.mockClear();
 });
 
 it.each<AppRole>(['tenant_admin', 'platform_admin'])('%s no longer sees the official Buyin connection entry', async role => {
@@ -89,6 +98,31 @@ it.each<AppRole>(['tenant_admin', 'brand_operator', 'agency_operator'])('%s cann
   expect(status).not.toHaveBeenCalled();
   expect(screen.queryByText('正在采集商品与视频')).not.toBeInTheDocument();
   expect(screen.queryByTestId('buyin.collection.start')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '历史视频补录' })).not.toBeInTheDocument();
+  expect(archiveApi.get).not.toHaveBeenCalled();
+});
+
+it('loads historical archive controls only when an administrator expands them', async () => {
+  authState.role = 'platform_admin';
+  render(<ProductSelectionPage selectedProductIds={[]} listProducts={vi.fn().mockResolvedValue([])}
+    buyinCollections={{ status: vi.fn().mockResolvedValue(overview) }}
+    onSelectedProductIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+
+  const disclosure = screen.getByRole('button', { name: '历史视频补录' });
+  expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('button', { name: '补下载历史视频' })).not.toBeInTheDocument();
+  expect(archiveApi.get).not.toHaveBeenCalled();
+
+  fireEvent.click(disclosure);
+  expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+  expect(await screen.findByText('等待历史视频补录')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '重试失败视频' })).toBeEnabled();
+  expect(archiveApi.get).toHaveBeenCalledOnce();
+
+  fireEvent.click(disclosure);
+  expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('region', { name: '历史视频入库' })).not.toBeInTheDocument();
+  expect(screen.getByTestId('buyin.collection.start')).toBeInTheDocument();
 });
 
 it('platform administrators can request and manage collector state', async () => {

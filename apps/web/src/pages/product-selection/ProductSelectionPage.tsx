@@ -1,6 +1,7 @@
 import { useFailureState } from '../../app/useFailureFeedback';
 import { OperationProgress } from '../../components/OperationProgress';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import type { BuyinCollectionOverview, Product, ProductFilters, ProductSelectionCategories, ProductSelectionFilterOptions, ProductSelectionPage as ProductSelectionPageResult, ProductSelectionSnapshot } from '../../features/workspace/types';
 import { apiClient } from '../../services/api-client';
 import { ProductConfirmBar } from './ProductConfirmBar';
@@ -187,6 +188,10 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
   const [collectionError, setCollectionError] = useFailureState('选品操作', true);
   const [collectionReloadKey, setCollectionReloadKey] = useState(0);
   const [collectionDialogOpen, setCollectionDialogOpen] = useState(false);
+  const [historyScope, setHistoryScope] = useState<string | null>(null);
+  const historyPanelId = useId();
+  const canManageHistory = auth?.status === 'authenticated' && auth.session?.role === 'platform_admin' && 'buyinVideoArchive' in apiClient;
+  const historyOpen = canManageHistory && historyScope === scope;
   const productSelectionApi = (apiClient as typeof apiClient & { productSelection?: ProductSelectionFilterOptionsApi }).productSelection;
   const resolvedListProducts = listProducts ?? productSelectionApi?.list ?? unavailableProductList;
   const canViewCollectionState = (auth?.status === 'authenticated' && auth.session?.role === 'platform_admin') || (!auth && Boolean(injectedBuyinCollections));
@@ -207,6 +212,7 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
     setCollectionOverview(undefined);
     setCollectionError('');
     setCollectionDialogOpen(false);
+    setHistoryScope(null);
   }, [canViewCollectionState, setCollectionError]);
   useEffect(() => {
     if (typeof collectionStatus !== 'function') return;
@@ -514,12 +520,16 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
     </div></div></div>
     </div>
     {canViewCollectionState && <BuyinCollectionToolbar status={collectionLabel} tone={collectionOverview?.latestRun?.status === 'failed' ? 'red' : collectionOverview?.latestRun?.status === 'partial' || collectionPaused ? 'yellow' : 'green'} progress={collectionOverview?.enabled && collectionOverview.canManage ? collectionProgressLabel(collectionOverview) : undefined}>
+      {canManageHistory && <button type="button" className="btn ghost" aria-expanded={historyOpen} aria-controls={historyPanelId}
+        onClick={() => setHistoryScope(historyOpen ? null : scope)}>历史视频补录<ChevronDown size={15} aria-hidden="true" /></button>}
       <BuyinBrowserLoginPanel key={`browser-${scope}`} role={auth?.status === 'authenticated' ? auth.session?.role : null} />
       {canViewCollectionState && collectionOverview?.enabled && collectionOverview.canManage && <><button type="button" className="btn outline" onClick={toggleDailyCollection} disabled={collectionLoading || collectionBlocked || (!collectionOverview.schedule?.enabled && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1' && collectionOverview.schedule?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.schedule">{collectionOverview.schedule?.enabled ? '关闭每日采集' : '开启每日采集'}</button><button type="button" className="btn outline" onClick={pauseCollection} disabled={collectionLoading || !collectionPausable} data-testid="buyin.collection.pause">{collectionPaused ? '已暂停' : '暂停采集'}</button>{collectionPaused && <button type="button" className="btn outline" disabled={collectionLoading} onClick={endCollection}>结束任务</button>}<button type="button" className="btn primary" onClick={startCollection} disabled={collectionLoading || collectionActive || (collectionPaused && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.start">{collectionActive ? '采集中' : collectionPaused ? '继续采集' : '立即采集'}</button></>}
     </BuyinCollectionToolbar>}
     {canViewCollectionState && collectionError && <BuyinCollectionNotice title="采集操作未完成" message={collectionError} />}
     {canViewCollectionState && !collectionError && collectionOverview?.latestRun?.errorMessage && ['paused', 'failed', 'partial'].includes(collectionOverview.latestRun.status) && <BuyinCollectionNotice title={collectionPaused ? '采集已暂停，请查看错误详情后继续' : collectionOverview.latestRun.status === 'partial' ? '部分商品未完成采集' : '最近一次采集未完成'} message={collectionOverview.latestRun.errorMessage} />}
-    <BuyinVideoArchivePanel key={`archive-${scope}`} role={auth?.status === 'authenticated' ? auth.session?.role : null} />
+    {canManageHistory && <div id={historyPanelId} hidden={!historyOpen}>
+      {historyOpen && <BuyinVideoArchivePanel key={`archive-${scope}`} role={auth.session?.role} />}
+    </div>}
     <ProductFiltersPanel
       industry={industry} category={category} subcategory={subcategory} leafCategory={leafCategory} categories={categories}
       categoriesLoading={categoriesLoading} categoriesError={categoriesError}
