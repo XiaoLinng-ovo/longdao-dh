@@ -796,8 +796,11 @@ class PluginVideoDownloads:
     maximum_bytes = 250 * 1024 * 1024
     preview_samples = (0.16, 0.47, 0.78)
     preview_frame_bytes = 48 * 48 * 3
+    interaction_grace_ms = 5000
+    download_interval_seconds = 10
+    final_check_delay_seconds = 30
 
-    def __init__(self, browser, out_dir: Path, timeout: float = 30):
+    def __init__(self, browser, out_dir: Path, timeout: float = 40):
         self.inbox = out_dir / "plugin-downloads"
         self.verified = out_dir / "plugin-videos"
         self.timeout = timeout
@@ -821,6 +824,30 @@ class PluginVideoDownloads:
         finally:
             self.session.detach()
 
+    @staticmethod
+    def wait_with_risk_checks(page, seconds):
+        check_risk(page)
+        for _ in range(seconds):
+            page.wait_for_timeout(1000)
+            check_risk(page)
+
+    def verified_file_exists(self, path):
+        try:
+            return not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= self.maximum_bytes
+        except FileNotFoundError:
+            return False
+
+    def check_product_downloads(self, page, product, collected, completed):
+        ids = list(dict.fromkeys(str(video["content_id"]) for video in collected))
+        if not ids:
+            return
+        if completed:
+            self.wait_with_risk_checks(page, self.final_check_delay_seconds)
+        missing = [video_id for video_id in ids if not re.fullmatch(r"[0-9]{10,25}", video_id)
+                   or not self.verified_file_exists(self.verified / f"{video_id}.mp4")]
+        log(f"      [插件盘点] 商品 {product['product_id']}：已核对 MP4 {len(ids) - len(missing)}/{len(ids)}，"
+            f"缺失视频 ID：{', '.join(missing) if missing else '无'}")
+
     def download_page(self, page, items, wanted_ids, product):
         product_id = str(product.get("product_id") or "")
         promotion_id = str(product.get("promotion_id") or "")
@@ -841,13 +868,15 @@ class PluginVideoDownloads:
             check_risk(page)
             target = self.verified / f"{video_id}.mp4"
             try:
-                if target.is_file() and not target.is_symlink() and 0 < target.stat().st_size <= self.maximum_bytes:
+                if self.verified_file_exists(target):
                     continue
                 self.download(page, video_id, title if titles.count(title) == 1 else "", target)
-                log(f"      [插件下载] {product_id}/{video_id} 已按卡片和下载事件核对")
             except (OSError, ValueError, PWTimeoutError) as exc:
                 check_risk(page)
                 log(f"      [插件下载] {product_id}/{video_id} 未取得可归档文件：{exc}")
+            else:
+                log(f"      [插件下载] {product_id}/{video_id} 已按卡片和下载事件核对")
+                self.wait_with_risk_checks(page, self.download_interval_seconds)
 
     def download(self, page, video_id, title, target):
         if page in self.unconfirmed_pages:
@@ -863,18 +892,23 @@ class PluginVideoDownloads:
             raise ValueError("无法唯一匹配视频卡片，未点击")
         # Keep the hover-only arrow clear of page overlays near viewport edges.
         card.evaluate("element => element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'})",
-                      timeout=2500)
-        card.hover(timeout=2500)
+                      timeout=2500 + self.interaction_grace_ms)
+        card.hover(timeout=2500 + self.interaction_grace_ms)
         icon = page.locator("[title='下载视频'], [aria-label='下载视频']")
         named = card.get_by_role("button", name="下载视频", exact=True)
         labelled_icon = card.locator("button").filter(has=icon)
         button = named.or_(labelled_icon).and_(page.locator("button:visible"))
-        if button.count() == 0:
+        try:
+            button.first.wait_for(state="visible", timeout=self.interaction_grace_ms)
+        except PWTimeoutError:
             for image in card.locator("img:visible").all()[:4]:
-                image.hover(timeout=1500)
-                if button.count():
+                try:
+                    image.hover(timeout=1500 + self.interaction_grace_ms)
+                    button.first.wait_for(state="visible", timeout=self.interaction_grace_ms)
                     break
-        if button.count() != 1:
+                except PWTimeoutError:
+                    continue
+        if card.count() != 1 or button.count() != 1:
             raise ValueError("卡片内未找到唯一可见的「下载视频」按钮，未点击")
         self.capture_download(page, video_id, target, lambda: self.activate_button(page, card, button),
                               lambda path: self.match_card_preview(page, card, path))
@@ -882,11 +916,11 @@ class PluginVideoDownloads:
     def activate_button(self, page, card, button):
         check_risk(page)
         try:
-            button.click(trial=True, timeout=1200)
+            button.click(trial=True, timeout=1200 + self.interaction_grace_ms)
         except PWTimeoutError:
             # A player's hover controls can cover the extension arrow. Activate
             # the same visible native button by keyboard rather than force-clicking.
-            card.hover(timeout=2500)
+            card.hover(timeout=2500 + self.interaction_grace_ms)
             if button.count() != 1 or not button.is_enabled(timeout=1500):
                 raise ValueError("下载按钮被遮挡且无法确认，未点击")
             button.focus(timeout=1500)
@@ -896,7 +930,7 @@ class PluginVideoDownloads:
             page.keyboard.press("Enter")
         else:
             check_risk(page)
-            button.click(timeout=2500)
+            button.click(timeout=2500 + self.interaction_grace_ms)
 
     @staticmethod
     def media_command(tool, args, data=None):
@@ -1171,9 +1205,13 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
             reason = f"第 {expected} 页没有新增视频，停止以避免重复翻页"
             break
 
+    collected = merge_videos(payloads)
+    if downloads is not None and product is not None:
+        downloads.check_product_downloads(page, product, collected[:args.videos],
+                                          completed=exhausted or len(collected) >= args.videos)
     return {"requested_videos": args.videos, "total_videos": total,
             "source_exhausted": exhausted, "pages": sorted(pages),
-            "collected_videos": len(merge_videos(payloads)), "incomplete_reason": reason,
+            "collected_videos": len(collected), "incomplete_reason": reason,
             "query": query_signature(args)}
 
 

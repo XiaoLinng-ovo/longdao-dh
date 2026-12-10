@@ -46,7 +46,53 @@ class PluginSelectionTests(unittest.TestCase):
         with patch.object(app, "human_delay"), patch.object(app, "video_next_button", return_value=button):
             result = app.collect_video_pages(page, payloads, pages, args, PRODUCT)
         self.assertEqual(order, [([FIRST], {FIRST}, PRODUCT), "next", ([SECOND, THIRD], {FIRST, SECOND}, PRODUCT)])
+        self.assertEqual([event[0] for event in downloads.mock_calls],
+                         ["download_page", "download_page", "check_product_downloads"])
+        downloads.check_product_downloads.assert_called_once_with(
+            page, PRODUCT, [item(FIRST), item(SECOND)], completed=True)
         self.assertEqual(result["pages"], [1, 2])
+
+    def test_confirmed_downloads_are_spaced_and_existing_files_are_not_clicked_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp))
+            self.assertEqual(downloads.timeout, 40)
+            (downloads.verified / f"{THIRD}.mp4").write_bytes(b"verified on previous page")
+            page = MagicMock(url=app.DETAIL_URL.format(pid=PRODUCT["promotion_id"]))
+            order = []
+            with patch.object(app, "check_risk"), patch.object(downloads, "download",
+                    side_effect=lambda _, video_id, title, target: order.append(video_id)), patch.object(
+                    downloads, "wait_with_risk_checks", side_effect=lambda _, seconds: order.append(seconds)):
+                downloads.download_page(page, [item(vid) for vid in (FIRST, THIRD, SECOND)],
+                                        {FIRST, SECOND, THIRD}, PRODUCT)
+            self.assertEqual(order, [FIRST, 10, SECOND, 10])
+
+    def test_final_check_waits_then_counts_only_verified_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp))
+            ids = [f"76000000000000000{i:02d}" for i in range(20)]
+            for video_id in ids[:-2]:
+                (downloads.verified / f"{video_id}.mp4").write_bytes(b"verified")
+            (downloads.inbox / f"{ids[-1]}.mp4").write_bytes(b"unconfirmed")
+            page = MagicMock()
+
+            def complete_verified_file(_):
+                if page.wait_for_timeout.call_count == 30:
+                    (downloads.verified / f"{ids[-2]}.mp4").write_bytes(b"verified")
+
+            page.wait_for_timeout.side_effect = complete_verified_file
+            with patch.object(app, "check_risk") as risk, patch.object(app, "log") as log:
+                downloads.check_product_downloads(page, PRODUCT, [item(vid) for vid in ids], completed=True)
+            self.assertEqual(page.wait_for_timeout.call_count, 30)
+            self.assertTrue(all(call.args == (1000,) for call in page.wait_for_timeout.call_args_list))
+            self.assertEqual(risk.call_count, 31)
+            self.assertIn(f"19/20，缺失视频 ID：{ids[-1]}", log.call_args.args[0])
+
+    def test_risk_signal_interrupts_wait(self):
+        page = MagicMock()
+        with patch.object(app, "check_risk", side_effect=[None, app.RiskControl("安全验证")]):
+            with self.assertRaises(app.RiskControl):
+                app.PluginVideoDownloads.wait_with_risk_checks(page, 10)
+        page.wait_for_timeout.assert_called_once_with(1000)
 
 
 @unittest.skipUnless(os.environ.get("BUYIN_PLUGIN_TEST_CHROME"), "Set BUYIN_PLUGIN_TEST_CHROME to test with local Chrome")
@@ -72,6 +118,7 @@ class PluginBrowserTests(unittest.TestCase):
     def check_downloads(self, browser, root):
         page = browser.contexts[0].pages[0]
         downloads = app.PluginVideoDownloads(browser, root, timeout=1.5)
+        downloads.download_interval_seconds = 0  # Timing is covered separately with a fake clock.
         try:
             product_url = app.DETAIL_URL.format(pid=PRODUCT["promotion_id"])
             page.route(product_url, lambda route: route.fulfill(content_type="text/html", body="<body></body>"))
@@ -82,12 +129,15 @@ class PluginBrowserTests(unittest.TestCase):
                 .card {{ position: relative; height: 100px }}
                 .card button {{ position: absolute; top: 4px; left: 8px; display: none }}
                 .card:hover button {{ display: inline-block }}
+                .card.delayed:hover button {{ display: none }}
+                .card.delayed.arrow-ready:hover button {{ display: inline-block }}
                 .player-overlay {{ position: absolute; top: 0; left: 0; width: 100px; height: 36px; z-index: 1 }}
                 .fixed-bar {{ position: fixed; inset: 0 0 auto; height: 42px; z-index: 5 }}
               </style>
               <div class="fixed-bar"></div><div style="height: 740px"></div>
               <section id="rc-tabs-7-panel-content"><div class="aurora-spin-nested-loading"><div><div><div>
-                <div class="card" data-video-id="{SECOND}"><p>Second title</p>
+                <div class="card delayed" data-video-id="{SECOND}"
+                  onmouseenter="setTimeout(() => this.classList.add('arrow-ready'), 1800)"><p>Second title</p>
                   <button onclick="save('{SECOND}')"><i title="下载视频">↓</i></button></div>
                 <div class="card"><p title="Full first title">Full fir…</p>
                   <button aria-label="下载视频" onclick="save('{FIRST}', 'download.mp4')">↓</button><div class="player-overlay"></div></div>
