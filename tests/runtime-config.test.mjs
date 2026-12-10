@@ -16,9 +16,13 @@ test('configuration uses authenticated encryption bound to the exact configurati
   assert.notEqual(encryptValue('SMTP_PASS', 'private-fixture', master).iv, encrypted.iv);
 });
 test('database snapshot replaces inherited settings, removes missing keys and preserves OS/process identity', () => {
-  const env = { SMTP_PASS: 'old-private-fixture', ENABLE_WORKERS: 'true', PATH: 'operating-system', PORT: '4999', NODE_ENV: 'production' };
-  const count = applyRuntimeSnapshot([{ key: 'SMTP_PASS', encrypted_value: encryptValue('SMTP_PASS', 'database-value', master) }], master, env);
-  assert.equal(count, 1); assert.equal(env.SMTP_PASS, 'database-value'); assert.equal(env.ENABLE_WORKERS, undefined);
+  const env = { SMTP_PASS: 'old-private-fixture', BUYIN_COLLECTOR_PLUGIN_DOWNLOADS: 'false', ENABLE_WORKERS: 'true', PATH: 'operating-system', PORT: '4999', NODE_ENV: 'production' };
+  const count = applyRuntimeSnapshot([
+    { key: 'SMTP_PASS', encrypted_value: encryptValue('SMTP_PASS', 'database-value', master) },
+    { key: 'BUYIN_COLLECTOR_PLUGIN_DOWNLOADS', encrypted_value: encryptValue('BUYIN_COLLECTOR_PLUGIN_DOWNLOADS', 'true', master) }
+  ], master, env);
+  assert.equal(count, 2); assert.equal(env.SMTP_PASS, 'database-value');
+  assert.equal(env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS, 'true'); assert.equal(env.ENABLE_WORKERS, undefined);
   assert.equal(env.PATH, 'operating-system'); assert.equal(env.PORT, '4999'); assert.equal(env.NODE_ENV, 'production');
 });
 test('invalid snapshot is rejected without partially applying business settings', () => {
