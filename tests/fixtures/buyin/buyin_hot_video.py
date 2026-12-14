@@ -46,7 +46,9 @@ class Browser:
 def sync_playwright(): return nullcontext(Browser())
 def existing_chrome_endpoint(): return None
 def wait_for_login(*args, **kwargs): return os.environ.get('BUYIN_FIXTURE_LOGIN_EXPIRED') != '1'
-def load_category_catalog(*args): pass
+def load_category_catalog(page, args, out, industry_id=4):
+    if not wait_for_login(page):
+        raise RuntimeError("Buyin login required")
 def collection_targets(args): return [(int(args.industries), int(args.subcategories))]
 
 def collect_products(page, industry, args, subcategory):

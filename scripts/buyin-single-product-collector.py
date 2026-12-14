@@ -128,12 +128,7 @@ def main():
                 def on_verified(product_id, video_id):
                     print(json.dumps({"type": "plugin-video-ready", "productId": product_id,
                                       "videoId": video_id}), file=sys.__stdout__, flush=True)
-            page.goto(source.HOT_VIDEO_URL.format(industry=industry, level=first.level,
-                      time_range=first.time_range, sort=first.sort, page_id=first.page_id),
-                      wait_until="domcontentloaded", timeout=60000)
-            if not source.wait_for_login(page, timeout_s=120):
-                raise RuntimeError("Buyin login required")
-            source.load_category_catalog(page, first, out)
+            source.load_category_catalog(page, first, out, industry_id=industry)
             for args in args_by_period.values():
                 if source.collection_targets(args) != [(int(industry), int(subcategory))]:
                     raise RuntimeError("Category selection changed; refusing broader collection")

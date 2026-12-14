@@ -69,10 +69,12 @@ ROOT = Path(__file__).resolve().parent
 PROFILE_DIR = ROOT / ".chrome-profile"
 OUT_DIR = ROOT / DEFAULT_OUTPUT_FOLDER
 
+BUYIN_HOST = "buyin.jinritemai.com"
+HOT_VIDEO_PATH = "/dashboard/inspiration-center/hot-video"
 LOGIN_URL = "https://buyin.jinritemai.com/mpa/account/login?type=24"
 
 HOT_VIDEO_URL = (
-    "https://buyin.jinritemai.com/dashboard/inspiration-center/hot-video"
+    f"https://{BUYIN_HOST}{HOT_VIDEO_PATH}"
     "?category_id={industry}&first_category_id=&level={level}&duration=&special_select="
     "&time_range_id={time_range}&sort_options={sort}&pre_universal_page_params_id="
     "&universal_page_params_id={page_id}"
@@ -83,6 +85,10 @@ DETAIL_URL = (
 )
 
 LIST_API = "/api/anchor/creative/search_videos"
+CATEGORY_API = "/api/anchor/creative/get_video_search_option"
+PERIOD_NAMES = {"3": "上1周", "4": "近1个月"}
+PERIOD_SELECTOR = "button[class*='timeSelect_item'][aria-pressed]:visible"
+LIST_FILTER_TIMEOUT_MS = 15000
 DETAIL_API = "/pc/selection/decision/pack_detail"
 
 INDUSTRIES: Dict[int, str] = {
@@ -612,24 +618,72 @@ def update_category_catalog(payload: Any) -> None:
     SUBCATEGORIES.update(children)
 
 
-def load_category_catalog(page, args, out_dir: Path) -> None:
-    with page.expect_response(lambda response: "/api/anchor/creative/get_video_search_option" in response.url,
-                              timeout=30000) as pending:
-        page.reload(wait_until="domcontentloaded", timeout=60000)
-    response = pending.value
-    payload = response.json()
-    if response.status != 200 or payload.get("code", 0) not in (0, "0"):
-        raise RuntimeError("读取类目树失败")
-    update_category_catalog(payload)
-    save_json(out_dir / "category_catalog.json", {"captured_at": datetime.now().astimezone().isoformat(),
-              "categories": pick(payload, "data", "search_options", "category")})
-    log(f"[类目] 网站当前 {len(INDUSTRIES)} 个一级类目、{sum(map(len, SUBCATEGORIES.values()))} 个二级类目")
+def is_hot_video_page(page) -> bool:
+    url = urlparse(page.url)
+    return url.hostname == BUYIN_HOST and url.path.rstrip("/") == HOT_VIDEO_PATH
+
+
+def is_buyin_login_page(page) -> bool:
+    url = urlparse(page.url)
+    host = url.hostname or ""
+    return (host == "jinritemai.com" or host.endswith(".jinritemai.com")) and bool(
+        re.search(r"passport|sso|account/login|/mpa/", url.path, re.I))
+
+
+def require_hot_video_page(page, stage: str) -> None:
+    check_risk(page)
+    if is_hot_video_page(page):
+        return
+    url = urlparse(page.url)
+    if is_buyin_login_page(page):
+        raise RuntimeError("Buyin login required")
+    raise RuntimeError(f"{stage}：未进入百应爆款视频榜单，当前页面 {url.hostname or ''}{url.path}")
+
+
+def open_hot_video_page(page, industry_id, args) -> None:
+    page.goto(HOT_VIDEO_URL.format(industry=industry_id, level=args.level,
+              time_range=args.time_range, sort=args.sort, page_id=args.page_id),
+              wait_until="domcontentloaded", timeout=60000)
+    if is_buyin_login_page(page):
+        if not wait_for_login(page, timeout_s=120):
+            raise RuntimeError("Buyin login required")
+    require_hot_video_page(page, "打开榜单")
+
+
+def load_category_catalog(page, args, out_dir: Path, industry_id=4) -> None:
+    response = []
+
+    def capture(item):
+        url = urlparse(item.url)
+        if url.hostname == BUYIN_HOST and url.path == CATEGORY_API:
+            response.append(item)
+
+    page.on("response", capture)
+    try:
+        open_hot_video_page(page, industry_id, args)
+        deadline = time.monotonic() + 30
+        while not response and time.monotonic() < deadline:
+            require_hot_video_page(page, "读取类目树")
+            page.wait_for_timeout(250)
+        if not response:
+            require_hot_video_page(page, "读取类目树")
+            raise RuntimeError("爆款视频榜单未返回类目树")
+        payload = response[-1].json()
+        if response[-1].status != 200 or payload.get("code", 0) not in (0, "0"):
+            raise RuntimeError("读取类目树失败")
+        update_category_catalog(payload)
+        save_json(out_dir / "category_catalog.json", {"captured_at": datetime.now().astimezone().isoformat(),
+                  "categories": pick(payload, "data", "search_options", "category")})
+        log(f"[类目] 网站当前 {len(INDUSTRIES)} 个一级类目、{sum(map(len, SUBCATEGORIES.values()))} 个二级类目")
+    finally:
+        page.remove_listener("response", capture)
 
 
 def list_request_matches(url: str, industry_id: int, subcategory_id: Optional[int], args) -> bool:
-    if LIST_API not in url:
+    parsed = urlparse(url)
+    if parsed.hostname != BUYIN_HOST or parsed.path != LIST_API:
         return False
-    query = parse_qs(urlparse(url).query, keep_blank_values=True)
+    query = parse_qs(parsed.query, keep_blank_values=True)
     expected = {"industry_id": str(industry_id),
                 "first_category_id": str(subcategory_id) if subcategory_id is not None else "",
                 "level": str(args.level), "time_range_id": str(args.time_range),
@@ -644,40 +698,86 @@ class CollectedProducts(list):
         self.collection = collection
 
 
+def exact_filter_text(text: str):
+    return re.compile(r"^" + re.escape(text) + r"$")
+
+
+def period_button(page, period: str, *, selected=False):
+    selector = PERIOD_SELECTOR + ("[aria-pressed='true']" if selected else "")
+    return page.locator(selector).filter(has_text=exact_filter_text(PERIOD_NAMES[period]))
+
+
+def wait_for_list_control(page, control, stage: str) -> None:
+    try:
+        control.wait_for(state="visible", timeout=LIST_FILTER_TIMEOUT_MS)
+    except PWError as exc:
+        if page.is_closed():
+            raise
+        require_hot_video_page(page, stage)
+        raise RuntimeError(f"爆款视频榜单筛选失败：{stage}") from exc
+
+
+def ensure_list_selection(page, control, selected, name: str) -> None:
+    wait_for_list_control(page, control, f"找不到{name}控件")
+    if not selected.is_visible():
+        try:
+            control.click(timeout=LIST_FILTER_TIMEOUT_MS)
+        except PWError as exc:
+            if page.is_closed():
+                raise
+            require_hot_video_page(page, f"切换{name}")
+            raise RuntimeError(f"爆款视频榜单筛选失败：无法点击{name}") from exc
+    wait_for_list_control(page, selected, f"{name}未进入选中状态")
+
+
 def select_list_filters(page, industry_id, subcategory_id, args) -> None:
-    # URL 中的类目和时间参数可能被页面默认状态覆盖，必须操作可见控件。
-    level_text = f"Lv {args.level}"
-    level = page.locator("div[class*='valueItem']").filter(has_text=re.compile(r"^" + re.escape(level_text) + r"$"))
-    level.wait_for(state="visible", timeout=15000)
-    if "valueItemAllSelected" not in (level.get_attribute("class") or ""):
-        level.click()
-    time_tabs = page.locator("div[class*='timeRan'] > div")
-    time_tab = time_tabs.nth(0 if str(args.time_range) == "3" else 1)
-    if "item_selected" not in (time_tab.get_attribute("class") or ""):
-        time_tab.click()
+    # URL 参数只是初始值，切换后还要确认页面控件的真实选中状态。
+    period = str(args.time_range)
+    selected_time = period_button(page, period, selected=True)
+    wait_for_list_control(page, page.locator(PERIOD_SELECTOR + "[aria-pressed='true']"), "统计周期尚未初始化")
+    ensure_list_selection(page, period_button(page, period), selected_time,
+                          f"统计周期「{PERIOD_NAMES[period]}」")
+
+    level_name = re.compile(r"^Lv\s*" + re.escape(str(args.level)) + r"$")
+    level = page.locator("div[class*='__valueItem___']:visible").filter(has_text=level_name)
+    selected_level = page.locator("div[class*='__valueItemAllSelected___']:visible").filter(has_text=level_name)
+    ensure_list_selection(page, level, selected_level, f"作者等级「Lv {args.level}」")
+
     sort_text = "新增结算金额" if str(args.sort) == "2" else "新增播放量"
-    sort = page.locator("div[class*='sortOptions_item']").filter(has_text=sort_text)
-    if "item_selected" not in (sort.get_attribute("class") or ""):
-        sort.click()
-    parent = page.locator("span[class*='valueItem']").filter(
-        has_text=re.compile(r"^" + re.escape(INDUSTRIES[industry_id]) + r"$"))
+    sort = page.locator("div[class*='sortOptions_item']:visible").filter(has_text=exact_filter_text(sort_text))
+    selected_sort = page.locator("div[class*='sortOptions_item_selected']:visible").filter(has_text=exact_filter_text(sort_text))
+    ensure_list_selection(page, sort, selected_sort, f"排序「{sort_text}」")
+
+    parent = page.locator("span[class*='valueItem']:visible").filter(
+        has_text=exact_filter_text(INDUSTRIES[industry_id]))
     if subcategory_id is None:
-        # 行业整体模式也要真实点击，不能仅依赖 URL。
-        parent.click()
+        wait_for_list_control(page, parent, f"找不到行业「{INDUSTRIES[industry_id]}」")
+        parent.click(timeout=LIST_FILTER_TIMEOUT_MS)
     else:
+        child_name = SUBCATEGORIES[industry_id][subcategory_id]
         child = page.locator("section[class*='childrenMenuItem']:visible").filter(
-            has_text=re.compile(r"^" + re.escape(SUBCATEGORIES[industry_id][subcategory_id]) + r"$"))
+            has_text=exact_filter_text(child_name))
         for _ in range(4):
             try:
                 parent.hover(timeout=10000)
                 child.wait_for(state="visible", timeout=4000)
-                if child.evaluate("el => { if (!el.getBoundingClientRect().width) return false; el.click(); return true; }"):
-                    return
+                if child.evaluate("""el => {
+                    if (!el.getBoundingClientRect().width) return false;
+                    if (!el.className.includes('childrenItemSelected')) el.click();
+                    return true;
+                }""", timeout=4000):
+                    break
             except PWError:
                 if page.is_closed():
                     raise
             page.wait_for_timeout(300)
-        raise RuntimeError(f"二级类目菜单未能稳定显示：{SUBCATEGORIES[industry_id][subcategory_id]}")
+        else:
+            require_hot_video_page(page, "选择二级类目")
+            raise RuntimeError(f"二级类目菜单未能稳定显示：{child_name}")
+
+    wait_for_list_control(page, selected_time, "切换类目后统计周期不匹配")
+    wait_for_list_control(page, selected_level, "切换类目后作者等级不匹配")
+    wait_for_list_control(page, selected_sort, "切换类目后排序不匹配")
 
 
 def collect_products(page, industry_id: int, args,
@@ -707,22 +807,28 @@ def collect_products(page, industry_id: int, args,
         except (ValueError, KeyError, TypeError, PWError):
             pass
 
-    page.on("response", capture)
     label = INDUSTRIES[industry_id] + (" > " + SUBCATEGORIES[industry_id][subcategory_id]
                                       if subcategory_id is not None else "")
-    log(f"[列表] {label}")
+    period = str(args.time_range)
+    log(f"[列表] {label} · {PERIOD_NAMES[period]} · Lv {args.level}")
+    previous_period = "4" if period == "3" else "3"
+    page.on("response", capture)
     try:
-        page.goto(HOT_VIDEO_URL.format(industry=industry_id, level=args.level,
-                  time_range=args.time_range, sort=args.sort, page_id=args.page_id),
-                  wait_until="domcontentloaded", timeout=60000)
-        check_risk(page)
+        # An already selected period may not initiate another list request.
+        if is_hot_video_page(page) and period_button(page, previous_period, selected=True).is_visible():
+            require_hot_video_page(page, "切换榜单筛选")
+        else:
+            open_hot_video_page(page, industry_id, args)
         select_list_filters(page, industry_id, subcategory_id, args)
         deadline = time.monotonic() + args.video_page_timeout
         while 1 not in pages and time.monotonic() < deadline and not errors:
+            if not is_hot_video_page(page):
+                require_hot_video_page(page, "等待榜单响应")
             page.wait_for_timeout(250)
         if 1 not in pages:
-            check_risk(page)
-            raise RuntimeError(f"{label} 未取得匹配类目、等级、时间、排序的成功首页响应：{errors}")
+            require_hot_video_page(page, "等待榜单响应")
+            reason = "；".join(errors) or f"等待 {args.video_page_timeout:g} 秒未返回"
+            raise RuntimeError(f"{label} · {PERIOD_NAMES[period]} · Lv {args.level} 未取得匹配首页响应：{reason}")
 
         def products_from_pages():
             products, seen = [], set()
@@ -1970,14 +2076,6 @@ def main() -> int:
                 ok = wait_for_login(page, timeout_s=1800)
                 log("登录完成，登录态已保存。" if ok else "等待登录超时。")
                 return 0 if ok else 1
-
-            page.goto(HOT_VIDEO_URL.format(
-                industry=4, level=args.level, time_range=args.time_range,
-                sort=args.sort, page_id=args.page_id),
-                wait_until="domcontentloaded", timeout=60000)
-            if not wait_for_login(page, timeout_s=120):
-                log("未检测到登录态。请先运行: python buyin_hot_video.py --login")
-                return 1
 
             load_category_catalog(page, args, out_dir)
             try:

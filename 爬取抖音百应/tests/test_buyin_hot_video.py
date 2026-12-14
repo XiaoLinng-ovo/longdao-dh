@@ -2,11 +2,13 @@ import contextlib
 import csv
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
+from urllib.parse import parse_qs, urlparse
 
 import buyin_hot_video as app
 
@@ -333,30 +335,26 @@ class SecondaryCollectionTests(unittest.TestCase):
             app.update_category_catalog(payload)
             self.assertEqual(app.collection_targets(args), [(999, 12345)])
 
-    def test_menu_rerender_retries_visible_child(self):
+
+    def test_industry_page_is_not_mistaken_for_hot_video_page(self):
         page = MagicMock()
-        level, times, sort, parent, child = [MagicMock() for _ in range(5)]
-        for locator in (level, sort, parent, child):
-            locator.filter.return_value = locator
-        level.get_attribute.return_value = "valueItemAllSelected"
-        times.nth.return_value.get_attribute.return_value = "timeSelect_item_selected"
-        sort.get_attribute.return_value = "sortOptions_item_selected"
-        page.locator.side_effect = [level, times, sort, parent, child]
-        child.evaluate.side_effect = [False, True]
-        app.select_list_filters(page, 7, 1000004471, app.parse_args([]))
-        self.assertEqual(parent.hover.call_count, 2)
-        self.assertEqual(child.evaluate.call_count, 2)
+        page.url = "https://buyin.jinritemai.com/dashboard"
+        with patch.object(app, "check_risk"):
+            with self.assertRaisesRegex(RuntimeError, "未进入百应爆款视频榜单"):
+                app.require_hot_video_page(page, "筛选")
 
     def test_list_listener_removed_after_selection_failure(self):
         page = MagicMock()
+        page.url = f"https://{app.BUYIN_HOST}{app.HOT_VIDEO_PATH}"
         with patch.object(app, "check_risk"), patch.object(app, "select_list_filters", side_effect=RuntimeError("menu failed")):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(RuntimeError, "menu failed"):
                 app.collect_products(page, 7, app.parse_args([]), 1000004471)
         page.remove_listener.assert_called_once_with("response", page.on.call_args.args[1])
 
     def test_list_waits_for_matching_success_not_default_response(self):
         args = app.parse_args(["--products", "1", "--max-scroll", "0"])
         page = MagicMock()
+        page.url = "https://buyin.jinritemai.com/dashboard/inspiration-center/hot-video"
         good = MagicMock()
         good.url = "https://buyin.jinritemai.com" + app.LIST_API + "?industry_id=7&first_category_id=1000004471&level=3&time_range_id=3&sort_id=2&sort_type=2&page=1"
         good.status = 200
@@ -368,8 +366,7 @@ class SecondaryCollectionTests(unittest.TestCase):
             capture = page.on.call_args.args[1]
             capture(wrong)
             capture(good)
-        page.goto.side_effect = navigate
-        with patch.object(app, "check_risk"), patch.object(app, "select_list_filters"):
+        with patch.object(app, "check_risk"), patch.object(app, "select_list_filters", side_effect=navigate):
             products = app.collect_products(page, 7, args, 1000004471)
         wrong.json.assert_not_called()
         self.assertEqual(products[0]["subcategory_name"], "家具")
@@ -388,6 +385,15 @@ class SecondaryCollectionTests(unittest.TestCase):
                          ("sort_id=2", "sort_id=1"), ("sort_type=2", "sort_type=1")):
             with self.subTest(field=old):
                 self.assertFalse(app.list_request_matches(url.replace(old, new), 7, 1000004471, args))
+        self.assertFalse(app.list_request_matches(url.replace(app.BUYIN_HOST, "example.test"), 7, 1000004471, args))
+
+    def test_unexpected_page_does_not_wait_for_login(self):
+        page = MagicMock()
+        page.url = "https://example.test/account/login"
+        with patch.object(app, "check_risk"), patch.object(app, "wait_for_login") as wait:
+            with self.assertRaisesRegex(RuntimeError, "未进入百应爆款视频榜单"):
+                app.open_hot_video_page(page, 7, app.parse_args([]))
+        wait.assert_not_called()
 
     def test_industry_response_can_omit_empty_subcategory_parameter(self):
         url = "https://buyin.jinritemai.com" + app.LIST_API + "?industry_id=7&level=3&time_range_id=3&sort_id=2&sort_type=2&page=1"
@@ -416,6 +422,105 @@ class SecondaryCollectionTests(unittest.TestCase):
         rows = app.build_video_rows(products, {"p": detail(1)})
         self.assertEqual([r["二级类目"] for r in rows], ["家具", "居家日用"])
         self.assertEqual([r["一级类目ID"] for r in rows], [7, 7])
+
+
+@unittest.skipUnless(os.environ.get("BUYIN_PLUGIN_TEST_CHROME"), "Set BUYIN_PLUGIN_TEST_CHROME to test with local Chrome")
+class ListFilterBrowserTests(unittest.TestCase):
+    def test_cold_start_and_period_switch_validate_fresh_list_pages(self):
+        # Mirror the visible DOM, including two unselected periods before initialization
+        # and an unrelated selected level item (不限).
+        html = """
+        <button class="timeSelect_item" data-period="4" aria-pressed="false">近1个月</button>
+        <button class="timeSelect_item" data-period="3" aria-pressed="false">上1周</button>
+        <div class="mod__valueItem___x mod__valueItemAllSelected___x">不限</div>
+        <div class="mod__valueItem___x" data-level="4" hidden>Lv 4</div>
+        <div class="mod__valueItem___x" data-level="3">Lv 3</div>
+        <div class="mod__valueItem___x" data-level="4">Lv 4</div>
+        <div class="sortOptions_item_selected">新增结算金额</div>
+        <div id="category"><span class="valueItem">家居日用</span>
+            <section class="childrenMenuItem" hidden>家具</section></div>
+        <script>
+        const selected = 'mod__valueItemAllSelected___x';
+        const child = document.querySelector('section');
+        const periods = Array.from(document.querySelectorAll('[data-period]'));
+        const levels = Array.from(document.querySelectorAll('[data-level]:not([hidden])'));
+        let period, level = '3', category = '';
+        const request = (p, l, c) => fetch('/api/anchor/creative/search_videos?' + new URLSearchParams({
+            industry_id: '7', first_category_id: c, time_range_id: p, level: l,
+            sort_id: '2', sort_type: '2', page: '1'
+        }));
+        const choosePeriod = (p) => {
+            period = p;
+            periods.forEach(button => button.setAttribute('aria-pressed', button.dataset.period === p));
+            request(period, level, category);
+        };
+        periods.forEach(button => button.onclick = () => {
+            if (!period) throw new Error('Clicked before hydration');
+            if (period !== button.dataset.period) choosePeriod(button.dataset.period);
+        });
+        const setLevel = (l) => {
+            level = l;
+            levels.forEach(item => item.classList.toggle(selected, item.dataset.level === l));
+        };
+        levels.forEach(item => item.onclick = () => {
+            setLevel(item.dataset.level);
+            request(period, level, category);
+        });
+        document.querySelector('#category').onmouseenter = () => { child.hidden = false; };
+        child.onclick = () => {
+            category = '1000004471';
+            child.classList.add('childrenItemSelected');
+            request(period, level, category);
+        };
+        fetch('/api/anchor/creative/get_video_search_option');
+        setTimeout(() => { setLevel('3'); choosePeriod('3'); }, 700);
+        </script>
+        """
+        navigations = []
+
+        def route_request(route):
+            url = urlparse(route.request.url)
+            if url.path == app.HOT_VIDEO_PATH:
+                navigations.append(url.path)
+                route.fulfill(content_type="text/html; charset=utf-8", body=html)
+            elif url.path == app.CATEGORY_API:
+                route.fulfill(json={"data": {"search_options": {"category": [
+                    {"industry": {"id": 7, "name": "家居日用"},
+                     "first_category": [{"id": 1000004471, "name": "家具"}]}
+                ]}}})
+            elif url.path == app.LIST_API:
+                query = parse_qs(url.query)
+                promotion = ":".join(query.get(key, ["-"])[0] for key in
+                                     ("time_range_id", "level", "first_category_id"))
+                route.fulfill(json={"code": 0, "data": {"has_more": False, "video_list": [
+                    {"video_basic": {"product_list": [{"promotion_id": promotion}]}}
+                ]}})
+            else:
+                route.abort()
+
+        def args(period, level):
+            return app.parse_args(["--time-range", period, "--level", level, "--products", "1",
+                                   "--max-scroll", "0", "--video-page-timeout", "3"])
+
+        with tempfile.TemporaryDirectory() as out, app.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ["BUYIN_PLUGIN_TEST_CHROME"])
+            try:
+                page = browser.new_page()
+                page.route("**/*", route_request)
+                errors = []
+                page.on("pageerror", lambda error: errors.append(error))
+                with patch.object(app, "INDUSTRIES", {}), patch.object(app, "SUBCATEGORIES", {}):
+                    app.load_category_catalog(page, args("3", "3"), Path(out), industry_id=7)
+                    self.assertTrue((Path(out) / "category_catalog.json").is_file())
+                    self.assertEqual(len(navigations), 1)
+                    for period, level, expected_navigations in [("3", "3", 2), ("4", "4", 2), ("4", "4", 3)]:
+                        with self.subTest(period=period, level=level, navigations=expected_navigations):
+                            products = app.collect_products(page, 7, args(period, level), 1000004471)
+                            self.assertEqual(products[0]["promotion_id"], f"{period}:{level}:1000004471")
+                            self.assertEqual(len(navigations), expected_navigations)
+                self.assertEqual(errors, [])
+            finally:
+                browser.close()
 
 
 class MainTests(unittest.TestCase):
