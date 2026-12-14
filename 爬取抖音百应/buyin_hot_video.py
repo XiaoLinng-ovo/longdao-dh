@@ -1198,19 +1198,22 @@ class PluginVideoDownloads:
                 position = round(duration * fraction, 3)
                 # Screenshot the visible canvas; do not read cross-origin canvas data from JavaScript.
                 player.evaluate("""async (v, {id, src, position}) => {
-                    if (!v.isConnected || v.currentSrc !== src) throw new Error('Preview changed');
+                    const checkSource = () => {
+                        if (!v.isConnected || v.currentSrc !== src || v.error) throw new Error('Preview changed');
+                    };
+                    const atTarget = () => !v.seeking && v.readyState >= 2 &&
+                        Math.abs(v.currentTime - position) <= 0.01 && v.videoWidth && v.videoHeight;
+                    checkSource();
                     v.pause();
-                    if (Math.abs(v.currentTime - position) > 0.01 || v.seeking || v.readyState < 2) {
-                        await new Promise((resolve, reject) => {
-                            const done = () => { clearTimeout(timer); resolve(); };
-                            const timer = setTimeout(() => {
-                                v.removeEventListener('seeked', done); reject(new Error('Preview seek timed out'));
-                            }, 3000);
-                            v.addEventListener('seeked', done, {once:true});
-                            v.currentTime = position;
-                        });
+                    if (!atTarget()) {
+                        v.currentTime = position;
+                        const deadline = performance.now() + 6000;
+                        while (!atTarget() && performance.now() < deadline) {
+                            await new Promise(resolve => setTimeout(resolve, 50));
+                            checkSource();
+                        }
                     }
-                    if (v.currentSrc !== src || !v.videoWidth || !v.videoHeight) throw new Error('Preview changed');
+                    if (!atTarget() || !v.paused) throw new Error('Preview seek timed out');
                     let canvas = document.getElementById(id);
                     if (!canvas) {
                         canvas = document.createElement('canvas'); canvas.id = id;
@@ -1221,6 +1224,7 @@ class PluginVideoDownloads:
                     canvas.width = canvas.height = 144;
                     canvas.getContext('2d').drawImage(v, 0, 0, 144, 144);
                 }""", {"id": canvas_id, "src": state["src"], "position": position})
+                check_risk(page)
                 screenshot = page.locator("#" + canvas_id).screenshot(timeout=2000, scale="css")
                 visible = self.media_command("ffmpeg", ["-v", "error", "-f", "image2pipe", "-i", "pipe:0",
                     "-frames:v", "1", *options], screenshot)
