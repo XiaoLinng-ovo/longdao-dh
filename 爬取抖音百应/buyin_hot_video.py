@@ -884,10 +884,14 @@ class PluginVideoDownloads:
         ids = list(dict.fromkeys(str(video["content_id"]) for video in collected))
         if not ids:
             return
-        if completed:
+        def is_missing(video_id):
+            return not re.fullmatch(r"[0-9]{10,25}", video_id) or not self.verified_file_exists(
+                self.verified / f"{video_id}.mp4")
+
+        missing = [video_id for video_id in ids if is_missing(video_id)]
+        if completed and missing:
             self.wait_with_risk_checks(page, self.final_check_delay_seconds)
-        missing = [video_id for video_id in ids if not re.fullmatch(r"[0-9]{10,25}", video_id)
-                   or not self.verified_file_exists(self.verified / f"{video_id}.mp4")]
+            missing = [video_id for video_id in missing if is_missing(video_id)]
         log(f"      [插件盘点] 商品 {product['product_id']}：已核对 MP4 {len(ids) - len(missing)}/{len(ids)}，"
             f"缺失视频 ID：{', '.join(missing) if missing else '无'}")
 

@@ -325,6 +325,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         const result = await readRun(id);
         assert.equal(result.status, 'succeeded', JSON.stringify(result));
         assert.equal(result.import_summary.pluginReady, 2, 'both products can use the same source video ID');
+        await assert.rejects(access(join(out, 'repair-attempts.jsonl')), { code: 'ENOENT' });
       } finally {
         await writeFile(join(out, 'allow-second'), '');
         await activeExecution;

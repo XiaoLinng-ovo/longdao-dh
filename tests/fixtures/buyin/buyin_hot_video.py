@@ -76,12 +76,21 @@ def fetch_product(context, product, args, page=None):
         while not (out / "allow-second").exists():
             if time.monotonic() > limit: raise RuntimeError("test fixture wait timed out")
             time.sleep(0.05)
-    return {"info": {"price": 19}, "videos": [{"id": "7690847101840456063"}], "collection": {"source_exhausted": True, "total_videos": 1}, "incomplete_first": product['product_id'] == '1', "broken": (out / 'fail-first').exists() and product['product_id'] == '1'}
+    detail = {"info": {"price": 19}, "videos": [{"id": "7690847101840456063"}], "collection": {"source_exhausted": True, "total_videos": 1}, "incomplete_first": product['product_id'] == '1', "broken": (out / 'fail-first').exists() and product['product_id'] == '1'}
+    downloads = getattr(args, 'plugin_downloads', None)
+    sample = out / 'sample.mp4'
+    if downloads is not None and sample.is_file():
+        video_id = '7690847101840456063'
+        (downloads.verified / f'{video_id}.mp4').write_bytes(sample.read_bytes())
+        if downloads.on_verified is not None:
+            downloads.on_verified(product['product_id'], video_id)
+    return detail
 
 class PluginVideoDownloads:
     def __init__(self, browser, out):
         self.verified = out / 'plugin-videos'
         self.verified.mkdir(exist_ok=True)
+        self.on_verified = None
 
     def verified_file_exists(self, path): return path.is_file()
     def close(self): pass

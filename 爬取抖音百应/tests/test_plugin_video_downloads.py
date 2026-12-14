@@ -262,6 +262,16 @@ class PluginSelectionTests(unittest.TestCase):
                 app.PluginVideoDownloads.wait_with_risk_checks(page, 10)
         page.wait_for_timeout.assert_called_once_with(1000)
 
+    def test_final_check_does_not_wait_when_all_files_are_already_verified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp))
+            (downloads.verified / f"{FIRST}.mp4").write_bytes(b"verified")
+            page = MagicMock()
+            with patch.object(app, "log") as log:
+                downloads.check_product_downloads(page, PRODUCT, [item(FIRST)], completed=True)
+            page.wait_for_timeout.assert_not_called()
+            self.assertIn("1/1", log.call_args.args[0])
+
 
 @unittest.skipUnless(os.environ.get("BUYIN_PLUGIN_TEST_CHROME"), "Set BUYIN_PLUGIN_TEST_CHROME to test with local Chrome")
 class PluginBrowserTests(unittest.TestCase):
@@ -457,6 +467,8 @@ class PluginBrowserTests(unittest.TestCase):
                 ("same-duration wrong video", [(first, wrong)], "归属证据不足"),
                 ("ambiguous candidates", [(first, right), (second, right)], "多个下载"),
                 ("matching preview", [(first, right)], None),
+                ("matching preview without seeked notification", [(first, right)], None),
+                ("preview cannot reach target timestamp", [(first, right)], "文件待核对"),
             ):
                 with self.subTest(label=label):
                     page = context.new_page()
@@ -466,6 +478,14 @@ class PluginBrowserTests(unittest.TestCase):
                                          'preload="auto" muted></video></div>')
                         card = page.locator("#card")
                         page.wait_for_function("document.querySelector('video').readyState >= 2", timeout=4000)
+                        if label == "matching preview without seeked notification":
+                            page.evaluate("""() => document.addEventListener('seeked',
+                                event => event.stopImmediatePropagation(), true)""")
+                        if label == "preview cannot reach target timestamp":
+                            card.locator("video").evaluate("""v => Object.defineProperty(v, 'currentTime', {
+                                get: () => 0, set: () => v.dispatchEvent(new Event('seeked'))
+                            })""")
+                        target.unlink(missing_ok=True)
 
                         def activate():
                             for path, sample in candidates:

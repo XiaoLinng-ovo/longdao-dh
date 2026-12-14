@@ -128,7 +128,6 @@ def main():
                 def on_verified(product_id, video_id):
                     print(json.dumps({"type": "plugin-video-ready", "productId": product_id,
                                       "videoId": video_id}), file=sys.__stdout__, flush=True)
-                downloads.on_verified = on_verified
             page.goto(source.HOT_VIDEO_URL.format(industry=industry, level=first.level,
                       time_range=first.time_range, sort=first.sort, page_id=first.page_id),
                       wait_until="domcontentloaded", timeout=60000)
@@ -160,7 +159,9 @@ def main():
                     if current is None:
                         current = {**product, "page_views": None, "likes": None, "gmv_range": None}
                     # The ranking is already saved. Reuse this tab for every detail and retry.
-                    detail = source.fetch_product(context, current, args, page=page)
+                    # Stage verified files while the cards are already on screen.
+                    period_args = SimpleNamespace(**vars(args), plugin_downloads=downloads) if downloads is not None else args
+                    detail = source.fetch_product(context, current, period_args, page=page)
                     if not source.detail_complete(detail, args.videos):
                         incomplete = detail if isinstance(detail, dict) else {}
                         info = incomplete.get("info") or {}
@@ -196,29 +197,28 @@ def main():
                 source.save_json(out / "skipped.json", sorted(skipped | {bundle["productId"]}))
                 pending.unlink(missing_ok=True)
 
-            def download_missing(product, wanted_by_period, *, repair=False):
+            def download_missing(product, wanted):
                 for period, args in args_by_period.items():
-                    missing = {vid for vid in wanted_by_period.get(period, ()) if not downloads.verified_file_exists(
+                    missing = {vid for vid in wanted if not downloads.verified_file_exists(
                         downloads.verified / f"{vid}.mp4")}
                     if not missing:
-                        continue
+                        return
                     current = next((p for p in index[period] if p["product_id"] == product["product_id"]), product)
                     source.fetch_product(context, current,
                         SimpleNamespace(**vars(args), plugin_downloads=downloads,
-                                         repair_video_ids=missing, repair_all_pages=repair), page=page)
+                                         repair_video_ids=missing), page=page)
 
-            def download_after_commit(product, bundle):
-                wanted_by_period = {period["timeRange"]: {video["视频ID"] for video in period["videos"]
-                                    if video.get("视频ID")} for period in bundle["periods"]}
-                wanted = set().union(*wanted_by_period.values())
+            def upload_after_commit(_product, bundle):
+                wanted = {video["视频ID"] for period in bundle["periods"] for video in period["videos"]
+                          if video.get("视频ID")}
                 for vid in sorted(wanted):
                     if downloads.verified_file_exists(downloads.verified / f"{vid}.mp4"):
-                        downloads.on_verified(bundle["productId"], vid)
-                download_missing(product, wanted_by_period)
+                        on_verified(bundle["productId"], vid)
 
             collect_sequence(selected, completed, collect, commit, checkpoint, skipped, skip,
-                             after_commit=download_after_commit if downloads is not None else None)
+                             after_commit=upload_after_commit if downloads is not None else None)
             if downloads is not None:
+                downloads.on_verified = on_verified  # Repair only visits products with a receipt.
                 print(json.dumps({"type": "plugin-repair-plan"}), file=sys.__stdout__, flush=True)
                 plan = json.loads(sys.stdin.readline())
                 if plan.get("type") != "plugin-repair-plan":
@@ -226,8 +226,7 @@ def main():
                 for product in selected:
                     pid = str(product["product_id"])
                     if pid in completed and plan["products"].get(pid):
-                        wanted = set(plan["products"][pid])
-                        download_missing(product, dict.fromkeys(args_by_period, wanted), repair=True)
+                        download_missing(product, set(plan["products"][pid]))
         finally:
             if downloads is not None:
                 try:
