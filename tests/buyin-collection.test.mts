@@ -6,7 +6,17 @@ import {
   nextShanghaiRun,
   normalizeBuyinCollectionConfig,
   readBuyinVideoArchiveConfig,
+  pluginBrowserEndpoint,
 } from '../apps/server/src/modules/buyin-collection.ts';
+
+test('plugin collection requires the explicit local persistent browser, never the temporary login', () => {
+  assert.throws(() => pluginBrowserEndpoint({}), /BUYIN_COLLECTOR_CDP_URL/);
+  assert.equal(pluginBrowserEndpoint({ BUYIN_COLLECTOR_CDP_URL: 'http://127.0.0.1:9222/' }), 'http://127.0.0.1:9222');
+  for (const endpoint of ['https://127.0.0.1:9222', 'http://example.com:9222', 'http://user:pass@127.0.0.1:9222', 'http://127.0.0.1:9222/path']) {
+    assert.throws(() => pluginBrowserEndpoint({ BUYIN_COLLECTOR_CDP_URL: endpoint }));
+  }
+  assert.throws(() => pluginBrowserEndpoint({ BUYIN_COLLECTOR_CDP_URL: 'http://127.0.0.1:9222', BUYIN_COLLECTOR_HEADLESS: 'true' }), /HEADLESS/);
+});
 
 test('normalizes collector configuration without accepting invalid collection limits', () => {
   const normalized = normalizeBuyinCollectionConfig({

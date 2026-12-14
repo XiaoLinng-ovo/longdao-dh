@@ -8,6 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import { HttpError, platformWorkspaceUser } from '../infrastructure/http.js';
 import { buyinRuntimePath } from '../infrastructure/project-root.js';
 import { ok } from '../types.js';
+import { pluginBrowserEndpoint, buyinPluginDownloadsEnabled } from './buyin-plugin-browser.js';
 
 type LoginState = 'starting' | 'waiting' | 'ready' | 'failed';
 type Command = { type: 'pointer'; phase: 'down' | 'move' | 'up' | 'cancel'; x: number; y: number } | { type: 'refresh' } | { type: 'challenge'; videoId: string } | { type: 'click'; x: number; y: number } | { type: 'drag'; x: number; y: number; endX: number; endY: number } | { type: 'text'; text: string };
@@ -21,11 +22,12 @@ type Session = {
 };
 
 export async function startDriver(onMessage: (message: Message) => void, onExit: () => void, site: 'buyin' | 'douyin' = 'buyin', scriptPath = join(buyinRuntimePath(), 'scripts', 'buyin-browser-login.py')): Promise<Driver> {
+  const endpoint = site === 'buyin' && buyinPluginDownloadsEnabled() ? pluginBrowserEndpoint() : undefined;
   const profile = await mkdtemp(join(tmpdir(), 'longdao-buyin-login-'));
   let child: ChildProcessWithoutNullStreams;
   try {
     child = spawn(process.env.BUYIN_COLLECTOR_PYTHON?.trim() || (process.platform === 'win32' ? 'py' : 'python3'),
-      [scriptPath, '--profile', profile, '--site', site],
+      [scriptPath, '--profile', profile, '--site', site, ...(endpoint ? ['--cdp-url', endpoint] : [])],
       { windowsHide: true, shell: false, detached: process.platform !== 'win32', env: { ...process.env, PYTHONUTF8: '1' } });
   } catch (error) {
     await rm(profile, { recursive: true, force: true });
@@ -148,7 +150,11 @@ export class BuyinBrowserLogins {
     session.opening = this.driverFactory(message => {
       if (this.sessions.get(key) !== session) return;
       if (session.state === 'failed') return;
-      if (message.type === 'endpoint' && /^http:\/\/127\.0\.0\.1:\d+$/.test(message.endpoint ?? '')) session.endpoint = message.endpoint;
+      if (message.type === 'endpoint') {
+        try {
+          session.endpoint = pluginBrowserEndpoint({ BUYIN_COLLECTOR_CDP_URL: message.endpoint });
+        } catch { /* Ignore invalid driver addresses without retaining browser output. */ }
+      }
       if (message.type === 'state' && message.status === 'waiting' && session.state !== 'ready') {
         session.state = 'waiting';
         if (typeof message.image === 'string' && message.image.length <= 2_800_000 && /^[A-Za-z0-9+/=]+$/.test(message.image)) {

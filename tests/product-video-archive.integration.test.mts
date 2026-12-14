@@ -201,6 +201,18 @@ test('product folders → real validated upload → original card playback, incr
     const pluginPlayback = await app.inject({ method: 'GET', url: pluginPreview.json().data.previewUrl,
       headers: { authorization: 'Bearer ' + session.token, range: 'bytes=0-63' } });
     assert.equal(pluginPlayback.statusCode, 206);
+
+    const previousAsset = (await query<{ id: string; bucket: string; object_key: string }>(`SELECT a.id,a.bucket,a.object_key
+      FROM video_materials v JOIN assets a ON a.id=v.asset_id WHERE v.workspace_id=$1 AND v.id=$2`, [workspaceId, freshSource.sourceId]))!.rows[0];
+    const reused = await importArchivedSourceVideo(workspaceId, userId, freshSource.sourceId, media.buffer);
+    assert.equal(reused.assetId, previousAsset.id);
+    assert.equal(reused.reused, true);
+    // Simulate a lost object while the database still references the formerly ready asset.
+    await storage.deleteObject(previousAsset.bucket, previousAsset.object_key);
+    const restored = await importArchivedSourceVideo(workspaceId, userId, freshSource.sourceId, media.buffer);
+    assert.equal(restored.materialId, freshSource.sourceId);
+    assert.notEqual(restored.assetId, previousAsset.id);
+    assert.equal(restored.reused, false);
   } finally {
     if (dysync.listening) await new Promise<void>((resolve, reject) => dysync.close(error => error ? reject(error) : resolve()));
     const objects = await query<{bucket:string;object_key:string}>('SELECT bucket,object_key FROM assets WHERE workspace_id=$1', [workspaceId]);

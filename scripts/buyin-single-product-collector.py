@@ -6,6 +6,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlparse
 
 
@@ -153,7 +154,8 @@ def main():
                     current = next((p for p in index[period] if p["product_id"] == product["product_id"]), None)
                     if current is None:
                         current = {**product, "page_views": None, "likes": None, "gmv_range": None}
-                    detail = source.fetch_product(context, current, args)
+                    # The ranking is already saved. Reuse this tab for every detail and retry.
+                    detail = source.fetch_product(context, current, args, page=page)
                     if not source.detail_complete(detail, args.videos):
                         incomplete = detail if isinstance(detail, dict) else {}
                         info = incomplete.get("info") or {}
@@ -190,6 +192,21 @@ def main():
                 pending.unlink(missing_ok=True)
 
             collect_sequence(selected, completed, collect, commit, checkpoint, skipped, skip)
+            if downloads is not None:
+                print(json.dumps({"type": "plugin-repair-plan"}), file=sys.__stdout__, flush=True)
+                plan = json.loads(sys.stdin.readline())
+                if plan.get("type") != "plugin-repair-plan":
+                    raise RuntimeError("Invalid plugin repair plan")
+                for product in selected:
+                    wanted = set(plan["products"].get(str(product["product_id"]), []))
+                    if not wanted or str(product["product_id"]) not in completed:
+                        continue
+                    for args in args_by_period.values():
+                        missing = {vid for vid in wanted if not downloads.verified_file_exists(downloads.verified / f"{vid}.mp4")}
+                        if not missing:
+                            break
+                        print(f"[plugin-repair] product={product['product_id']}; missing={len(missing)}", flush=True)
+                        source.fetch_product(context, product, SimpleNamespace(**vars(args), repair_video_ids=missing), page=page)
         finally:
             if downloads is not None:
                 try:

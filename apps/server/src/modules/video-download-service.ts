@@ -359,7 +359,7 @@ export async function importArchivedSourceVideo(workspaceId:string,userId:string
    FROM video_materials v JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id
    WHERE v.workspace_id=$1 AND v.id::text=$2 AND a.status='ready' AND a.deleted_at IS NULL AND a.byte_size>0 AND a.mime_type LIKE 'video/%'`,[workspaceId,sourceId]);
   const ready=existing.rows[0];
-  if(ready&&await storage.headObject(ready.bucket,ready.objectKey)){
+  if(ready&&await storage.checkObject(ready.bucket,ready.objectKey)){
     await ensureArchivedVideoPoster(workspaceId,sourceId,ready.assetId,buffer);
     return {materialId:ready.id,assetId:ready.assetId,reused:true};
    }

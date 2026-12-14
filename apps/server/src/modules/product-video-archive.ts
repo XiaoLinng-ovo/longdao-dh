@@ -158,6 +158,60 @@ export async function archiveCollectedPluginVideos(options: {
   return pending;
 }
 
+export async function reconcileCollectedPluginVideos(options: {
+  runId: string; workspaceId: string; userId: string; runDirectory: string;
+  onFailure: (productId: string, videoId: string, reason: string) => void;
+  isPaused: () => Promise<boolean>;
+}) {
+  const sources = await query<{ id: string; productId: string; videoId: string; bucket: string | null; objectKey: string | null }>(`
+    SELECT v.id,r.product_source_id AS "productId",v.metadata->>'sourceVideoId' AS "videoId",
+      a.bucket,a.object_key AS "objectKey"
+    FROM buyin_collection_receipts r JOIN video_materials v ON v.workspace_id=$2
+      AND v.metadata->>'collectionRunId'=r.run_id::text AND v.metadata->>'sourceProductId'=r.product_source_id
+      AND v.metadata->>'collectionFormat'='buyin-csv-v1' AND v.metadata->>'archivedAt' IS NULL
+    LEFT JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id AND a.status='ready'
+      AND a.deleted_at IS NULL AND a.byte_size>0 AND a.mime_type LIKE 'video/%'
+    WHERE r.run_id=$1 ORDER BY r.product_source_id,"videoId"`, [options.runId, options.workspaceId]);
+  const staged = archiveChild(options.runDirectory, 'plugin-videos');
+  const directory = await realpath(staged).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (directory && relative(await realpath(options.runDirectory), directory) !== 'plugin-videos') {
+    throw new Error('插件归档目录不在本次采集目录内');
+  }
+  const products: Record<string, string[]> = {};
+  let ready = 0;
+  for (const source of sources?.rows ?? []) {
+    if (await options.isPaused()) break;
+    const { id, productId, videoId, bucket, objectKey } = source;
+    if (!sourceIdPattern.test(videoId) || !/^\d{1,25}$/.test(productId)) continue;
+    try {
+      if (bucket && objectKey && await getObjectStorage().checkObject(bucket, objectKey)) {
+        ready++;
+        continue;
+      }
+      if (directory) {
+        const bytes = await fileBytes(archiveChild(directory, videoId + '.mp4')).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return undefined;
+          throw error;
+        });
+        if (bytes) {
+          await importArchivedSourceVideo(options.workspaceId, options.userId, id, bytes);
+          ready++;
+          continue;
+        }
+      }
+    } catch (error) {
+      options.onFailure(productId, videoId, error instanceof Error ? error.message : '视频归档失败');
+      continue;
+    }
+    (products[productId] ??= []).push(videoId);
+    options.onFailure(productId, videoId, '未取得核对过的 MP4');
+  }
+  return { ready, products };
+}
+
 export async function scanLocalVideos(root: string, format: LocalVideoFilenameFormat = 'id'): Promise<Map<string, string[]>> {
   const result = new Map<string, string[]>();
   const resolved = await realpath(root);

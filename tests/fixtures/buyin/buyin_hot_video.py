@@ -52,10 +52,18 @@ def collection_targets(args): return [(int(args.industries), int(args.subcategor
 def collect_products(page, industry, args, subcategory):
     return [{"product_id": str(index), "promotion_id": str(index), "name": "Product " + str(index)} for index in range(1, args.products + 1)]
 
-def fetch_product(context, product, args):
+def fetch_product(context, product, args, page=None):
+    if page is not context:
+        raise RuntimeError('Batch collector must reuse its page')
     out = Path(args.out_dir).parent
     if getattr(context, 'endpoint', None):
         (out / 'browser-endpoint.txt').write_text(context.endpoint, encoding='utf8')
+    if hasattr(args, 'repair_video_ids'):
+        with (out / 'repair-attempts.jsonl').open('a', encoding='utf8') as evidence:
+            evidence.write(json.dumps({'productId': product['product_id'], 'ids': sorted(args.repair_video_ids)}) + '\n')
+        return {}
+    if (out / 'repair-attempts-only').exists():
+        raise RuntimeError('Already committed product was collected again')
     if product["product_id"] == "2" and (out / "hold-second").exists():
         (out / "second-started").touch()
         limit = time.monotonic() + 10
@@ -63,6 +71,14 @@ def fetch_product(context, product, args):
             if time.monotonic() > limit: raise RuntimeError("test fixture wait timed out")
             time.sleep(0.05)
     return {"info": {"price": 19}, "videos": [{"id": "7690847101840456063"}], "collection": {"source_exhausted": True, "total_videos": 1}, "incomplete_first": product['product_id'] == '1', "broken": (out / 'fail-first').exists() and product['product_id'] == '1'}
+
+class PluginVideoDownloads:
+    def __init__(self, browser, out):
+        self.verified = out / 'plugin-videos'
+        self.verified.mkdir(exist_ok=True)
+
+    def verified_file_exists(self, path): return path.is_file()
+    def close(self): pass
 
 def detail_complete(detail, target):
     return not (os.environ.get('BUYIN_FIXTURE_INCOMPLETE_FIRST') == '1' and detail.get('incomplete_first'))

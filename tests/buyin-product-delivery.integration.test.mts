@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import Fastify from 'fastify';
 import { billingTestDatabase } from './billing-test-database.mts';
 import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
+import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { commitBuyinProduct, recordSkippedBuyinProduct } from '../apps/server/src/modules/buyin-product-delivery.ts';
 import { createBuyinCollectionRun, executeBuyinCollectionRun, pauseBuyinCollectionRun, recoverInterruptedBuyinCollectionRuns, resumeBuyinCollectionRun, cancelBuyinCollectionRun, dispatchDueBuyinCollectionSchedules } from '../apps/server/src/modules/buyin-collection.ts';
@@ -28,6 +29,8 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
     process.env.BUYIN_COLLECTOR_ROOT = resolve('tests/fixtures/buyin');
     process.env.BUYIN_COLLECTOR_RUNS_DIR = directory;
     process.env.BUYIN_COLLECTOR_PYTHON = 'py';
+    process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'false';
+    delete process.env.BUYIN_COLLECTOR_HEADLESS;
     delete process.env.BUYIN_COLLECTOR_CDP_URL;
     const workspace = randomUUID(), org = randomUUID();
     await query('INSERT INTO organizations(id,name) VALUES($1,$2)', [org, 'Collector tests']);
@@ -38,6 +41,11 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       return id;
     };
     const readRun = async (id: string) => (await query('SELECT * FROM buyin_collection_runs WHERE id=$1', [id]))!.rows[0];
+    const assertMetadataOnly = async (id: string) => {
+      const run = await readRun(id);
+      assert.equal(run.status, 'partial', JSON.stringify(run));
+      assert.match(run.error_message, /BUYIN_COLLECTOR_PLUGIN_DOWNLOADS/);
+    };
     const receiptCount = async (id: string) => Number((await query('SELECT count(*) FROM buyin_collection_receipts WHERE run_id=$1', [id]))!.rows[0].count);
     await t.test('both periods roll back together and replay does not duplicate progress', async () => {
       const id = await makeRun();
@@ -75,7 +83,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       assert.equal(saved!.rowCount, 1);
       await writeFile(join(out, 'allow-second'), '');
       await activeExecution;
-      assert.equal((await readRun(id)).status, 'succeeded', JSON.stringify(await readRun(id)));
+      await assertMetadataOnly(id);
       assert.equal(await receiptCount(id), 2);
       assert.deepEqual(JSON.parse(await readFile(join(out, 'committed.json'), 'utf8')), ['1', '2']);
       // Previously imported data is never removed by an incremental limited collection.
@@ -106,7 +114,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       };
       try {
         await executeBuyinCollectionRun(id);
-        assert.equal((await readRun(id)).status, 'succeeded', JSON.stringify(await readRun(id)));
+        await assertMetadataOnly(id);
         assert.equal(await readFile(join(directory, workspace, id, 'browser-endpoint.txt'), 'utf8'), 'http://127.0.0.1:45678');
         assert.equal(released, true);
         assert.equal(await receiptCount(id), 2);
@@ -126,7 +134,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       await writeFile(join(out, 'pending.json'), JSON.stringify(first));
       activeExecution = executeBuyinCollectionRun(id);
       await activeExecution;
-      assert.equal((await readRun(id)).status, 'succeeded');
+      await assertMetadataOnly(id);
       assert.equal(await receiptCount(id), 2);
       assert.equal((await readRun(id)).import_summary.committedProducts, 2);
     });
@@ -148,7 +156,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       await resumeBuyinCollectionRun(workspace, id);
       activeExecution = executeBuyinCollectionRun(id);
       await activeExecution;
-      assert.equal((await readRun(id)).status, 'succeeded');
+      await assertMetadataOnly(id);
       assert.equal(await receiptCount(id), 2);
       assert.deepEqual(JSON.parse(await readFile(join(out, 'committed.json'), 'utf8')), ['1', '2']);
     });
@@ -208,7 +216,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         process.env.BUYIN_RUNTIME_ROOT = runtime;
         process.env.BUYIN_COLLECTOR_ROOT = './source';
         await executeBuyinCollectionRun(id);
-        assert.equal((await readRun(id)).status, 'succeeded', JSON.stringify(await readRun(id)));
+        await assertMetadataOnly(id);
         assert.equal(await receiptCount(id), 2);
       } finally {
         delete process.env.BUYIN_RUNTIME_ROOT;
@@ -271,6 +279,58 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.equal(run.import_summary.skippedCount, 1);
         assert.equal(await receiptCount(id), 0);
       } finally { delete process.env.BUYIN_FIXTURE_INCOMPLETE_FIRST; }
+    });
+    await t.test('plugin resume counts existing media and requests only genuinely missing IDs', async (t) => {
+      const pluginConfig = { ...config, productsPerTarget: 1, videosPerProduct: 3 };
+      const id = await makeRun('running', pluginConfig);
+      const productId = '567890';
+      const [readyId, missingId, unavailableId] = ['7690847101840456063', '7690847101840456064', '7690847101840456065'];
+      const data = bundle(productId);
+      for (const period of data.periods) {
+        period.totalVideos = 3;
+        period.videos = [readyId, missingId, unavailableId].map(videoId => ({ ...period.videos[0], '视频ID': videoId }));
+      }
+      await commitBuyinProduct(id, workspace, pluginConfig, data);
+      const before = (await query('SELECT * FROM buyin_collection_receipts WHERE run_id=$1', [id]))!.rows;
+      for (const [videoId, key] of [[readyId, 'exists'], [unavailableId, 'denied']]) {
+        await query(`WITH a AS (INSERT INTO assets(workspace_id,bucket,object_key,asset_type,mime_type,byte_size,status)
+          VALUES($1,'fixture',$2,'video','video/mp4',123,'ready') RETURNING id)
+          UPDATE video_materials SET asset_id=a.id FROM a WHERE workspace_id=$1
+          AND metadata->>'sourceProductId'=$3 AND metadata->>'sourceVideoId'=$4`, [workspace, `${id}/${key}`, productId, videoId]);
+      }
+      const storage = t.mock.method(getObjectStorage(), 'checkObject', async (_bucket: string, key: string) => {
+        if (key.endsWith('/exists')) return true;
+        throw new Error('Fixture storage access denied');
+      });
+      const out = join(directory, workspace, id);
+      await mkdir(out, { recursive: true });
+      const selected = [{ product_id: productId, promotion_id: productId }];
+      await writeFile(join(out, 'index.json'), JSON.stringify(Object.fromEntries(config.timeRanges.map(period => [period, selected]))));
+      await writeFile(join(out, 'committed.json'), JSON.stringify([productId]));
+      await writeFile(join(out, 'repair-attempts-only'), '');
+      await query("UPDATE buyin_collection_runs SET status='paused',output_directory=$2 WHERE id=$1", [id, out]);
+      const actorId = randomUUID();
+      await query('INSERT INTO users(id,email,display_name,password_hash) VALUES($1,$2,$3,$4)', [actorId, actorId + '@test.invalid', 'Plugin operator', 'test']);
+      process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'true';
+      process.env.BUYIN_COLLECTOR_VIDEO_ARCHIVE_CONFIRMED_RIGHTS = 'true';
+      process.env.BUYIN_COLLECTOR_CDP_URL = 'http://127.0.0.1:1'; // The offline fixture does not connect to Chrome.
+      try {
+        await resumeBuyinCollectionRun(workspace, id, actorId);
+        await executeBuyinCollectionRun(id);
+        const result = await readRun(id);
+        assert.equal(result.status, 'partial', result.error_message);
+        assert.equal(result.import_summary.committedVideos, 3);
+        assert.equal(result.import_summary.pluginReady, 1);
+        assert.match(result.error_message, /2 条商品视频/);
+        assert.match(result.log_excerpt, /Fixture storage access denied/);
+        assert.deepEqual((await query('SELECT * FROM buyin_collection_receipts WHERE run_id=$1', [id]))!.rows, before);
+        const attempts = (await readFile(join(out, 'repair-attempts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        assert.deepEqual(attempts, config.timeRanges.map(() => ({ productId, ids: [missingId] })));
+      } finally {
+        storage.mock.restore();
+        process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'false';
+        delete process.env.BUYIN_COLLECTOR_CDP_URL;
+      }
     });
     await t.test('startup pauses interrupted runs and legacy runs cannot resume', async () => {
       const legacy = { ...config, industries: '4,7,13', subcategories: 'all', deliveryMode: undefined };

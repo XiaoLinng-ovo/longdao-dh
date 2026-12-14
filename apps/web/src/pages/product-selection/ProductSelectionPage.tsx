@@ -68,7 +68,8 @@ function collectionProgressLabel(overview: BuyinCollectionOverview | undefined) 
   const run = overview?.latestRun;
   if (!run || run.config.deliveryMode !== 'per-product-v1') return '';
   const skipped = Number(run.importSummary?.skippedCount ?? 0);
-  return `已入库 ${Number(run.importSummary?.committedProducts ?? 0)}/${run.config.productsPerTarget} 条商品 · ${Number(run.importSummary?.committedVideos ?? 0)} 条视频${skipped ? ` · 已跳过 ${skipped} 条商品` : ''}`;
+  const playable = run.importSummary?.pluginReady;
+  return `已入库 ${Number(run.importSummary?.committedProducts ?? 0)}/${run.config.productsPerTarget} 条商品 · ${Number(run.importSummary?.committedVideos ?? 0)} 条视频资料${typeof playable === 'number' ? ` · ${playable} 条原视频已入库` : ''}${skipped ? ` · 已跳过 ${skipped} 条商品` : ''}`;
 }
 
 export interface ProductSelectionPageProps {

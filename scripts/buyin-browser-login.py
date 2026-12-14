@@ -1,4 +1,4 @@
-"""Private stdio bridge for a short-lived, isolated Buyin login browser."""
+"""Private login bridge; plugin mode attaches to the collector's persistent Chrome."""
 import argparse
 import asyncio
 import base64
@@ -126,7 +126,15 @@ async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", required=True)
     parser.add_argument("--site", choices=("buyin", "douyin"), default="buyin")
+    parser.add_argument("--cdp-url")
     args = parser.parse_args()
+    if args.cdp_url:
+        endpoint = urlparse(args.cdp_url)
+        if (args.site != "buyin" or endpoint.scheme != "http" or
+                endpoint.hostname not in ("localhost", "127.0.0.1", "::1") or
+                endpoint.username or endpoint.password or endpoint.path not in ("", "/") or
+                endpoint.query or endpoint.fragment):
+            raise ValueError("Invalid local plugin browser endpoint")
     login_url = LOGIN_URL if args.site == "buyin" else DOUYIN_LOGIN_URL
     queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -143,20 +151,30 @@ async def main():
     import threading
     threading.Thread(target=read_commands, daemon=True).start()
     async with async_playwright() as pw:
-        context = await pw.chromium.launch_persistent_context(
-            args.profile, channel="chrome", headless=True,
-            viewport={"width": WIDTH, "height": HEIGHT},
-            args=["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--disable-popup-blocking"],
-        )
+        if args.cdp_url:
+            browser = await pw.chromium.connect_over_cdp(args.cdp_url)
+            context = browser.contexts[0]
+        else:
+            context = await pw.chromium.launch_persistent_context(
+                args.profile, channel="chrome", headless=True,
+                viewport={"width": WIDTH, "height": HEIGHT},
+                args=["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--disable-popup-blocking"],
+            )
         try:
-            port_file = Path(args.profile) / "DevToolsActivePort"
-            port = int(port_file.read_text().splitlines()[0])
-            emit({"type": "endpoint", "endpoint": f"http://127.0.0.1:{port}"})
-            page = context.pages[0] if context.pages else await context.new_page()
+            if args.cdp_url:
+                endpoint = args.cdp_url
+                page = await context.new_page()
+                await page.set_viewport_size({"width": WIDTH, "height": HEIGHT})
+            else:
+                port_file = Path(args.profile) / "DevToolsActivePort"
+                port = int(port_file.read_text().splitlines()[0])
+                endpoint = f"http://127.0.0.1:{port}"
+                page = context.pages[0] if context.pages else await context.new_page()
+            emit({"type": "endpoint", "endpoint": endpoint})
             pointer = RemotePointer(page)
             page.on("dialog", lambda dialog: dialog.dismiss())
             try:
-                await page.goto(login_url, wait_until="domcontentloaded", timeout=60000)
+                await page.goto(VERIFY_URL if args.cdp_url else login_url, wait_until="domcontentloaded", timeout=60000)
             except Exception:
                 emit({"type": "error", "code": "BUYIN_LOGIN_PAGE_UNAVAILABLE"})
                 return
@@ -312,7 +330,11 @@ async def main():
                     await pointer.release()
                 except Exception:
                     pass
-            await context.close()
+            if args.cdp_url:
+                if 'page' in locals() and not page.is_closed():
+                    await page.close()
+            else:
+                await context.close()
 
 
 if __name__ == "__main__":

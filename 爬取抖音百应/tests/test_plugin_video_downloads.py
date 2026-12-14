@@ -24,6 +24,98 @@ def payload(items):
 
 
 class PluginSelectionTests(unittest.TestCase):
+    def test_shared_detail_page_removes_listener_without_closing(self):
+        context, page = MagicMock(), MagicMock()
+        args = SimpleNamespace(videos=20)
+        with patch.object(app, 'check_risk'), patch.object(app, 'human_delay'), patch.object(
+                app, 'wait_for_text'), patch.object(app, 'click_tab_with_retry', return_value=False), patch.object(
+                app, 'read_detail_header', return_value={}), patch.object(app, 'collect_video_pages', return_value={}):
+            for product_id in ('1', '2'):
+                app.fetch_product(context, {'product_id': product_id, 'promotion_id': product_id}, args, page=page)
+        context.new_page.assert_not_called()
+        page.close.assert_not_called()
+        self.assertEqual(page.goto.call_count, 2)
+        self.assertEqual(page.remove_listener.call_args_list, page.on.call_args_list)
+
+    def test_cross_frame_id_download_continues_after_timeout_and_rejects_late_guid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=0.01)
+            page = MagicMock(url='https://example.test/detail')
+            page.context.new_cdp_session.return_value.send.return_value = {'frameTree': {'frame': {'id': 'main'}}}
+            target = downloads.verified / f'{SECOND}.mp4'
+            old_guid = '00000000-0000-0000-0000-000000000001'
+            new_guid = '00000000-0000-0000-0000-000000000002'
+            with patch.object(app, 'check_risk'):
+                with self.assertRaisesRegex(ValueError, '完整 Chrome 下载事件'):
+                    downloads.capture_download(page, FIRST, target, lambda: downloads.on_download_start({
+                        'guid': old_guid, 'frameId': 'main', 'suggestedFilename': 'download.mp4'}))
+                downloads.timeout = 1.5
+
+                def activate():
+                    (downloads.inbox / old_guid).write_bytes(b'late first video')
+                    downloads.on_download_progress({'guid': old_guid, 'state': 'completed', 'receivedBytes': 16})
+                    (downloads.inbox / new_guid).write_bytes(b'second video')
+                    downloads.on_download_start({'guid': new_guid, 'frameId': 'extension',
+                                                'suggestedFilename': f'{SECOND}_title.mp4'})
+                    downloads.on_download_progress({'guid': new_guid, 'state': 'completed', 'receivedBytes': 12})
+
+                downloads.capture_download(page, SECOND, target, activate)
+            self.assertEqual(target.read_bytes(), b'second video')
+            self.assertTrue((downloads.inbox / old_guid).exists())
+            self.assertEqual(downloads.session.on.call_count, 2)
+
+    def test_generic_late_download_requires_preview_after_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=0.01)
+            page = MagicMock(url='https://example.test/detail')
+            page.context.new_cdp_session.return_value.send.return_value = {'frameTree': {'frame': {'id': 'main'}}}
+            target = downloads.verified / f'{SECOND}.mp4'
+            guid = '00000000-0000-0000-0000-000000000003'
+            with patch.object(app, 'check_risk'):
+                with self.assertRaises(ValueError):
+                    downloads.capture_download(page, FIRST, target, lambda: None)
+                downloads.timeout = 1.5
+
+                def activate():
+                    (downloads.inbox / guid).write_bytes(b'late')
+                    downloads.on_download_start({'guid': guid, 'frameId': 'main', 'suggestedFilename': 'download.mp4'})
+                    downloads.on_download_progress({'guid': guid, 'state': 'completed', 'receivedBytes': 4})
+
+                with self.assertRaisesRegex(ValueError, '无法确认'):
+                    downloads.capture_download(page, SECOND, target, activate, lambda _: False)
+            self.assertFalse(target.exists())
+
+    def test_duplicate_title_evidence_must_be_unique(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp))
+            page = MagicMock(url=app.DETAIL_URL.format(pid=PRODUCT['promotion_id']))
+            first = {**item(FIRST), 'content_title': 'Same', 'author_name': 'Author',
+                     'publish_time': 1794073243, 'format_sales': '100+', 'format_sales_amount': '500+'}
+            second = {**first, 'content_id': SECOND, 'format_sales': '200+'}
+            with patch.object(app, 'check_risk'), patch.object(downloads, 'download') as download, patch.object(downloads, 'wait_with_risk_checks'):
+                downloads.download_page(page, [first, second], {FIRST}, PRODUCT)
+                self.assertEqual(download.call_count, 1)
+                self.assertEqual(download.call_args.kwargs['evidence'], first)
+                download.reset_mock()
+                second['format_sales'] = first['format_sales']
+                downloads.download_page(page, [first, second], {FIRST}, PRODUCT)
+                download.assert_not_called()
+
+    def test_tab_click_requires_selected_state(self):
+        page = MagicMock()
+        tab = page.get_by_role.return_value
+        tab.count.return_value = 1
+        tab.get_attribute.side_effect = ["false", "true"]
+        self.assertTrue(app.click_tab_with_retry(page, "带货内容", tries=1))
+        tab.click.assert_called_once()
+
+    def test_tab_click_does_not_report_success_when_selection_did_not_change(self):
+        page = MagicMock()
+        tab = page.get_by_role.return_value
+        tab.count.return_value = 1
+        tab.get_attribute.return_value = "false"
+        self.assertFalse(app.click_tab_with_retry(page, "带货内容", tries=1))
+
     def test_select_before_paging_and_respect_the_existing_limit(self):
         first, second = payload([item(FIRST)]), payload([item(SECOND), item(THIRD)])
         payloads, pages = [first], {1: {"total": 3, "payload": first}}
@@ -51,6 +143,40 @@ class PluginSelectionTests(unittest.TestCase):
         downloads.check_product_downloads.assert_called_once_with(
             page, PRODUCT, [item(FIRST), item(SECOND)], completed=True)
         self.assertEqual(result["pages"], [1, 2])
+
+    def test_twenty_videos_download_across_pages_in_the_same_tab(self):
+        ids = [f"76000000000000000{i:02d}" for i in range(23)]
+        page, button = MagicMock(), MagicMock()
+        page.url = app.DETAIL_URL.format(pid=PRODUCT["promotion_id"])
+        button.get_attribute.return_value = ""
+        button.locator.return_value.count.return_value = 0
+        data = [payload([item(video_id) for video_id in ids[index:index + 8]]) for index in (0, 8, 16)]
+        current = [data[0]]
+        pages = {1: {"total": len(ids), "payload": data[0]}}
+
+        def flip(**_):
+            next_payload = data[len(pages)]
+            current.append(next_payload)
+            pages[len(current)] = {"total": len(ids), "payload": next_payload}
+
+        button.click.side_effect = flip
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp))
+            args = SimpleNamespace(videos=20, plugin_downloads=downloads, video_scroll=0,
+                                   video_page_timeout=1, level="3", time_range="3", sort="2", page_id="fixture")
+
+            def archive(tab, video_id, _title, target):
+                self.assertIs(tab, page)
+                target.write_bytes(video_id.encode())
+
+            with patch.object(app, "human_delay"), patch.object(app, "video_next_button", return_value=button), \
+                    patch.object(app, "check_risk"), patch.object(downloads, "wait_with_risk_checks"), \
+                    patch.object(downloads, "download", side_effect=archive) as download:
+                result = app.collect_video_pages(page, current, pages, args, PRODUCT)
+            self.assertEqual(result["pages"], [1, 2, 3])
+            self.assertEqual([call.args[1] for call in download.call_args_list], ids[:20])
+            self.assertEqual(sorted(file.stem for file in downloads.verified.iterdir()), ids[:20])
+            page.close.assert_not_called()
 
     def test_confirmed_downloads_are_spaced_and_existing_files_are_not_clicked_again(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -110,8 +236,16 @@ class PluginBrowserTests(unittest.TestCase):
                     time.sleep(0.1)
                 port = int(port_file.read_text(encoding="ascii").splitlines()[0])
                 browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
-                self.check_downloads(browser, root)
-                self.check_background_downloads(browser, root)
+                for label, check in (
+                    ("card downloads", self.check_downloads),
+                    ("delayed hover popup", self.check_hover_popup),
+                    ("unrelated downloads", self.check_unrelated_downloads),
+                    ("background downloads", self.check_background_downloads),
+                ):
+                    with self.subTest(label=label):
+                        case_root = root / label
+                        case_root.mkdir()
+                        check(browser, case_root)
             finally:
                 context.close()
 
@@ -174,11 +308,66 @@ class PluginBrowserTests(unittest.TestCase):
             with self.assertRaises(app.RiskControl):
                 downloads.download_page(page, items, {THIRD}, PRODUCT)
             self.assertEqual(page.evaluate("window.clicks.length"), 3)
-            self.check_unrelated_downloads(browser, downloads)
         finally:
             downloads.close()
 
-    def check_unrelated_downloads(self, browser, downloads):
+    def check_hover_popup(self, browser, root):
+        page = browser.contexts[0].new_page()
+        downloads = app.PluginVideoDownloads(browser, root, timeout=1.5)
+        target = downloads.verified / "hover-popup.mp4"
+        try:
+            page.set_content(f"""
+              <style>
+                .card {{ width: 300px; margin: 80px; }}
+                .card video {{ width: 120px; height: 160px; }}
+                .popup {{ position: fixed; z-index: 2; }}
+                .popup video {{ display: block; width: 200px; height: 240px; }}
+                .popup button {{ position: absolute; top: 12px; right: 12px; }}
+              </style>
+              <button onclick="window.clicks.push('batch')">批量下载</button>
+              <section id="rc-tabs-7-panel-content"><div class="aurora-spin-nested-loading"><div><div><div>
+                <div class="card" data-video-id="{FIRST}"><p>Same title</p>
+                  <video onmouseenter="reveal(this)"></video>
+                </div>
+              </div></div></div></div></section>
+              <script>
+                window.clicks = [];
+                window.popupId = '{SECOND}';
+                function reveal(preview) {{
+                  const box = preview.getBoundingClientRect();
+                  setTimeout(() => {{
+                    const popup = document.createElement('div');
+                    popup.className = 'popup';
+                    popup.dataset.videoId = window.popupId;
+                    popup.style.cssText = `left:${{box.left}}px;top:${{box.top}}px`;
+                    popup.innerHTML = '<video></video><button class="dts-video-card-download">↓</button><p>Same title</p>';
+                    popup.querySelector('button').onclick = () => {{
+                      window.clicks.push(popup.dataset.videoId);
+                      const a = document.createElement('a');
+                      a.href = URL.createObjectURL(new Blob([popup.dataset.videoId], {{type: 'video/mp4'}}));
+                      a.download = popup.dataset.videoId + '.mp4';
+                      a.click();
+                    }};
+                    document.body.append(popup);
+                  }}, 3000);
+                }}
+              </script>""")
+            downloads.interaction_grace_ms = 4000
+            with self.assertRaisesRegex(ValueError, "未找到属于目标视频"):
+                downloads.download(page, FIRST, "Same title", target)
+            self.assertEqual(page.evaluate("window.clicks"), [])
+            self.assertFalse(target.exists())
+            page.mouse.move(0, 0)
+            page.evaluate("id => { document.querySelector('.popup').remove(); window.popupId = id; }", FIRST)
+            downloads.download(page, FIRST, "Same title", target)
+            self.assertEqual(page.evaluate("window.clicks"), [FIRST])
+            self.assertEqual(target.read_text(), FIRST)
+        finally:
+            page.close()
+            downloads.close()
+
+    def check_unrelated_downloads(self, browser, root):
+        downloads = app.PluginVideoDownloads(browser, root, timeout=1.5)
         context = browser.contexts[0]
         target_page, unrelated_page = context.new_page(), context.new_page()
         target = downloads.verified / f"{THIRD}.mp4"
@@ -204,6 +393,7 @@ class PluginBrowserTests(unittest.TestCase):
         finally:
             target_page.close()
             unrelated_page.close()
+            downloads.close()
 
     def check_background_downloads(self, browser, root):
         # The download inbox is simulated; Chromium plays and seeks real MP4 frames.

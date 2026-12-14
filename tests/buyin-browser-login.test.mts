@@ -3,6 +3,26 @@ import { test } from 'node:test';
 import { resolve } from 'node:path';
 import { BuyinBrowserLogins, startDriver } from '../apps/server/src/modules/buyin-browser-login.ts';
 
+test('shared plugin browser accepts loopback hostnames without exposing the address', async () => {
+  let emit!: (message: any) => void;
+  const manager = new BuyinBrowserLogins(async onMessage => {
+    emit = onMessage;
+    return { send() {}, async close() {} };
+  });
+  try {
+    await manager.start('shared', 'tester');
+    await new Promise(resolve => setImmediate(resolve));
+    emit({ type: 'endpoint', endpoint: 'http://localhost:9222' });
+    emit({ type: 'state', status: 'ready' });
+    const view = await manager.get('shared', 'tester');
+    assert.equal(view.status, 'ready');
+    assert.equal('endpoint' in view, false);
+    const lease = manager.acquire('shared', 'tester');
+    assert.equal(lease.endpoint, 'http://localhost:9222');
+    lease.release();
+  } finally { await manager.close(); }
+});
+
 test('driver exit preserves the safe reason emitted before shutdown', async () => {
   let emit!: (message: any) => void;
   let exit!: () => void;
