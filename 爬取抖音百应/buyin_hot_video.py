@@ -832,6 +832,7 @@ class PluginVideoDownloads:
         self.observed_guids = set()
         self.capture = None
         self.requires_preview = False
+        self.on_verified = None
         for directory in (self.inbox, self.verified):
             directory.mkdir(exist_ok=True)
             if directory.is_symlink() or directory.resolve().parent != out_dir.resolve():
@@ -903,22 +904,40 @@ class PluginVideoDownloads:
             log(f"      [插件下载] {product_id} 商品页面与采集记录不一致，本页只采集元数据")
             return
         titles = [str(item.get("content_title") or "").strip() for item in items]
+        candidates = []
+        check_risk(page)
         for item, title in zip(items, titles):
             video_id = str(item.get("content_id") or "")
             if video_id not in wanted_ids or not re.fullmatch(r"[0-9]{10,25}", video_id):
                 continue
+            target = self.verified / f"{video_id}.mp4"
+            if self.verified_file_exists(target):
+                continue
+            evidence = None
+            if title and titles.count(title) > 1:
+                keys = ("content_title", "author_name", "publish_time", "format_sales", "format_sales_amount")
+                signature = tuple(item.get(key) for key in keys)
+                if any(not value for value in signature) or sum(
+                        tuple(entry.get(key) for key in keys) == signature for entry in items) != 1:
+                    log(f"      [插件下载] {product_id}/{video_id} 重复标题缺少唯一证据，未点击")
+                    continue
+                evidence = item
+            try:
+                card = self.card_for_video(page, video_id, title, evidence)
+                box = card.bounding_box(timeout=1000) if card.count() == 1 else None
+                if box is None:
+                    raise ValueError(self.card_match_diagnostic(page, card, video_id, title))
+            except (ValueError, PWTimeoutError) as exc:
+                log(f"      [插件下载] {product_id}/{video_id} 无法识别卡片，未点击：{exc}")
+                continue
+            candidates.append((box, video_id, title, evidence))
+
+        for _, video_id, title, evidence in self.in_visual_order(candidates):
             check_risk(page)
             target = self.verified / f"{video_id}.mp4"
             try:
-                if self.verified_file_exists(target):
-                    continue
-                if title and titles.count(title) > 1:
-                    keys = ("content_title", "author_name", "publish_time", "format_sales", "format_sales_amount")
-                    signature = tuple(item.get(key) for key in keys)
-                    if any(not value for value in signature) or sum(
-                            tuple(entry.get(key) for key in keys) == signature for entry in items) != 1:
-                        raise ValueError("重复标题的视频缺少唯一的作者、日期与销售指标，未点击")
-                    self.download(page, video_id, title, target, evidence=item)
+                if evidence is not None:
+                    self.download(page, video_id, title, target, evidence=evidence)
                 else:
                     self.download(page, video_id, title, target)
             except (OSError, ValueError, PWTimeoutError) as exc:
@@ -926,9 +945,21 @@ class PluginVideoDownloads:
                 log(f"      [插件下载] {product_id}/{video_id} 未取得可归档文件：{exc}")
             else:
                 log(f"      [插件下载] {product_id}/{video_id} 已按卡片和下载事件核对")
+                if self.on_verified is not None:
+                    self.on_verified(product_id, video_id)
                 self.wait_with_risk_checks(page, self.download_interval_seconds)
 
-    def download(self, page, video_id, title, target, evidence=None):
+    @staticmethod
+    def in_visual_order(candidates):
+        rows = []
+        for entry in sorted(candidates, key=lambda entry: entry[0]["y"]):
+            box = entry[0]
+            if not rows or box["y"] - rows[-1][0][0]["y"] > max(6, min(box["height"], rows[-1][0][0]["height"]) / 3):
+                rows.append([])
+            rows[-1].append(entry)
+        return [entry for row in rows for entry in sorted(row, key=lambda entry: entry[0]["x"])]
+
+    def card_for_video(self, page, video_id, title, evidence=None):
         panel = page.locator(self.panel_selector)
         cards = panel.locator(self.card_selector)
         identity = f'[data-video-id="{video_id}"], [data-content-id="{video_id}"]'
@@ -940,9 +971,14 @@ class PluginVideoDownloads:
                 date = datetime.fromtimestamp(int(evidence["publish_time"])).strftime("%m/%d")
                 for value in (evidence["author_name"], date, evidence["format_sales"], evidence["format_sales_amount"]):
                     card = card.filter(has=page.get_by_text(str(value), exact=True))
-        if card.count() != 1:
-            if os.environ.get("BUYIN_PLUGIN_DIAGNOSTICS") == "1":
-                evidence = panel.evaluate_all("""panels => panels.slice(0, 2).map(panel => ({
+        return card
+
+    def card_match_diagnostic(self, page, card, video_id, title):
+        panel = page.locator(self.panel_selector)
+        cards = panel.locator(self.card_selector)
+        identity = f'[data-video-id="{video_id}"], [data-content-id="{video_id}"]'
+        if os.environ.get("BUYIN_PLUGIN_DIAGNOSTICS") == "1":
+            evidence = panel.evaluate_all("""panels => panels.slice(0, 2).map(panel => ({
                     text: (panel.innerText || '').slice(0, 12000),
                     nodes: Array.from(panel.querySelectorAll('div,p,a,video,img,button'))
                         .slice(0, 250).map(el => ({tag: el.tagName, cls: el.className,
@@ -951,23 +987,30 @@ class PluginVideoDownloads:
                             videoId: el.getAttribute('data-video-id'),
                             contentId: el.getAttribute('data-content-id')}))
                 }))""")
-                save_json(self.inbox.parent / f"card-diagnostic-{video_id}.json",
-                          {"videoId": video_id, "title": title, "panels": evidence})
-            # Keep the click refusal conservative, but expose enough page-state evidence
-            # to distinguish a changed DOM selector from a duplicate/ambiguous result.
-            panel_count = panel.count()
-            card_count = cards.count()
-            identity_count = page.locator(identity).count()
-            title_count = 0
-            if title:
-                title_count = page.get_by_title(title, exact=True).count() + page.get_by_text(title, exact=True).count()
-            raise ValueError(
-                f"无法唯一匹配视频卡片，未点击（panel={panel_count}, visibleCards={card_count}, "
-                f"idMatches={identity_count}, titleMatches={title_count}, cardMatches={card.count()}）"
-            )
-        # Keep the hover-only arrow clear of page overlays near viewport edges.
-        card.evaluate("element => element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'})",
-                      timeout=2500 + self.interaction_grace_ms)
+            save_json(self.inbox.parent / f"card-diagnostic-{video_id}.json",
+                      {"videoId": video_id, "title": title, "panels": evidence})
+        title_count = (page.get_by_title(title, exact=True).count() + page.get_by_text(title, exact=True).count()) if title else 0
+        return (f"无法唯一匹配视频卡片（panel={panel.count()}, visibleCards={cards.count()}, "
+                f"idMatches={page.locator(identity).count()}, titleMatches={title_count}, cardMatches={card.count()}）")
+
+    def download(self, page, video_id, title, target, evidence=None):
+        card = self.card_for_video(page, video_id, title, evidence)
+        if card.count() != 1:
+            raise ValueError(self.card_match_diagnostic(page, card, video_id, title))
+        card.evaluate("""el => {
+            const r = el.getBoundingClientRect();
+            // Leave cards already in view alone except when a sticky header covers their controls.
+            const topNode = document.elementFromPoint(r.left + r.width / 2, r.top + 8);
+            if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth ||
+                (topNode && !el.contains(topNode))) {
+                el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+                const top = el.getBoundingClientRect().top;
+                const node = document.elementFromPoint(el.getBoundingClientRect().left + r.width / 2, top + 8);
+                if (node && !el.contains(node) && top < 96) {
+                    el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+                }
+            }
+        }""", timeout=2500 + self.interaction_grace_ms)
         button, preview = self.wait_for_download_button(page, card, video_id, title, evidence)
         try:
             self.capture_download(page, video_id, target,
@@ -1118,12 +1161,6 @@ class PluginVideoDownloads:
         check_risk(page)
         player = popup_player or card.locator("video:visible")
         if popup_player is None:
-            if player.count() != 1:
-                card.hover(timeout=1500)
-                for image in card.locator("img:visible").all()[:4]:
-                    image.hover(timeout=1500)
-                    if player.count() == 1:
-                        break
             try:
                 player.wait_for(state="visible", timeout=2000)
             except PWTimeoutError:
@@ -1342,7 +1379,7 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
         if contiguous and total is not None and count >= total:
             exhausted = True
             break
-        if repair_ids is None and count >= args.videos:
+        if (repair_ids is None or not getattr(args, "repair_all_pages", True)) and count >= args.videos:
             break
         if not contiguous:
             reason = "未收到有效的视频首页响应"
@@ -1352,7 +1389,7 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
         for _ in range(args.video_scroll):
             if button is not None:
                 break
-            human_wheel_scroll(page, 1)
+            page.evaluate("() => window.scrollBy(0, Math.max(200, innerHeight * 0.7))")
             page.wait_for_timeout(500)
             check_risk(page)
             button = video_next_button(page)
@@ -1945,13 +1982,6 @@ def main() -> int:
                 return 1
             log(f"[任务] {len(targets)} 个类目，每类最多 {args.products} 个商品，每商品最多 {args.videos} 个视频")
 
-            # 拟人化预热
-            size = page.evaluate("() => ({w: innerWidth, h: innerHeight})") or {"w": 1440, "h": 900}
-            for _ in range(random.randint(3, 6)):
-                page.mouse.move(random.uniform(80, max(200, size["w"] - 80)),
-                                random.uniform(120, max(240, size["h"] - 120)),
-                                steps=random.randint(8, 22))
-                human_delay(0.5, 0.3)
             check_risk(page)
             human_delay(1.5, 0.8)
 

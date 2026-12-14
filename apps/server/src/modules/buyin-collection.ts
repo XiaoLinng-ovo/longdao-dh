@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { buyinCollectorRoot, buyinRuntimePath } from '../infrastructure/project-root.js';
 import { createInterface } from 'node:readline';
 import { requireBuyinCategory } from './buyin-categories.js';
-import { commitBuyinProduct, recordSkippedBuyinProduct, type ProductBundle } from './buyin-product-delivery.js';
+import { commitBuyinProduct, recordSkippedBuyinProduct } from './buyin-product-delivery.js';
 import { archiveCollectedPluginVideos, reconcileCollectedPluginVideos } from './product-video-archive.js';
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../infrastructure/postgres.js';
@@ -287,7 +287,14 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
   let done = false;
   let doneCount = -1;
   let doneSkipped = 0;
+  let uploadTail = Promise.resolve();
+  let uploadsStopped = false;
+  let uploadBacklog = 0;
+  const notifiedVideos = new Set<string>();
+  let liveReady = 0;
   const appendLog = (line: string) => { log = (log + line).slice(-MAX_LOG_LENGTH); };
+  const reportPluginReady = () => query(`UPDATE buyin_collection_runs SET import_summary=COALESCE(import_summary,'{}'::jsonb) ||
+    jsonb_build_object('pluginReady',$2::int),updated_at=now() WHERE id=$1 AND status='running'`, [run.id, liveReady]);
   const reconcile = () => reconcileCollectedPluginVideos({ ...pluginArchive!, runId: run.id, workspaceId: run.workspaceId,
     isPaused: () => isCollectionRunPaused(run.id),
     onFailure: (productId, videoId, reason) => appendLog(`[插件入库] ${productId}/${videoId}: ${reason}\n`) });
@@ -316,42 +323,64 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
         doneSkipped = message.skipped ?? 0;
         if (!Number.isInteger(doneSkipped) || doneSkipped < 0) throw new Error('BUYIN_INVALID_SKIP_COUNT');
       } else if (message.type === 'plugin-repair-plan' && pluginArchive) {
-        const { products } = await reconcile();
+        await uploadTail;
+        const { products, ready } = await reconcile();
+        liveReady = ready;
+        await reportPluginReady();
         if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
         child.stdin.write(JSON.stringify({ type: 'plugin-repair-plan', products }) + '\n');
+      } else if (message.type === 'plugin-video-ready' && pluginArchive) {
+        const { productId, videoId } = message;
+        if (typeof productId !== 'string' || !/^\d{1,25}$/.test(productId) ||
+            typeof videoId !== 'string' || !/^\d{10,25}$/.test(videoId)) throw new Error('BUYIN_INVALID_PLUGIN_VIDEO');
+        const key = `${productId}/${videoId}`;
+        if (notifiedVideos.has(key)) continue;
+        if (notifiedVideos.size >= run.config.productsPerTarget * run.config.videosPerProduct * run.config.timeRanges.length) {
+          throw new Error('BUYIN_PLUGIN_VIDEO_LIMIT_EXCEEDED');
+        }
+        notifiedVideos.add(key);
+        uploadBacklog++;
+        uploadTail = uploadTail.then(async () => {
+          try {
+            if (uploadsStopped || protocolError || await isCollectionRunPaused(run.id)) return;
+            const pending = await archiveCollectedPluginVideos({ ...pluginArchive, runId: run.id, workspaceId: run.workspaceId,
+              productId, videoIds: [videoId],
+              onFailure: (id, reason) => appendLog(`[插件入库] ${productId}/${id}: ${reason}\n`) });
+            if (!pending) {
+              liveReady++;
+              await reportPluginReady();
+            }
+          } catch (error) {
+            appendLog(`[插件入库] ${key}: ${error instanceof Error ? error.message : '归档失败'}\n`);
+          } finally {
+            uploadBacklog--;
+          }
+        });
+        if (uploadBacklog >= 8) await uploadTail;
       } else {
         const receipt = message.type === 'skipped'
           ? await recordSkippedBuyinProduct(run.id, run.workspaceId, run.config, message)
           : await commitBuyinProduct(run.id, run.workspaceId, run.config, message);
         if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
-        if (pluginArchive && message.type === 'product') {
-          // Metadata is committed first; media failure must not undo the receipt or skip the product.
-          const videoIds = [...new Set((message as ProductBundle).periods.flatMap(period => period.videos.map(video => video['视频ID']!)))];
-          try {
-            await archiveCollectedPluginVideos({ ...pluginArchive, workspaceId: run.workspaceId,
-              productId: receipt.productId, videoIds,
-              onFailure: (id, reason) => appendLog(`[插件入库] ${receipt.productId}/${id}: ${reason}\n`) });
-          } catch (error) {
-            appendLog(`[插件入库] ${receipt.productId}: ${error instanceof Error ? error.message : '归档失败'}\n`);
-          }
-        }
-        if (pluginArchive && await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
         child.stdin.write(JSON.stringify({ type: 'ack', productId: receipt.productId }) + '\n');
       }
     }
     const exitCode = await closed;
     if (protocolError) throw protocolError;
     if (exitCode !== 0 || !done) throw new Error('BUYIN_COLLECTOR_INCOMPLETE: ' + log);
+    await uploadTail;
     const count = await query<{ count: number }>('SELECT count(*)::int AS count FROM buyin_collection_receipts WHERE run_id=$1', [run.id]);
     if (count?.rows[0]?.count !== doneCount) throw new Error('BUYIN_RECEIPT_COUNT_MISMATCH');
     const finalRun = await getRun(run.id);
     if (Number(finalRun?.importSummary?.skippedCount ?? 0) !== doneSkipped) throw new Error('BUYIN_SKIP_COUNT_MISMATCH');
     const pluginReady = pluginArchive ? (await reconcile()).ready : undefined;
+    if (protocolError) throw protocolError;
     const pluginPending = pluginReady === undefined ? 0 : Math.max(0, Number(finalRun?.importSummary?.committedVideos ?? 0) - pluginReady);
     return { log, pluginPending, pluginReady };
   } catch (error) {
+    uploadsStopped = true;
     child.kill();
-    await closed;
+    await Promise.all([closed, uploadTail]);
     throw error;
   } finally {
     clearTimeout(timer);

@@ -8,6 +8,7 @@ import Fastify from 'fastify';
 import { billingTestDatabase } from './billing-test-database.mts';
 import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
+import { renderProductVideo } from '../apps/server/src/infrastructure/media-renderer.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { commitBuyinProduct, recordSkippedBuyinProduct } from '../apps/server/src/modules/buyin-product-delivery.ts';
 import { createBuyinCollectionRun, executeBuyinCollectionRun, pauseBuyinCollectionRun, recoverInterruptedBuyinCollectionRuns, resumeBuyinCollectionRun, cancelBuyinCollectionRun, dispatchDueBuyinCollectionSchedules } from '../apps/server/src/modules/buyin-collection.ts';
@@ -279,6 +280,58 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.equal(run.import_summary.skippedCount, 1);
         assert.equal(await receiptCount(id), 0);
       } finally { delete process.env.BUYIN_FIXTURE_INCOMPLETE_FIRST; }
+    });
+    await t.test('a verified video is uploaded while the next product is still collecting', async (t) => {
+      const id = await makeRun('queued');
+      const out = join(directory, workspace, id);
+      const actorId = randomUUID();
+      await query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [actorId, actorId + '@test.invalid', 'Plugin operator']);
+      await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'platform_admin')", [actorId, workspace]);
+      await query('UPDATE buyin_collection_runs SET requested_by=$2 WHERE id=$1', [id, actorId]);
+      await mkdir(out, { recursive: true });
+      const media = await renderProductVideo({ scenes: [{ headline: 'Plugin upload fixture', subline: '', bullets: [], publishCopy: '' }],
+        options: { seconds: 3, fps: 12, width: 360, height: 640 } });
+      await writeFile(join(out, 'sample.mp4'), media.buffer);
+      await writeFile(join(out, 'hold-second'), '');
+      const storage = getObjectStorage();
+      const objects = new Map<string, Buffer>();
+      const ensure = t.mock.method(storage, 'ensureBucket', async () => 'fixture');
+      const put = t.mock.method(storage, 'putObject', async ({ objectKey, body }: Parameters<typeof storage.putObject>[0]) => {
+        const buffer = Buffer.from(body);
+        objects.set(objectKey, buffer);
+        return { bucket: 'fixture', objectKey, byteSize: buffer.length };
+      });
+      const head = t.mock.method(storage, 'headObject', async (_bucket: string, key: string) => objects.has(key));
+      const check = t.mock.method(storage, 'checkObject', async (_bucket: string, key: string) => objects.has(key));
+      const read = t.mock.method(storage, 'readObject', async (_bucket: string, key: string) => objects.get(key)!);
+      const remove = t.mock.method(storage, 'deleteObject', async (_bucket: string, key: string) => objects.delete(key));
+      process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'true';
+      process.env.BUYIN_COLLECTOR_VIDEO_ARCHIVE_CONFIRMED_RIGHTS = 'true';
+      process.env.BUYIN_COLLECTOR_CDP_URL = 'http://127.0.0.1:1';
+      try {
+        activeExecution = executeBuyinCollectionRun(id);
+        let run = await readRun(id);
+        for (let n = 0; n < 80 && run.import_summary?.pluginReady !== 1 && ['queued', 'running'].includes(run.status); n++) {
+          await new Promise((done) => setTimeout(done, 100));
+          run = await readRun(id);
+        }
+        assert.equal(run.status, 'running', JSON.stringify(run));
+        assert.equal(run.import_summary.pluginReady, 1, JSON.stringify(run));
+        assert.equal(await receiptCount(id), 1);
+        await access(join(out, 'second-started'));
+        assert.equal([...objects.keys()].filter(key => key.endsWith('.mp4')).length, 1);
+        await writeFile(join(out, 'allow-second'), '');
+        await activeExecution;
+        const result = await readRun(id);
+        assert.equal(result.status, 'succeeded', JSON.stringify(result));
+        assert.equal(result.import_summary.pluginReady, 2, 'both products can use the same source video ID');
+      } finally {
+        await writeFile(join(out, 'allow-second'), '');
+        await activeExecution;
+        for (const mock of [ensure, put, head, check, read, remove]) mock.mock.restore();
+        process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'false';
+        delete process.env.BUYIN_COLLECTOR_CDP_URL;
+      }
     });
     await t.test('plugin resume counts existing media and requests only genuinely missing IDs', async (t) => {
       const pluginConfig = { ...config, productsPerTarget: 1, videosPerProduct: 3 };

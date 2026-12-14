@@ -1,4 +1,4 @@
-"""Collect one complete product bundle, then block until the database ACK."""
+"""Commit product bundles and stream verified video notifications."""
 import argparse
 import contextlib
 import importlib.util
@@ -31,7 +31,8 @@ def deliver(bundle, outbox, save, incoming=None, outgoing=None):
         raise RuntimeError("Database did not acknowledge this product")
 
 
-def collect_sequence(products, completed, collect, commit, checkpoint, skipped=None, skip=None, sleep=time.sleep):
+def collect_sequence(products, completed, collect, commit, checkpoint, skipped=None, skip=None,
+                     sleep=time.sleep, *, after_commit=None):
     skipped = skipped if skipped is not None else set()
     for product in products:
         pid = str(product["product_id"])
@@ -56,6 +57,8 @@ def collect_sequence(products, completed, collect, commit, checkpoint, skipped=N
         commit(bundle)
         completed.add(pid)
         checkpoint(completed)
+        if after_commit is not None:
+            after_commit(product, bundle)
 
 
 def main():
@@ -122,8 +125,10 @@ def main():
         try:
             if cli.plugin_downloads:
                 downloads = source.PluginVideoDownloads(browser, out)
-                for args in args_by_period.values():
-                    args.plugin_downloads = downloads
+                def on_verified(product_id, video_id):
+                    print(json.dumps({"type": "plugin-video-ready", "productId": product_id,
+                                      "videoId": video_id}), file=sys.__stdout__, flush=True)
+                downloads.on_verified = on_verified
             page.goto(source.HOT_VIDEO_URL.format(industry=industry, level=first.level,
                       time_range=first.time_range, sort=first.sort, page_id=first.page_id),
                       wait_until="domcontentloaded", timeout=60000)
@@ -191,22 +196,38 @@ def main():
                 source.save_json(out / "skipped.json", sorted(skipped | {bundle["productId"]}))
                 pending.unlink(missing_ok=True)
 
-            collect_sequence(selected, completed, collect, commit, checkpoint, skipped, skip)
+            def download_missing(product, wanted_by_period, *, repair=False):
+                for period, args in args_by_period.items():
+                    missing = {vid for vid in wanted_by_period.get(period, ()) if not downloads.verified_file_exists(
+                        downloads.verified / f"{vid}.mp4")}
+                    if not missing:
+                        continue
+                    current = next((p for p in index[period] if p["product_id"] == product["product_id"]), product)
+                    source.fetch_product(context, current,
+                        SimpleNamespace(**vars(args), plugin_downloads=downloads,
+                                         repair_video_ids=missing, repair_all_pages=repair), page=page)
+
+            def download_after_commit(product, bundle):
+                wanted_by_period = {period["timeRange"]: {video["视频ID"] for video in period["videos"]
+                                    if video.get("视频ID")} for period in bundle["periods"]}
+                wanted = set().union(*wanted_by_period.values())
+                for vid in sorted(wanted):
+                    if downloads.verified_file_exists(downloads.verified / f"{vid}.mp4"):
+                        downloads.on_verified(bundle["productId"], vid)
+                download_missing(product, wanted_by_period)
+
+            collect_sequence(selected, completed, collect, commit, checkpoint, skipped, skip,
+                             after_commit=download_after_commit if downloads is not None else None)
             if downloads is not None:
                 print(json.dumps({"type": "plugin-repair-plan"}), file=sys.__stdout__, flush=True)
                 plan = json.loads(sys.stdin.readline())
                 if plan.get("type") != "plugin-repair-plan":
                     raise RuntimeError("Invalid plugin repair plan")
                 for product in selected:
-                    wanted = set(plan["products"].get(str(product["product_id"]), []))
-                    if not wanted or str(product["product_id"]) not in completed:
-                        continue
-                    for args in args_by_period.values():
-                        missing = {vid for vid in wanted if not downloads.verified_file_exists(downloads.verified / f"{vid}.mp4")}
-                        if not missing:
-                            break
-                        print(f"[plugin-repair] product={product['product_id']}; missing={len(missing)}", flush=True)
-                        source.fetch_product(context, product, SimpleNamespace(**vars(args), repair_video_ids=missing), page=page)
+                    pid = str(product["product_id"])
+                    if pid in completed and plan["products"].get(pid):
+                        wanted = set(plan["products"][pid])
+                        download_missing(product, dict.fromkeys(args_by_period, wanted), repair=True)
         finally:
             if downloads is not None:
                 try:

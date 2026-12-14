@@ -23,6 +23,13 @@ def payload(items):
     return {"data": {"model": {"sale_content_data": {"content_list": items}}}}
 
 
+def located_card(x=0, y=0):
+    card = MagicMock()
+    card.count.return_value = 1
+    card.bounding_box.return_value = {"x": x, "y": y, "width": 100, "height": 150}
+    return card
+
+
 class PluginSelectionTests(unittest.TestCase):
     def test_shared_detail_page_removes_listener_without_closing(self):
         context, page = MagicMock(), MagicMock()
@@ -92,7 +99,9 @@ class PluginSelectionTests(unittest.TestCase):
             first = {**item(FIRST), 'content_title': 'Same', 'author_name': 'Author',
                      'publish_time': 1794073243, 'format_sales': '100+', 'format_sales_amount': '500+'}
             second = {**first, 'content_id': SECOND, 'format_sales': '200+'}
-            with patch.object(app, 'check_risk'), patch.object(downloads, 'download') as download, patch.object(downloads, 'wait_with_risk_checks'):
+            with patch.object(app, 'check_risk'), patch.object(downloads, 'download') as download, \
+                    patch.object(downloads, 'card_for_video', return_value=located_card()), \
+                    patch.object(downloads, 'wait_with_risk_checks'):
                 downloads.download_page(page, [first, second], {FIRST}, PRODUCT)
                 self.assertEqual(download.call_count, 1)
                 self.assertEqual(download.call_args.kwargs['evidence'], first)
@@ -171,6 +180,7 @@ class PluginSelectionTests(unittest.TestCase):
 
             with patch.object(app, "human_delay"), patch.object(app, "video_next_button", return_value=button), \
                     patch.object(app, "check_risk"), patch.object(downloads, "wait_with_risk_checks"), \
+                    patch.object(downloads, "card_for_video", return_value=located_card()), \
                     patch.object(downloads, "download", side_effect=archive) as download:
                 result = app.collect_video_pages(page, current, pages, args, PRODUCT)
             self.assertEqual(result["pages"], [1, 2, 3])
@@ -185,12 +195,44 @@ class PluginSelectionTests(unittest.TestCase):
             (downloads.verified / f"{THIRD}.mp4").write_bytes(b"verified on previous page")
             page = MagicMock(url=app.DETAIL_URL.format(pid=PRODUCT["promotion_id"]))
             order = []
+            downloads.on_verified = lambda product_id, video_id: order.append((product_id, video_id))
             with patch.object(app, "check_risk"), patch.object(downloads, "download",
                     side_effect=lambda _, video_id, title, target: order.append(video_id)), patch.object(
-                    downloads, "wait_with_risk_checks", side_effect=lambda _, seconds: order.append(seconds)):
+                    downloads, "wait_with_risk_checks", side_effect=lambda _, seconds: order.append(seconds)), \
+                    patch.object(downloads, "card_for_video", return_value=located_card()):
                 downloads.download_page(page, [item(vid) for vid in (FIRST, THIRD, SECOND)],
                                         {FIRST, SECOND, THIRD}, PRODUCT)
-            self.assertEqual(order, [FIRST, 10, SECOND, 10])
+            self.assertEqual(order, [FIRST, (PRODUCT['product_id'], FIRST), 10,
+                                     SECOND, (PRODUCT['product_id'], SECOND), 10])
+
+    def test_scans_the_whole_page_before_downloading_left_to_right_by_row(self):
+        fourth = "7600000000000000004"
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp))
+            page = MagicMock(url=app.DETAIL_URL.format(pid=PRODUCT["promotion_id"]))
+            cards = {FIRST: located_card(0, 6), SECOND: located_card(120, 0),
+                     THIRD: located_card(0, 180), fourth: located_card(120, 176)}
+            scanned = [fourth, SECOND, THIRD, FIRST]
+            events = []
+
+            def identify(_, video_id, *args):
+                events.append(("identify", video_id))
+                return cards[video_id]
+
+            def download(_, video_id, *args):
+                events.append(("download", video_id))
+                if video_id == SECOND:
+                    raise ValueError("fixture verification failed")
+
+            downloads.on_verified = lambda _, video_id: events.append(("verified", video_id))
+            with patch.object(app, "check_risk"), patch.object(downloads, "wait_with_risk_checks"), \
+                    patch.object(downloads, "card_for_video", side_effect=identify), \
+                    patch.object(downloads, "download", side_effect=download):
+                downloads.download_page(page, [item(vid) for vid in scanned], set(scanned), PRODUCT)
+            self.assertEqual(events, [("identify", vid) for vid in scanned] + [
+                ("download", FIRST), ("verified", FIRST), ("download", SECOND),
+                ("download", THIRD), ("verified", THIRD), ("download", fourth), ("verified", fourth),
+            ])
 
     def test_final_check_waits_then_counts_only_verified_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -299,7 +341,7 @@ class PluginBrowserTests(unittest.TestCase):
             self.assertFalse((downloads.verified / f"{THIRD}.mp4").exists())
             self.assertEqual((downloads.inbox / "download.mp4").read_bytes(), b"stale")
             self.assertEqual(page.evaluate("JSON.stringify(window.clicks)"), json.dumps(
-                [FIRST, SECOND, "7600000000000000004"], separators=(",", ":")))
+                [SECOND, FIRST, "7600000000000000004"], separators=(",", ":")))
 
             # A second period reuses verified files instead of clicking again.
             downloads.download_page(page, items, {FIRST, SECOND}, PRODUCT)

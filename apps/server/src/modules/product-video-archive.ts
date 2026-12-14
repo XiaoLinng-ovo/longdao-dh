@@ -126,7 +126,7 @@ export type LocalVideoFilenameFormat = 'id' | 'id-title';
 
 /** Only files verified by the current collector run, for the just-committed product. */
 export async function archiveCollectedPluginVideos(options: {
-  workspaceId: string; userId: string; runDirectory: string; productId: string; videoIds: string[];
+  workspaceId: string; userId: string; runDirectory: string; productId: string; videoIds: string[]; runId?: string;
   onFailure: (videoId: string, reason: string) => void;
 }) {
   const ids = [...new Set(options.videoIds)];
@@ -141,7 +141,10 @@ export async function archiveCollectedPluginVideos(options: {
   const sources = await query<{ id: string; videoId: string }>(`SELECT id,metadata->>'sourceVideoId' AS "videoId"
     FROM video_materials WHERE workspace_id=$1 AND metadata->>'collectionFormat'='buyin-csv-v1'
     AND metadata->>'sourceProductId'=$2 AND metadata->>'sourceVideoId'=ANY($3::text[])
-    AND metadata->>'archivedAt' IS NULL`, [options.workspaceId, options.productId, ids]);
+    AND metadata->>'archivedAt' IS NULL
+    AND ($4::uuid IS NULL OR (metadata->>'collectionRunId'=$4::uuid::text AND EXISTS (
+      SELECT 1 FROM buyin_collection_receipts WHERE run_id=$4 AND product_source_id=$2
+    )))`, [options.workspaceId, options.productId, ids, options.runId ?? null]);
   let pending = 0;
   for (const id of ids) {
     try {

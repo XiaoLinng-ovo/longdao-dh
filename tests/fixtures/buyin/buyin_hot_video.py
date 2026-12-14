@@ -61,6 +61,12 @@ def fetch_product(context, product, args, page=None):
     if hasattr(args, 'repair_video_ids'):
         with (out / 'repair-attempts.jsonl').open('a', encoding='utf8') as evidence:
             evidence.write(json.dumps({'productId': product['product_id'], 'ids': sorted(args.repair_video_ids)}) + '\n')
+        fixture = out / 'sample.mp4'
+        if fixture.is_file():
+            for video_id in args.repair_video_ids:
+                (args.plugin_downloads.verified / f'{video_id}.mp4').write_bytes(fixture.read_bytes())
+                args.plugin_downloads.on_verified(product['product_id'], video_id)
+                args.plugin_downloads.on_verified(product['product_id'], video_id)
         return {}
     if (out / 'repair-attempts-only').exists():
         raise RuntimeError('Already committed product was collected again')
