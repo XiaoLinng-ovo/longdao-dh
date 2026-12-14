@@ -8,10 +8,10 @@
 
 ## 店透视自动下载（可选）
 
-- 使用采集服务所在机器上的专用有界面 Chrome。该 Chrome 配置已安装店透视、已通过百应正常登录，调试地址仅监听本机；不要对公网开放调试端口，也不要复用日常个人浏览器。如果仍使用项目的临时扫码窗口，必须是同一个已装扩展的浏览器会话；仅在个人电脑的 Chrome 安装扩展不影响公网服务。
-- 专用 Chrome 接入时，设置 `BUYIN_COLLECTOR_PLUGIN_DOWNLOADS=true`、`BUYIN_COLLECTOR_HEADLESS=false`、`BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN=false` 和 `BUYIN_COLLECTOR_CDP_URL`（本机专用 Chrome 的 CDP 地址）。此模式仍检查百应登录，不会尝试处理验证码。确认素材授权后设置 `BUYIN_COLLECTOR_VIDEO_ARCHIVE_CONFIRMED_RIGHTS=true`；也可设置 `BUYIN_COLLECTOR_VIDEO_ARCHIVE_USER_ID` 为有目标工作空间写权限的用户 UUID，未设置时使用任务发起人。
+- 使用采集服务所在机器上的专用有界面 Chrome。该 Chrome 配置须安装店透视并登录百应，调试地址仅监听本机；不要对公网开放调试端口，也不要复用日常个人浏览器。插件模式中的网页扫码入口也连接这个专用浏览器，不会使用独立的临时浏览器。
+- 在 PostgreSQL 运行时配置中设置 `BUYIN_COLLECTOR_PLUGIN_DOWNLOADS=true`、`BUYIN_COLLECTOR_HEADLESS=false` 和 `BUYIN_COLLECTOR_CDP_URL`（如 `http://127.0.0.1:9222`），更新后重启服务；仅修改 `.env` 不会覆盖运行时配置。此模式仍检查百应登录，不会尝试处理验证码。确认素材授权后设置 `BUYIN_COLLECTOR_VIDEO_ARCHIVE_CONFIRMED_RIGHTS=true`；也可设置 `BUYIN_COLLECTOR_VIDEO_ARCHIVE_USER_ID` 为有目标工作空间写权限的用户 UUID，未设置时使用任务发起人。
 - 采集脚本使用二级类目列表中的商品 ID、推广 ID，以及对应详情页的视频 ID；翻页前按视频 ID 或唯一完整标题定位卡片。每次只触发卡片内唯一的「下载视频」按钮。Chrome 用不带扩展名的下载编号暂存文件，下载列表里的编号不代表文件不是视频。优先用当前页面的下载事件认领；扩展后台未提供页面归属时，只核对本次点击后唯一、稳定的新文件，要求它与当前卡片播放器的实际时长和三个不同画面匹配。已有文件、其他标签页下载、同次多份文件或文件名含其他视频 ID 都不用于入库。核对后的正式文件为任务目录 `plugin-videos/<视频ID>.mp4`，Chrome 下载列表不随文件改名更新。元数据提交后，后端按商品 ID 和视频 ID 挂回原素材；证据不足则保留待核对文件和日志，不改走旧链接下载。
-- 建议先使用一个商品、一条已获授权的视频验证。先检查该视频在任务日志中的下载、入库结果，再检查原素材卡片能否播放；验证通过再启用批量。下载到本地但尚未上传的文件可通过下文的本地归档命令补传。
+- 每个批次复用同一采集标签页，逐页下载当前页的目标视频，处理完本页才翻页。任务收尾先尝试归档已核对的暂存文件，只在同一标签页补采确认缺文件的视频 ID。批量验收时选一个可见至少 20 条已获授权视频的商品，区分任务中的「视频资料」与「原视频已入库」数量，再检查原素材卡片能否播放。下载到本地但尚未上传的文件可通过下文的本地归档命令补传。
 
 ## 上游 douyin-downloader 接入
 
