@@ -149,6 +149,35 @@ test('读取模型响应中断时保留已收到的 HTTP 状态和底层错误�
   });
 });
 
+test('gpt-6.1-sol uses the gateway default temperature for reference video analysis', async () => {
+  const requests: Array<Record<string, unknown>> = [];
+  await withHttpServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const payload = JSON.parse(body) as Record<string, unknown>;
+      requests.push(payload);
+      const hasTemperature = Object.hasOwn(payload, 'temperature');
+      res.writeHead(hasTemperature ? 400 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(hasTemperature
+        ? { error: { message: 'temperature is unsupported with active reasoning' } }
+        : { choices: [{ message: { content: '{"scene":"test scene"}' } }] }));
+    });
+  }, async (baseUrl) => {
+    const model = 'gpt-6.1-sol';
+    const provider = new OpenAiCompatibleProvider({ baseUrl, apiKey: 'test-secret', model, maxRetries: 0 });
+    const result = await provider.generate({
+      workspaceId: 'ws-1', taskId: 'task-default-temperature', taskType: 'frame-analysis',
+      provider: 'openai-compatible', model, inputReferences: {}, parameters: {},
+    });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].model, model);
+    assert.equal(Object.hasOwn(requests[0], 'temperature'), false);
+    assert.equal(result.status, 'succeeded');
+  });
+});
+
 for (const recover of [false, true]) {
   test(`模型 503 ${recover ? '短暂故障重试后恢复' : '重试耗尽后提示企业管理员检查专属配置'}`, async () => {
     let attempts = 0;
@@ -226,7 +255,9 @@ test('OpenAI 兼容 Provider 真实发起 HTTP 请求并解析结构化输出', 
     assert.equal(captured.length, 1);
     assert.equal(captured[0].url, '/v1/chat/completions');
     assert.equal(captured[0].auth, 'Bearer sk-real-test');
-    assert.match(captured[0].body, /fake-model-a/);
+    const payload = JSON.parse(captured[0].body);
+    assert.equal(payload.model, 'fake-model-a');
+    assert.equal(payload.temperature, 0.7);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

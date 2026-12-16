@@ -182,7 +182,8 @@ export class OpenAiCompatibleProvider implements AiProvider {
             body: JSON.stringify({
               model: this.config.model,
               messages,
-              temperature: 0.7,
+              // Let this reasoning model use its gateway default.
+              ...(this.config.model === 'gpt-6.1-sol' ? {} : { temperature: 0.7 }),
               ...(responseFormat ? { response_format: responseFormat } : {}),
             }),
             signal,
