@@ -534,38 +534,54 @@ class RankingPaginationBrowserTests(unittest.TestCase):
     html = """
     <style>
       body { height: 2200px; margin: 0; }
-      .hotCardList { height: 210px; }
-      .auxo-sp-infinit-container { height: 180px; overflow-y: auto; }
-      .video-card { height: 90px; border-bottom: 1px solid #ddd; }
+      .content-container { overflow-y: auto; }
+      #ranking-list { height: 180px; overflow-y: auto; }
+      .video-card { height: 290px; }
+      body.nested #outer { height: 500px; overflow-y: auto; }
+      body.nested .content-container { height: 1709px; }
+      body.nested #ranking-list, body.nested .video-card { height: 1709px; }
+      body.short .video-card { height: 90px; }
     </style>
-    <div class="hotCardList"><div class="hotCardList">
+    <body class="LAYOUT"><main id="outer"><div class="content-container"><div class="hotCardList">
       <div class="auxo-sp-infinit-container" id="ranking-list">
         <div class="video-card">first card</div>
       </div>
-    </div></div>
+    </div></div></main>
     <script>
       let requested = false, eventsAtEnd = 0;
-      document.querySelector('#ranking-list').addEventListener('scroll', event => {
+      function next() {
+        if (requested || ++eventsAtEnd < REQUIRED_EVENTS) return;
+        requested = true;
+        fetch('/api/anchor/creative/search_videos?NEXT_QUERY&page=2');
+      }
+      document.querySelector(SCROLLER).addEventListener('scroll', event => {
         const list = event.currentTarget;
-        if (!requested && list.scrollTop + list.clientHeight >= list.scrollHeight - 2) {
-          if (++eventsAtEnd < REQUIRED_EVENTS) return;
-          requested = true;
-          fetch('/api/anchor/creative/search_videos?industry_id=7&first_category_id=1000004471&level=3&time_range_id=3&sort_id=2&sort_type=2&page=2');
-        }
+        if (event.isTrusted && list.scrollTop + list.clientHeight >= list.scrollHeight - 2) next();
       });
+      function observeShortFirstPage() {
+        const observer = new IntersectionObserver(entries => {
+          if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); next(); }
+        });
+        observer.observe(document.querySelector('.video-card'));
+      }
     </script>
     """
 
     def run_collection(self, behavior, target=2):
-        counters = {"pages": []}
+        counters = {"pages": [], "visits": 0}
         held = []
         query = "industry_id=7&first_category_id=1000004471&level=3&time_range_id=3&sort_id=2&sort_type=2"
 
         def route_request(route):
             url = urlparse(route.request.url)
             if url.path == app.HOT_VIDEO_PATH:
-                events = {"retry-second-page": "2", "no-next-request": "Infinity"}.get(behavior, "1")
-                route.fulfill(content_type="text/html; charset=utf-8", body=self.html.replace("REQUIRED_EVENTS", events))
+                counters["visits"] += 1
+                events = {"retry-second-page": "2", "no-next-request": "Infinity", "short-idle": "Infinity"}.get(behavior, "1")
+                layout = "nested" if behavior == "nested" else "short" if behavior.startswith("short-") else "normal"
+                body = self.html.replace("REQUIRED_EVENTS", events).replace("LAYOUT", layout).replace(
+                    "SCROLLER", json.dumps("#outer" if layout == "nested" else "#ranking-list")).replace(
+                    "NEXT_QUERY", query.replace("level=3", "level=2") if behavior == "wrong-filter" else query)
+                route.fulfill(content_type="text/html; charset=utf-8", body=body)
                 return
             if url.path != app.LIST_API:
                 route.abort()
@@ -575,8 +591,8 @@ class RankingPaginationBrowserTests(unittest.TestCase):
             if number == 1:
                 video_list = [{"video_basic": {"id": "video-a", "product_list": [
                     {"product_id": "product-a", "promotion_id": "promotion-a"}]}}]
-                route.fulfill(json={"code": 0, "data": {"has_more": True, "video_list": video_list}})
-            elif behavior in ("slow-second-page", "retry-second-page") and number == 2:
+                route.fulfill(json={"code": 0, "data": {"has_more": behavior != "first-is-last", "video_list": video_list}})
+            elif behavior in ("slow-second-page", "retry-second-page", "nested", "short-auto", "wrong-filter") and number == 2:
                 if behavior == "slow-second-page":
                     time.sleep(0.6)
                 video_list = [
@@ -598,7 +614,7 @@ class RankingPaginationBrowserTests(unittest.TestCase):
             else:
                 route.abort()
 
-        args = app.parse_args(["--time-range", "3", "--products", str(target), "--max-scroll", "4",
+        args = app.parse_args(["--time-range", "3", "--products", str(target), "--max-scroll", "8",
                                "--video-page-timeout", "2" if behavior == "page-gap" else "1"])
         with app.sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ["BUYIN_PLUGIN_TEST_CHROME"])
@@ -608,12 +624,16 @@ class RankingPaginationBrowserTests(unittest.TestCase):
                 def select(*_):
                     page.evaluate(f"""async () => {{
                         await fetch('/api/anchor/creative/search_videos?{query}&page=1');
+                        if ({json.dumps(behavior)} === 'short-auto') observeShortFirstPage();
                         if ({json.dumps(behavior)} === 'page-gap')
                             fetch('/api/anchor/creative/search_videos?{query}&page=3');
                     }}""")
                 with patch.object(app, "select_list_filters", side_effect=select):
                     products = app.collect_products(page, 7, args, 1000004471)
-                scroll_state = page.locator("#ranking-list").evaluate("el => ({top: el.scrollTop, outer: document.scrollingElement.scrollTop, height: el.scrollHeight, client: el.clientHeight})")
+                scroll_state = page.locator("#ranking-list").evaluate("""el => ({
+                    inner: el.scrollTop, document: document.scrollingElement.scrollTop,
+                    outer: document.querySelector('#outer').scrollTop,
+                    wrapper: document.querySelector('.content-container').scrollTop})""")
                 return products, counters, scroll_state
             finally:
                 for route in held:
@@ -626,22 +646,57 @@ class RankingPaginationBrowserTests(unittest.TestCase):
         self.assertEqual(products.collection["pages"], [1, 2])
         self.assertTrue(products.collection["source_exhausted"])
         self.assertEqual(counters["pages"], [1, 2])
-        self.assertEqual(scroll_state["height"], scroll_state["client"])
         self.assertEqual(products.collection["scrolls"][0]["class_name"], "auxo-sp-infinit-container")
         self.assertEqual(scroll_state["outer"], 0)
+        self.assertEqual(scroll_state["inner"], 110)
+        self.assertEqual(len(products.collection["scrolls"]), 1)
+
+    def test_skips_zero_range_wrapper_and_reaches_tail_in_real_outer_scroller(self):
+        products, counters, scroll = self.run_collection("nested")
+        self.assertEqual(counters, {"pages": [1, 2], "visits": 1})
+        self.assertEqual(products.collection["pages"], [1, 2])
+        self.assertEqual(scroll, {"outer": 1209, "document": 0, "inner": 0, "wrapper": 0})
+        self.assertTrue(all(move["moved"] and not move["document_scroll"] for move in products.collection["scrolls"]))
+
+    def test_short_first_page_can_load_from_visible_tail_without_scroll(self):
+        products, counters, scroll = self.run_collection("short-auto")
+        self.assertEqual(counters["pages"], [1, 2])
+        self.assertEqual(products.collection["pages"], [1, 2])
+        self.assertFalse(any(scroll.values()))
+
+    def test_short_first_page_without_request_does_not_scroll_unrelated_footer(self):
+        products, counters, scroll = self.run_collection("short-idle")
+        self.assertEqual(counters, {"pages": [1], "visits": 1})
+        self.assertFalse(any(scroll.values()))
+        self.assertFalse(products.collection["source_exhausted"])
+        self.assertTrue(all(not move["moved"] and move["tail_visible"] for move in products.collection["scrolls"]))
+
+    def test_page_with_wrong_filter_does_not_advance(self):
+        products, counters, _ = self.run_collection("wrong-filter")
+        self.assertEqual(counters["pages"], [1, 2])
+        self.assertEqual(products.collection["pages"], [1])
+        self.assertIn("未捕获到匹配请求", products.collection["incomplete_reason"])
+
+    def test_genuine_last_page_never_scrolls(self):
+        products, counters, _ = self.run_collection("first-is-last")
+        self.assertEqual(counters["pages"], [1])
+        self.assertEqual(products.collection["status"], "complete")
+        self.assertTrue(products.collection["source_exhausted"])
+        self.assertFalse(products.collection["scrolls"])
 
     def test_at_end_retry_triggers_only_the_missing_page(self):
         products, counters, _ = self.run_collection("retry-second-page")
         self.assertEqual(products.collection["status"], "complete")
         self.assertEqual(counters["pages"], [1, 2])
-        self.assertEqual([move["page"] for move in products.collection["scrolls"]], [2, 2])
+        self.assertEqual([move["page"] for move in products.collection["scrolls"]], [2, 2, 2])
+        self.assertTrue(products.collection["scrolls"][1]["rearmed"])
 
     def test_no_request_at_end_is_not_source_exhaustion(self):
         products, counters, _ = self.run_collection("no-next-request")
         self.assertEqual(counters["pages"], [1])
-        self.assertEqual(len(products.collection["scrolls"]), 3)
+        self.assertEqual(len(products.collection["scrolls"]), 4)
         self.assertFalse(products.collection["source_exhausted"])
-        self.assertIn("第 2 页请求未发出", products.collection["incomplete_reason"])
+        self.assertIn("第 2 页未捕获到匹配请求", products.collection["incomplete_reason"])
 
     def test_later_page_cannot_fill_a_missing_middle_page(self):
         products, counters, _ = self.run_collection("page-gap")

@@ -458,40 +458,81 @@ def wait_for_text(page, text: str, timeout_s: float = 20.0) -> bool:
     return False
 
 
-def scroll_hot_video_list(page) -> Dict[str, Any]:
-    """Scroll the visible ranking list's own scrollable ancestor."""
-    return page.evaluate("""() => {
+def scroll_hot_video_list(page, *, rearm=False) -> Dict[str, Any]:
+    """Move a scrollable ancestor toward the ranking tail, not the page footer."""
+    return page.evaluate("""rearm => {
         const visible = el => {
             const r = el.getBoundingClientRect();
-            return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+            return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === 'visible';
         };
         const lists = [...document.querySelectorAll("[class*='hotCardList'] [class*='infinit']")].filter(visible);
         if (lists.length !== 1) return { found: false, reason: '榜单容器缺失或不唯一' };
         const list = lists[0];
-        let scroller = list;
-        while (scroller && scroller !== document.body && scroller !== document.documentElement) {
-            if (/auto|scroll/.test(getComputedStyle(scroller).overflowY)) break;
-            scroller = scroller.parentElement;
+        const epsilon = 2;
+        const root = document.scrollingElement;
+        const viewport = document.documentElement.clientHeight;
+        const bounds = el => {
+            if (el === root) return { top: 0, bottom: viewport };
+            const top = el.getBoundingClientRect().top + el.clientTop;
+            return { top, bottom: top + el.clientHeight };
+        };
+        const tail = () => list.getBoundingClientRect().top + list.clientTop + list.scrollHeight - list.scrollTop;
+        const clips = [];
+        for (let el = list; el && el !== root; el = el.parentElement) {
+            const css = getComputedStyle(el);
+            if (el !== document.body && el !== document.documentElement && css.overflowY !== 'visible') {
+                clips.push({ el, enabled: /^(auto|scroll|overlay)$/.test(css.overflowY) });
+            }
+            // Ancestors outside a fixed panel cannot reveal its contents.
+            if (css.position === 'fixed') break;
+            if (el.parentElement === root && root) {
+                const overflow = getComputedStyle(root).overflowY;
+                const bodyOverflow = root === document.documentElement ? getComputedStyle(document.body).overflowY : 'visible';
+                clips.push({ el: root, enabled: !/^(hidden|clip)$/.test(overflow === 'visible' ? bodyOverflow : overflow) });
+            }
         }
-        if (!scroller || scroller === document.body || scroller === document.documentElement) {
-            scroller = document.scrollingElement;
+        const tailVisible = () => {
+            const y = tail();
+            return y > epsilon && y <= viewport + epsilon && clips.every(({el}) => {
+                const r = bounds(el);
+                return y > r.top + epsilon && y <= r.bottom + epsilon;
+            });
+        };
+        const move = (el, delta) => {
+            const before = el.scrollTop;
+            el.scrollTo({ top: before + delta, behavior: 'instant' });
+            const top = el.scrollTop;
+            return { found: true, before, top, moved: Math.abs(top - before) > 0.5,
+                height: el.scrollHeight, client: el.clientHeight, tail_visible: tailVisible(),
+                class_name: String(el.className || '').slice(0, 200), document_scroll: el === root };
+        };
+        let bottomScroller;
+        for (const {el, enabled} of clips) {
+            const {bottom} = bounds(el);
+            const max = el.scrollHeight - el.clientHeight;
+            const remaining = max - el.scrollTop;
+            const hiddenBy = tail() - bottom;
+            if (enabled && el.clientHeight > 0 && max > epsilon) {
+                if (hiddenBy > epsilon && remaining > 0.5) {
+                    const movement = move(el, Math.min(remaining, Math.ceil(hiddenBy), Math.max(1, Math.floor(el.clientHeight * 0.8))));
+                    if (!movement.moved) movement.reason = '榜单滚动位置未变化';
+                    return movement;
+                }
+                if (!bottomScroller && remaining <= epsilon && el.scrollTop > epsilon && Math.abs(hiddenBy) <= epsilon) {
+                    bottomScroller = el;
+                }
+            }
+            if (hiddenBy > epsilon) return { found: true, moved: false, tail_visible: false,
+                reason: '榜单末尾被遮挡，当前容器无法继续向下滚动' };
         }
-        if (!scroller) return { found: false, reason: '榜单滚动容器未初始化' };
-        const before = scroller.scrollTop;
-        const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-        const step = Math.max(1, Math.floor(scroller.clientHeight * 0.8));
-        if (before >= max - 2 && max > 0) scroller.scrollTop = Math.max(0, before - 2);
-        scroller.scrollTop = Math.min(max, before + step);
-        // A short first page may have no scroll range and emit no native scroll event.
-        if (scroller.scrollTop === before) {
-            if (scroller === document.scrollingElement) document.dispatchEvent(new Event('scroll', { bubbles: true }));
-            else scroller.dispatchEvent(new Event('scroll'));
+        if (rearm && bottomScroller && tailVisible()) {
+            // Re-enter the view on a later pass, allowing the browser to emit real scroll events.
+            return { ...move(bottomScroller, -Math.min(64, bottomScroller.scrollTop)), rearmed: true };
         }
-        return { found: true, before, top: scroller.scrollTop,
-            height: scroller.scrollHeight, client: scroller.clientHeight,
-            at_end: scroller.scrollTop >= max - 2,
-            class_name: String(scroller.className || '').slice(0, 200) };
-    }""")
+        const atTail = tailVisible();
+        return { found: true, moved: false, tail_visible: atTail,
+            reason: atTail ? '榜单末尾已可见，没有进一步的滚动位移' : '未找到能让榜单末尾进入可视区的滚动容器' };
+    }""", rearm)
 
 
 # ==========================================================================
@@ -952,8 +993,8 @@ def collect_products(page, industry_id: int, args,
                                (f"请求已发出，等待 {args.video_page_timeout:g} 秒仍未完成" if pending.get(1)
                                 else failures.get(1, "筛选后未发出匹配的首页请求")))
 
-        idle_triggers = 0
-        container_misses = 0
+        idle_checks = 0
+        rearm_attempted = False
         last_saved = 0
         while True:
             products, meta = snapshot()
@@ -961,7 +1002,8 @@ def collect_products(page, industry_id: int, args,
                 if checkpoint is not None and meta["status"] != "complete":
                     checkpoint(products, meta)
                 last_saved = len(meta["pages"])
-                idle_triggers = 0
+                idle_checks = 0
+                rearm_attempted = False
             if meta["status"] == "complete":
                 break
             target_page = len(meta["pages"]) + 1
@@ -976,30 +1018,27 @@ def collect_products(page, industry_id: int, args,
                 if len(scrolls) >= args.max_scroll:
                     reason = f"第 {target_page} 页未触发，已达到 {args.max_scroll} 次滚动上限"
                     break
-                movement = scroll_hot_video_list(page)
+                movement = scroll_hot_video_list(page, rearm=idle_checks > 0 and not rearm_attempted)
                 scrolls.append({"page": target_page, **movement})
-                if not movement.get("found"):
-                    reason = f"第 {target_page} 页未触发：{movement.get('reason', '榜单容器未找到')}"
-                    container_misses += 1
-                    if container_misses >= 3 or len(scrolls) >= args.max_scroll:
-                        break
-                    wait_for_page(target_page, min(args.video_page_timeout, 1), request_only=True)
-                    continue
-                container_misses = 0
-                idle_triggers = idle_triggers + 1 if movement["at_end"] else 0
-                wait_for_page(target_page, min(args.video_page_timeout, 2 if movement["at_end"] else 0.5),
-                              request_only=True)
+                status = movement.get("reason")
+                if movement.get("rearmed"):
+                    rearm_attempted = True
+                elif not movement.get("moved") or movement.get("tail_visible"):
+                    idle_checks += 1
+                else:
+                    idle_checks = 0
+                wait_for_page(target_page, min(args.video_page_timeout, 2 if idle_checks else 0.5), request_only=True)
             if target_page not in pages and pending.get(target_page):
                 wait_for_page(target_page, args.video_page_timeout)
                 if target_page not in pages and not page_failed(target_page):
                     reason = f"第 {target_page} 页请求已发出，等待 {args.video_page_timeout:g} 秒仍未完成"
                     break
             if target_page not in pages and not page_failed(target_page):
-                if idle_triggers >= 3:
-                    reason = f"第 {target_page} 页请求未发出，榜单触底重试 3 次仍无进展"
+                if idle_checks >= 3:
+                    reason = f"第 {target_page} 页未捕获到匹配请求：{status or '榜单末尾已可见，但未触发续页'}"
                     break
-                if idle_triggers:
-                    log(f"[列表] {label}：第 {target_page} 页未触发，重新核对榜单触底状态（{idle_triggers}/3）")
+                if idle_checks and not movement.get("rearmed"):
+                    log(f"[列表] {label}：第 {target_page} 页尚无匹配请求，{status or '榜单末尾已可见'}（{idle_checks}/3）")
         products, meta = snapshot()
         if meta["status"] != "complete":
             meta.update(status="incomplete", incomplete_reason=reason or "榜单续页未完成")
@@ -1048,15 +1087,22 @@ def video_request_params(response, promotion_id: str) -> Optional[Dict[str, Any]
     return params
 
 
-def video_next_button(page):
+def video_page_button(page, direction):
     # 页面还有其他分页器，优先限定在“共 N 个视频”的容器中。
-    section = page.locator("div[class*='paginationContainer']").filter(
+    panel = page.locator(PluginVideoDownloads.panel_selector)
+    scope = panel if panel.count() == 1 else page
+    section = scope.locator("div[class*='paginationContainer']").filter(
         has_text=re.compile(r"共\s*\d+\s*个视频"))
-    buttons = section.locator("li.aurora-pagination-next:visible")
+    selector = f"li.aurora-pagination-{direction}:visible"
+    buttons = section.locator(selector)
     if buttons.count() == 1:
         return buttons.first
-    buttons = page.locator("li.aurora-pagination-next:visible")
+    buttons = scope.locator(selector)
     return buttons.first if buttons.count() == 1 else None
+
+
+def video_next_button(page):
+    return video_page_button(page, "next")
 
 
 class PluginVideoDownloads:
@@ -1632,15 +1678,17 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
             if repair_ids is not None and all(downloads.verified_file_exists(downloads.verified / f"{vid}.mp4")
                                               for vid in repair_ids):
                 break
-        if contiguous and total is not None and count >= total:
-            exhausted = True
-            break
         if (repair_ids is None or not getattr(args, "repair_all_pages", True)) and count >= args.videos:
+            exhausted = contiguous and total is not None and count == total
             break
         if not contiguous:
             reason = "未收到有效的视频首页响应"
             break
+        if total == count == 0:
+            exhausted = True
+            break
 
+        # 接口计数达到当前条数时，可用的下一页仍优先于计数。
         button = video_next_button(page)
         for _ in range(args.video_scroll):
             if button is not None:
@@ -1650,13 +1698,14 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
             check_risk(page)
             button = video_next_button(page)
         if button is None:
-            reason = "未找到唯一的视频下一页按钮"
+            exhausted = total is not None and count >= total
+            reason = "" if exhausted else "未找到唯一的视频下一页按钮"
             break
         disabled = (button.get_attribute("aria-disabled") == "true"
                     or "pagination-disabled" in (button.get_attribute("class") or "")
                     or button.locator("button:disabled").count() > 0)
         if disabled:
-            exhausted = total is None
+            exhausted = total is None or count >= total
             reason = "" if exhausted else f"分页已结束，但只取得 {count}/{total} 条视频"
             break
 
@@ -1782,8 +1831,11 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
 
         collection = collect_video_pages(page, videos, video_pages, args, product)
         snapshot = getattr(args, "video_page_snapshot", None)
-        if snapshot is not None and collection["pages"] == [1] and not collection["incomplete_reason"]:
-            snapshot.update(product=product, items=merge_videos([video_pages[1]["payload"]]))
+        if snapshot is not None and video_pages:
+            snapshot.update(product=product, pages={n: merge_videos([entry["payload"]])
+                                                     for n, entry in video_pages.items()},
+                            current=max(video_pages), url=page.url,
+                            document=page.evaluate("() => performance.timeOrigin"))
         if not videos and os.environ.get("BUYIN_PLUGIN_DIAGNOSTICS") == "1":
             evidence = page.evaluate("""() => ({
                 tabs: Array.from(document.querySelectorAll('[role=tab]')).map(el => ({
@@ -1821,6 +1873,90 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
     # 缓存保留已请求到的整页，CSV 再按目标裁剪，调大目标时可直接复用。
     return {"info": info, "videos": merge_videos(videos), "collection": collection,
             "collected_at": datetime.now().astimezone().isoformat(timespec="seconds")}
+
+
+def download_current_detail(page, args, snapshot, downloads, wanted):
+    """Download committed IDs in page order, using only the live detail's pager."""
+    if not snapshot or not wanted:
+        return
+    product = snapshot["product"]
+    pages = snapshot["pages"]
+
+    def page_ids(items):
+        return [str(item["content_id"]) for item in items]
+
+    def same_document():
+        check_risk(page)
+        return page.url == snapshot["url"] and page.evaluate("() => performance.timeOrigin") == snapshot["document"]
+
+    actual_page = snapshot["current"]
+    expected = None
+    response_items = None
+
+    def on_response(response):
+        nonlocal response_items
+        if expected is None or DETAIL_API not in response.url:
+            return
+        params = video_request_params(response, product["promotion_id"])
+        if params is None or str(params.get("page_no")) != str(expected):
+            return
+        try:
+            data = response.json()
+        except (ValueError, PWError):
+            return
+        if not isinstance(data, dict) or any(data.get(key, 0) not in (0, "0") for key in ("st", "code")):
+            return
+        content = pick(data, "data", "model", "sale_content_data")
+        if isinstance(content, dict) and content.get("code", 0) in (0, "0") and isinstance(content.get("content_list"), list):
+            response_items = merge_videos([data])
+
+    page.on("response", on_response)
+    try:
+        for target, items in sorted(pages.items()):
+            ids = wanted.intersection(page_ids(items))
+            wanted = wanted - ids
+            if not ids:
+                continue
+            while actual_page != target:
+                if not same_document():
+                    raise ValueError("详情页已切换或刷新")
+                step = 1 if target > actual_page else -1
+                number = actual_page + step
+                button = video_page_button(page, "next" if step == 1 else "prev")
+                if button is None or (button.get_attribute("aria-disabled") == "true"
+                                      or "pagination-disabled" in (button.get_attribute("class") or "")
+                                      or button.locator("button:disabled").count() > 0):
+                    raise ValueError(f"未找到可用的视频第 {number} 页控件")
+                button.scroll_into_view_if_needed(timeout=10000)
+                human_delay(1.5, 0.4)
+                expected, response_items = number, None
+                button.click(timeout=10000)
+                deadline = time.monotonic() + args.video_page_timeout
+                while response_items is None and time.monotonic() < deadline and same_document():
+                    page.wait_for_timeout(200)
+                if not same_document():
+                    raise ValueError("翻页时详情页已切换或刷新")
+                if response_items is None or page_ids(response_items) != page_ids(pages.get(number, [])):
+                    raise ValueError(f"第 {number} 页未返回原先提交的视频清单")
+                actual_page, expected = number, None
+            if not same_document():
+                raise ValueError("详情页已切换或刷新")
+            if len(pages) > 1:
+                # The response can arrive before the new cards render.
+                deadline = time.monotonic() + args.video_page_timeout
+                while not any(downloads.card_for_video(page, str(item["content_id"]),
+                                                       str(item.get("content_title") or "").strip()).count() == 1
+                              for item in items if str(item["content_id"]) in ids):
+                    if time.monotonic() >= deadline:
+                        raise ValueError(f"第 {target} 页已响应，但目标视频卡片未显示")
+                    page.wait_for_timeout(200)
+                if not same_document():
+                    raise ValueError("等待视频卡片时详情页已切换或刷新")
+            downloads.download_page(page, items, ids, product)
+    except (ValueError, PWTimeoutError) as exc:
+        log(f"      [插件翻页] {product['product_id']} 在原详情中停止下载：{exc}")
+    finally:
+        page.remove_listener("response", on_response)
 
 
 def read_detail_header(page) -> Dict[str, Any]:

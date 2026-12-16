@@ -712,6 +712,30 @@
 .app .topbar h1 { font-size: 17px; font-weight: 650; letter-spacing: 0; }
 .app .topbar span { font-size: 12px; }
 .app .topbar-actions { gap: 9px; }
+.app .topbar-with-compute-links {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
+  grid-template-areas: 'title compute actions';
+}
+.topbar-with-compute-links .topbar-title { grid-area: title; }
+.topbar-with-compute-links .topbar-actions { grid-area: actions; }
+.topbar-compute-links {
+  grid-area: compute;
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+.topbar-compute-links a {
+  color: #1d4ed8;
+  font-size: 16px;
+  font-weight: 650;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+.topbar-compute-links a:is(:hover, :focus-visible) { color: #be123c; }
 .app .search {
   height: 36px;
   min-width: 240px;
@@ -983,6 +1007,22 @@
   .app .topbar { padding-right: 20px; padding-left: 20px; }
   .app .content { padding: 22px 20px 30px; }
   .app .search { min-width: 190px; }
+}
+
+@media (max-width: 1100px) {
+  .app .topbar-with-compute-links {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'title actions' 'compute compute';
+    gap: 6px 12px;
+    padding-block: 8px;
+  }
+  .topbar-compute-links a { padding-block: 5px; }
+}
+
+@media (760px < width <= 1100px) {
+  .app .topbar-with-compute-links .search { width: 190px; min-width: 0; }
+  .app .topbar-with-compute-links .role-pill > span { max-width: 96px; }
 }
 
 @media (max-width: 640px) {

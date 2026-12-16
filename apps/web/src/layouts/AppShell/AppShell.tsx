@@ -14,6 +14,8 @@ import {useQuery} from '@tanstack/react-query';
 import {appealsApi} from '../../services/appeals-api';
 import {NotificationInbox} from '../../pages/appeals/MessageCenter';
 
+const enterpriseAiPath = '/enterprise?tab=ai';
+
 const roleLabels: Record<Role, string> = {
   tenant_admin: '企业管理员',
   brand_operator: '品牌运营 · 陈国军',
@@ -41,6 +43,8 @@ export function AppShell({ children, role, state, notify, resetPlatformState }: 
   const workflowItems = availableItems.filter((item) => item.step);
   const customFissionItems = availableItems.filter((item) => item.customFission && (!item.roles || item.roles.includes(role)));
   const overviewItems = availableItems.filter((item) => !item.step && !item.customFission && (!item.roles || item.roles.includes(role)));
+  const showComputeLinks = hasWorkspace && current?.path === '/product-selection';
+  const canConfigureAi = overviewItems.some((item) => item.path === '/enterprise');
   const accountName = session?.displayName ?? roleLabels[role].split(' · ')[1] ?? workspaceName;
   const roleName = roleLabels[role].split(' · ')[0];
   const hasWorkflowBar = hasWorkspace && Boolean(current?.step || current?.customFission);
@@ -117,7 +121,16 @@ export function AppShell({ children, role, state, notify, resetPlatformState }: 
   const stateWorkflowIndex = isRecreationRoute ? 0 : workflowItems.findIndex((item) => item.step === state.currentStep);
   const workflowProgressIndex = currentWorkflowIndex >= 0 ? currentWorkflowIndex : stateWorkflowIndex;
 
-  return <div className="app"><aside className="sidebar"><div className="brand"><div className="logo">龙</div><div><strong>{runtimeSettings.general.platformName}</strong></div></div><nav className="side-nav" aria-label="主导航"><div className="nav-caption">核心工作流</div><div className="nav-card-list">{workflowItems.map((item) => renderNavCard(item))}</div><div className="nav-caption overview">自定义裂变</div><div className="nav-card-list">{customFissionItems.map((item) => renderNavCard(item))}</div><div className="nav-caption overview">创作工具</div><div className="nav-card-list">{overviewItems.map((item) => renderNavCard(item))}</div></nav></aside><section className="main"><header className="topbar"><div><h1>{current?.label || '页面'}</h1>{isSyncingWorkspaceData && <span>当前空间数据同步中</span>}</div><div className="topbar-actions">
+  return <div className="app"><aside className="sidebar"><div className="brand"><div className="logo">龙</div><div><strong>{runtimeSettings.general.platformName}</strong></div></div><nav className="side-nav" aria-label="主导航"><div className="nav-caption">核心工作流</div><div className="nav-card-list">{workflowItems.map((item) => renderNavCard(item))}</div><div className="nav-caption overview">自定义裂变</div><div className="nav-card-list">{customFissionItems.map((item) => renderNavCard(item))}</div><div className="nav-caption overview">创作工具</div><div className="nav-card-list">{overviewItems.map((item) => renderNavCard(item))}</div></nav></aside><section className="main"><header className={`topbar${showComputeLinks ? ' topbar-with-compute-links' : ''}`}><div className="topbar-title"><h1>{current?.label || '页面'}</h1>{isSyncingWorkspaceData && <span>当前空间数据同步中</span>}</div>
+        {showComputeLinks && <nav className="topbar-compute-links" aria-label="算力与 AI 配置">
+          <a href="https://ai.longdaoec.com" target="_blank" rel="noopener noreferrer" title="在新标签页打开算力充值">算力充值→</a>
+          {canConfigureAi && <Link to={enterpriseAiPath} onClick={(event) => {
+            if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            void prepareWorkflowLeave().then(() => navigate(enterpriseAiPath)).catch(error => notify(error instanceof Error ? error.message : '草稿未保存，请保存后再切换页面'));
+          }}>去配置</Link>}
+        </nav>}
+        <div className="topbar-actions">
           {hasWorkspace && <form className="search" role="search" onSubmit={(event) => {
             event.preventDefault();
             const keyword = searchText.trim();

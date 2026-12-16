@@ -65,28 +65,7 @@ def fetch_product(context, product, args, page=None):
     if getattr(context, 'endpoint', None):
         (out / 'browser-endpoint.txt').write_text(context.endpoint, encoding='utf8')
     if hasattr(args, 'repair_video_ids'):
-        committed = load_json(out / 'committed.json') or []
-        if product['product_id'] not in committed:
-            raise RuntimeError('Download began before metadata acknowledgement')
-        with (out / 'repair-attempts.jsonl').open('a', encoding='utf8') as evidence:
-            evidence.write(json.dumps({'productId': product['product_id'], 'ids': sorted(args.repair_video_ids)}) + '\n')
-        for index, video_id in enumerate(sorted(args.repair_video_ids)):
-            fixture = out / f'sample-{video_id}.mp4'
-            if not fixture.is_file():
-                fixture = out / 'sample.mp4'
-            if not fixture.is_file():
-                continue
-            if index == 1 and (out / 'hold-second-download').exists():
-                (out / 'second-download-waiting').touch()
-                limit = time.monotonic() + 15
-                while not (out / 'allow-second-download').exists():
-                    if time.monotonic() > limit: raise RuntimeError('test fixture download wait timed out')
-                    time.sleep(0.05)
-            (args.plugin_downloads.verified / f'{video_id}.mp4').write_bytes(fixture.read_bytes())
-            args.plugin_downloads.on_verified(product['product_id'], video_id)
-            args.plugin_downloads.on_verified(product['product_id'], video_id)
-            if index == 1:
-                (out / 'second-download-verified').touch()
+        download_current_detail(page, args, {'product': product}, args.plugin_downloads, args.repair_video_ids)
         return {}
     if (out / 'repair-attempts-only').exists():
         raise RuntimeError('Already committed product was collected again')
@@ -98,6 +77,8 @@ def fetch_product(context, product, args, page=None):
             time.sleep(0.05)
     ids = load_json(out / 'video-ids.json') or (['7690847101840456063', '7690847101840456064'] if (out / 'two-videos').exists() else ['7690847101840456063'])
     detail = {"info": {"price": 19}, "videos": [{"content_id": video_id} for video_id in ids], "collection": {"source_exhausted": True, "total_videos": len(ids)}, "incomplete_first": product['product_id'] == '1', "broken": (out / 'fail-first').exists() and product['product_id'] == '1'}
+    if hasattr(args, 'video_page_snapshot'):
+        args.video_page_snapshot.update(product=product)
     downloads = getattr(args, 'plugin_downloads', None)
     sample = out / 'sample.mp4'
     if downloads is not None and sample.is_file():
@@ -106,6 +87,32 @@ def fetch_product(context, product, args, page=None):
         if downloads.on_verified is not None:
             downloads.on_verified(product['product_id'], video_id)
     return detail
+
+def download_current_detail(page, args, snapshot, downloads, wanted):
+    out = Path(args.out_dir).parent
+    product_id = snapshot['product']['product_id']
+    committed = load_json(out / 'committed.json') or []
+    if product_id not in committed:
+        raise RuntimeError('Download began before metadata acknowledgement')
+    with (out / 'repair-attempts.jsonl').open('a', encoding='utf8') as evidence:
+        evidence.write(json.dumps({'productId': product_id, 'ids': sorted(wanted)}) + '\n')
+    for index, video_id in enumerate(sorted(wanted)):
+        fixture = out / f'sample-{video_id}.mp4'
+        if not fixture.is_file():
+            fixture = out / 'sample.mp4'
+        if not fixture.is_file():
+            continue
+        if index == 1 and (out / 'hold-second-download').exists():
+            (out / 'second-download-waiting').touch()
+            limit = time.monotonic() + 15
+            while not (out / 'allow-second-download').exists():
+                if time.monotonic() > limit: raise RuntimeError('test fixture download wait timed out')
+                time.sleep(0.05)
+        (downloads.verified / f'{video_id}.mp4').write_bytes(fixture.read_bytes())
+        downloads.on_verified(product_id, video_id)
+        downloads.on_verified(product_id, video_id)
+        if index == 1:
+            (out / 'second-download-verified').touch()
 
 class PluginVideoDownloads:
     def __init__(self, browser, out):

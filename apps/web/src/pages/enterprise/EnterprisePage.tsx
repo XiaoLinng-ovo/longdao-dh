@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { Copy, MailPlus, Pause, Play, RefreshCw, Trash2, UserCog, X } from 'lucide-react';
 import { EnterpriseAiForm } from './EnterpriseAiForm';
 import { NativeVideoDiagnosticsPanel } from '../model-config/NativeVideoDiagnosticsPanel';
@@ -30,10 +31,13 @@ export function InvitationLink({invitation}:{invitation:Invitation}) {
 
 const roleName=(role:string)=>role==='tenant_admin'?'企业管理员':role==='platform_admin'?'平台管理员':'员工';
 const statusName=(status:string)=>({active:'正常',disabled:'已停用',removed:'已移出',suspended:'账号禁用'}[status]??status);
+const enterpriseTabs = [['members','成员管理'],['ai','AI 配置'],['settings','企业设置']] as const;
 
 export function EnterprisePage() {
   const {session}=useAuthSession(),client=useQueryClient();
-  const [tab,setTab]=useState('members'),[email,setEmail]=useState(''),[inviteRole,setInviteRole]=useState('brand_operator');
+  const [searchParams,setSearchParams]=useSearchParams();
+  const tab=enterpriseTabs.find(([id])=>id===searchParams.get('tab'))?.[0]??'members';
+  const [email,setEmail]=useState(''),[inviteRole,setInviteRole]=useState('brand_operator');
   const [inviteFilter,setInviteFilter]=useState('all');
   const [selectedInvitation,setSelectedInvitation]=useState<{id:string;scope:string}|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[failed,setFailed]=useState(false);
   const scope=[session?.id,session?.workspaceId];
@@ -48,7 +52,14 @@ export function EnterprisePage() {
   }
   const query=tab==='ai'?ai:members;
   return <div className="enterprise-page"><header><h2>{meta.data?.name??'我的企业'}</h2><button className="enterprise-icon" title="刷新" aria-label="刷新" disabled={busy||query.isFetching||meta.isFetching} onClick={()=>{void query.refetch();void meta.refetch();}}><RefreshCw/></button></header>
-    <div className="enterprise-tabs" role="tablist" aria-label="企业管理">{[['members','成员管理'],['ai','AI 配置'],['settings','企业设置']].map(([id,label])=><button key={id} role="tab" aria-selected={tab===id} onClick={()=>{setTab(id);setMessage('');}}>{label}</button>)}</div>
+    <div className="enterprise-tabs" role="tablist" aria-label="企业管理">{enterpriseTabs.map(([id,label])=><button key={id} role="tab" aria-selected={tab===id} onClick={()=>{
+      if(tab!==id){
+        const next=new URLSearchParams(searchParams);
+        if(id==='members')next.delete('tab');else next.set('tab',id);
+        setSearchParams(next);
+      }
+      setMessage('');
+    }}>{label}</button>)}</div>
     {message&&<p className="enterprise-message" role={failed?'alert':'status'}>{message}</p>}
     {(query.isPending||busy)&&<OperationProgress title={busy?'正在保存企业信息':'正在加载企业信息'}/>}
     {query.error&&<p role="alert">{query.error.message}</p>}

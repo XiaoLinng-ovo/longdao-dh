@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import runpy
 import tempfile
 import time
 import unittest
@@ -56,8 +57,38 @@ class PluginSelectionTests(unittest.TestCase):
         with patch.object(app, 'check_risk'), patch.object(app, 'wait_for_text'), patch.object(
                 app, 'click_tab_with_retry', return_value=False), patch.object(app, 'read_detail_header', return_value={}):
             app.fetch_product(context, PRODUCT, args, page=page)
-        self.assertEqual(snapshot, {"product": PRODUCT, "items": [item(FIRST), item(SECOND)]})
+        self.assertEqual(snapshot["product"], PRODUCT)
+        self.assertEqual(snapshot["pages"], {1: [item(FIRST), item(SECOND)]})
+        self.assertEqual(snapshot["current"], 1)
+        self.assertEqual(snapshot["url"], page.url)
         self.assertEqual(page.goto.call_count, 1)
+
+    def test_changed_page_response_does_not_click_or_reopen_the_detail(self):
+        first, second = [item(FIRST), item(SECOND)], [item(THIRD)]
+        snapshot = {"product": PRODUCT, "pages": {1: first, 2: second}, "current": 2,
+                    "url": app.DETAIL_URL.format(pid=PRODUCT["promotion_id"]), "document": 100}
+        page = MagicMock(url=snapshot["url"])
+        page.evaluate.return_value = 100
+        page.on.side_effect = lambda _event, callback: setattr(page, "response_listener", callback)
+        previous = MagicMock()
+        previous.get_attribute.return_value = ""
+        previous.locator.return_value.count.return_value = 0
+        response = MagicMock(url=app.DETAIL_API)
+        response.request.post_data_json = {"biz_id": PRODUCT["promotion_id"], "dynamic_params": {
+            "sale_content_data_params": {"content_type": "video", "page_no": 1}}}
+        response.json.return_value = payload([item(THIRD)])
+        previous.click.side_effect = lambda **_: page.response_listener(response)
+        downloads = MagicMock()
+        with patch.object(app, "check_risk"), patch.object(app, "human_delay"), patch.object(
+                app, "video_page_button", return_value=previous) as pager:
+            app.download_current_detail(page, SimpleNamespace(video_page_timeout=1), snapshot, downloads,
+                                        {FIRST, SECOND, THIRD})
+        pager.assert_called_once_with(page, "prev")
+        downloads.download_page.assert_not_called()
+        page.goto.assert_not_called()
+        page.reload.assert_not_called()
+        self.assertEqual(page.on.call_count, 1)
+        self.assertEqual(page.remove_listener.call_args, page.on.call_args)
 
     def test_cross_frame_id_download_continues_after_timeout_and_rejects_late_guid(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -290,6 +321,137 @@ class PluginSelectionTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("BUYIN_PLUGIN_TEST_CHROME"), "Set BUYIN_PLUGIN_TEST_CHROME to test with local Chrome")
 class PluginBrowserTests(unittest.TestCase):
+    def test_committed_video_download_continues_on_page_two_without_reopening_detail(self):
+        script = Path(__file__).resolve().parents[2] / 'scripts' / 'buyin-single-product-collector.py'
+        collect_sequence = runpy.run_path(str(script))['collect_sequence']
+        ids = [f"76000000000000000{i:02d}" for i in range(24)]
+        records = [item(vid) for vid in ids]
+        events = []
+        with tempfile.TemporaryDirectory() as tmp, app.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ['BUYIN_PLUGIN_TEST_CHROME'])
+            try:
+                page = browser.new_page()
+                url = app.DETAIL_URL.format(pid=PRODUCT['promotion_id'])
+                page.route(url, lambda route: route.fulfill(content_type='text/html; charset=utf-8', body=f"""
+                    <style>.aurora-pagination-prev, .aurora-pagination-next {{display: inline-block}}</style>
+                    <button role="tab" aria-selected="false" onclick="this.setAttribute('aria-selected', 'true')">带货内容</button>
+                    <button role="tab" aria-selected="false" onclick="this.setAttribute('aria-selected', 'true'); load(1)">视频</button>
+                    <div>带货数据</div>
+                    <section id="rc-tabs-1-panel-content">
+                      <div class="aurora-spin-nested-loading"><div><div><div id="cards"></div></div></div></div>
+                      <div class="paginationContainer">共 24 个视频<ul>
+                        <li class="aurora-pagination-prev"><button onclick="load(current - 1)">Previous</button></li>
+                        <li class="aurora-pagination-next"><button onclick="load(current + 1)">Next</button></li>
+                      </ul></div>
+                    </section>
+                    <script>
+                    let current = 1;
+                    async function load(number) {{
+                        current = number;
+                        const response = await fetch('{app.DETAIL_API}', {{method: 'POST', body: JSON.stringify({{
+                            biz_id: '{PRODUCT['promotion_id']}', dynamic_params: {{sale_content_data_params: {{
+                                content_type: 'video', page_no: number
+                            }}}}
+                        }})}});
+                        const data = await response.json();
+                        setTimeout(() => {{
+                            document.getElementById('cards').innerHTML = data.data.model.sale_content_data.content_list
+                                .map(item => `<div style="height:20px" data-video-id="${{item.content_id}}">${{item.content_title}}</div>`).join('');
+                        }}, 100);
+                    }}
+                    </script>
+                """))
+
+                def api(route):
+                    number = route.request.post_data_json['dynamic_params']['sale_content_data_params']['page_no']
+                    events.append(('page', number))
+                    data = payload(records[(number - 1) * 12:number * 12])
+                    data['data']['model']['sale_content_data']['count'] = 24
+                    route.fulfill(json=data)
+
+                page.route(f'**{app.DETAIL_API}', api)
+                navigations = []
+                page.on('framenavigated', lambda frame: navigations.append(frame.url) if frame == page.main_frame else None)
+                snapshot = {}
+                args = SimpleNamespace(videos=20, video_page_snapshot=snapshot, video_page_timeout=2,
+                                       video_scroll=0, level='3', time_range='3', sort='2')
+                downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp))
+                downloads.on_verified = lambda pid, vid: events.append(('ready', pid, vid))
+
+                def collect(product):
+                    detail = app.fetch_product(page.context, product, args, page=page)
+                    self.assertEqual(detail['collection']['pages'], [1, 2], detail['collection'])
+                    return {'productId': product['product_id'], 'videos': detail['videos'][:args.videos]}
+
+                def download(tab, vid, _title, target):
+                    self.assertIs(tab, page)
+                    self.assertTrue(tab.locator(f'[data-video-id="{vid}"]').is_visible())
+                    events.append(('download', vid))
+                    target.write_bytes(vid.encode())
+
+                with patch.object(app, 'human_delay'), patch.object(app, 'read_detail_header', return_value={}), \
+                        patch.object(downloads, 'download', side_effect=download), patch.object(downloads, 'wait_with_risk_checks'):
+                    collect_sequence([PRODUCT], set(), collect, lambda _: events.append(('commit',)), lambda _: None,
+                                     after_commit=lambda _, bundle: app.download_current_detail(
+                                         page, args, snapshot, downloads, {v['content_id'] for v in bundle['videos']}))
+                self.assertEqual(navigations, [url])
+                expected = [('page', 1), ('page', 2), ('commit',)]
+                for number, batch in [(1, ids[:12]), (2, ids[12:20])]:
+                    expected.append(('page', number))
+                    for vid in batch:
+                        expected.extend([('download', vid), ('ready', PRODUCT['product_id'], vid)])
+                self.assertEqual(events, expected)
+                self.assertEqual({file.stem for file in downloads.verified.iterdir()}, set(ids[:20]))
+            finally:
+                browser.close()
+
+    def test_download_uses_video_pager_when_reported_count_equals_first_page_size(self):
+        ids = [f"76000000000000000{i:02d}" for i in range(24)]
+        first, second = (payload([item(vid) for vid in batch]) for batch in (ids[:12], ids[12:]))
+        with app.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ["BUYIN_PLUGIN_TEST_CHROME"])
+            try:
+                for mode in ("metadata", "download"):
+                    with self.subTest(mode=mode):
+                        page = browser.new_page()
+                        page.set_content("""
+                            <style>.aurora-pagination-next { display: inline-block; }</style>
+                            <div class="paginationContainer">共 99 个视频<ul><li class="aurora-pagination-next">
+                                <button onclick="window.wrong = true">Other next</button></li></ul></div>
+                            <div id="rc-tabs-1-panel-content"><div class="paginationContainer">共 24 个视频
+                                <ul><li class="aurora-pagination-next"><button onclick="loadVideoPage()">Next</button></li></ul>
+                            </div></div>
+                        """)
+                        args = SimpleNamespace(videos=20, video_scroll=0, video_page_timeout=2, level="3",
+                                               time_range="3", sort="2")
+                        payloads, pages = [first], {1: {"total": 12, "payload": first}}
+                        events = []
+
+                        def load_next():
+                            events.append("next")
+                            payloads.append(second)
+                            pages[2] = {"total": 12, "payload": second}
+
+                        page.expose_function("loadVideoPage", load_next)
+                        if mode == "download":
+                            downloads = MagicMock()
+                            downloads.verified = Path("verified")
+                            downloads.download_page.side_effect = lambda _, items, wanted, _product: events.extend(
+                                row["content_id"] for row in items if row["content_id"] in wanted)
+                            downloads.verified_file_exists.side_effect = lambda path: path.stem in events
+                            args.plugin_downloads = downloads
+                            args.repair_video_ids = set(ids[:20])
+                        with patch.object(app, "human_delay"), patch.object(app, "check_risk"):
+                            result = app.collect_video_pages(page, payloads, pages, args, PRODUCT)
+                        self.assertEqual(result["pages"], [1, 2], result["incomplete_reason"])
+                        self.assertEqual(result["collected_videos"], 24)
+                        self.assertFalse(result["source_exhausted"])
+                        self.assertEqual(events, ["next"] if mode == "metadata" else ids[:12] + ["next"] + ids[12:20])
+                        self.assertFalse(page.evaluate("Boolean(window.wrong)"))
+                        page.close()
+            finally:
+                browser.close()
+
     def test_visible_buttons_after_reordering_wrong_id_stale_file_and_risk(self):
         with tempfile.TemporaryDirectory() as tmp, app.sync_playwright() as pw:
             root = Path(tmp)

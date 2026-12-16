@@ -190,6 +190,14 @@ def main():
                 viewport=None, slow_mo=60, args=["--disable-popup-blocking", "--start-maximized", "--remote-debugging-port=0"])
             page = context.pages[0] if context.pages else context.new_page()
         downloads = None
+        detail_sessions = {}
+
+        def close_detail_sessions():
+            for detail_page, _, _, _ in detail_sessions.values():
+                if detail_page is not page:
+                    detail_page.close()
+            detail_sessions.clear()
+
         try:
             if cli.plugin_downloads:
                 downloads = source.PluginVideoDownloads(browser, out)
@@ -197,6 +205,7 @@ def main():
                     print(json.dumps({"type": "plugin-video-ready", "productId": product_id,
                                       "videoId": video_id}), file=sys.__stdout__, flush=True)
                 downloads.on_verified = on_verified
+
             source.load_category_catalog(page, first, out, industry_id=industry)
             for args in args_by_period.values():
                 if source.collection_targets(args) != [(int(industry), int(subcategory))]:
@@ -208,18 +217,27 @@ def main():
                     selected.setdefault(str(product["product_id"]), product)
             selected = list(selected.values())[:config["productsPerTarget"]]
 
-            video_page_snapshot = {}
-
             def collect(product):
+                close_detail_sessions()
                 periods = []
                 for period, args in args_by_period.items():
                     current = next((p for p in index[period] if p["product_id"] == product["product_id"]), None)
                     if current is None:
                         current = {**product, "page_views": None, "likes": None, "gmv_range": None}
-                    # The ranking is already saved. Reuse this tab for every detail and retry.
-                    video_page_snapshot.clear()
-                    period_args = SimpleNamespace(**vars(args), video_page_snapshot=video_page_snapshot) if downloads else args
-                    detail = source.fetch_product(context, current, period_args, page=page)
+                    promotion = str(current["promotion_id"])
+                    if downloads is None:
+                        detail = source.fetch_product(context, current, args, page=page)
+                    elif promotion in detail_sessions:
+                        # Detail requests depend on promotion, not the ranking's period.
+                        # The period's own ranking fields are still used to build its rows.
+                        detail = detail_sessions[promotion][3].copy()
+                    else:
+                        detail_page = context.new_page() if detail_sessions else page
+                        snapshot = {}
+                        detail_sessions[promotion] = (detail_page, args, snapshot, None)
+                        detail = source.fetch_product(context, current,
+                            SimpleNamespace(**vars(args), video_page_snapshot=snapshot), page=detail_page)
+                        detail_sessions[promotion] = (detail_page, args, snapshot, detail.copy())
                     if not source.detail_complete(detail, args.videos):
                         incomplete = detail if isinstance(detail, dict) else {}
                         info = incomplete.get("info") or {}
@@ -272,25 +290,27 @@ def main():
                         SimpleNamespace(**vars(args), plugin_downloads=downloads,
                                          repair_video_ids=missing), page=page)
 
-            def download_after_commit(product, bundle):
-                wanted = {video["视频ID"] for period in bundle["periods"] for video in period["videos"]
-                          if video.get("视频ID")}
-                for vid in sorted(wanted):
-                    if downloads.verified_file_exists(downloads.verified / f"{vid}.mp4"):
+            def download_after_commit(_product, bundle):
+                try:
+                    wanted = {video["视频ID"] for period in bundle["periods"] for video in period["videos"]
+                              if video.get("视频ID")}
+                    existing = {vid for vid in wanted if downloads.verified_file_exists(downloads.verified / f"{vid}.mp4")}
+                    for vid in sorted(existing):
                         on_verified(bundle["productId"], vid)
-                # Download only committed IDs; each verified card notifies the server
-                # before the browser moves on to the next one.
-                current = video_page_snapshot.get("product")
-                items = video_page_snapshot.get("items", [])
-                missing = {vid for vid in wanted if not downloads.verified_file_exists(downloads.verified / f"{vid}.mp4")}
-                if (missing and current is not None and str(current["product_id"]) == bundle["productId"]
-                        and missing <= {str(item["content_id"]) for item in items}):
-                    downloads.download_page(page, items, missing, current)
-                    # Don't reload the same page immediately after a card failed. The
-                    # final repair pass can retry whichever IDs are still missing.
-                    return
-                download_missing(product, wanted)
+                    missing = wanted - existing
+                    for detail_page, args, snapshot, _ in detail_sessions.values():
+                        if not missing:
+                            break
+                        if len(detail_sessions) > 1:
+                            detail_page.bring_to_front()
+                        source.download_current_detail(detail_page, args, snapshot, downloads, missing)
+                        missing = {vid for vid in missing if not downloads.verified_file_exists(downloads.verified / f"{vid}.mp4")}
+                finally:
+                    close_detail_sessions()
 
+            # A resumed task may have committed metadata before the browser was stopped.
+            # Only those older products may need to be opened for download repair.
+            previously_committed = completed.copy()
             collect_sequence(selected, completed, collect, commit, checkpoint, skipped, skip,
                              after_commit=download_after_commit if downloads is not None else None)
             if downloads is not None:
@@ -300,9 +320,10 @@ def main():
                     raise RuntimeError("Invalid plugin repair plan")
                 for product in selected:
                     pid = str(product["product_id"])
-                    if pid in completed and plan["products"].get(pid):
+                    if pid in previously_committed and plan["products"].get(pid):
                         download_missing(product, set(plan["products"][pid]))
         finally:
+            close_detail_sessions()
             if downloads is not None:
                 try:
                     downloads.close()
