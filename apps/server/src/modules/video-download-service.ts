@@ -16,6 +16,7 @@ import {recordVideoFingerprint} from './resource-video-identity.js';
 import { storageOperationError } from '../infrastructure/storage-errors.js';
 import { pauseStalledDownloads, refreshDownloadLifecycle } from './video-download-lifecycle.js';
 import { resolveResourceAsset } from './resource-reuse.js';
+import { RequestTimeoutError, withRequestDeadline } from '../infrastructure/request-deadline.js';
 
 type Source = { id:string; productId:string; sourceUrl:string; videoId?:string; title:string; creatorName?:string; platform?:string; views?:number; conversionRate?:number; productName?:string; categoryPath?:string; productUrl?:string; assetId?:string; sharedWorkspaceId?:string; sharedMaterialId?:string; attachToSource?:boolean; autoArchive?:boolean; storageReuse?:'shared_reference'|'workspace_existing' };
 export type DownloadJob = {id:string;batchId:string;workspaceId:string;sourceId:string;sourceUrl:string;downloadUrl:string|null;productId:string;title:string;mode:'direct'|'browser'|'resolve';status:string;attempts:number;error:string|null;materialId:string|null;leaseToken:string|null;sourceMetadata:Source;objectKey:string|null;bucket:string|null};
@@ -289,7 +290,7 @@ export async function failDownloadJob(jobId:string,token:string,message:string,r
 }
 
 /** All download methods and manual uploads share the same ingestion boundary. */
-export async function ingestDownloadBuffer(job:DownloadJob,buffer:Buffer,attachToSource=false){
+export async function ingestDownloadBuffer(job:DownloadJob,buffer:Buffer,attachToSource=false,storageTimeoutMs=120_000){
  const token=job.leaseToken; if(!token)throw new HttpError(409,'DOWNLOAD_LEASE_INVALID');
  const owned=await query("UPDATE video_download_jobs SET status='verifying',updated_at=now() WHERE id=$1 AND lease_token=$2 AND lease_until>now() AND status IN ('downloading','uploading') RETURNING id",[job.id,token]);
  if(!owned?.rowCount)throw new HttpError(409,'DOWNLOAD_LEASE_INVALID','任务已结束或已由其他执行器接管');
@@ -304,15 +305,26 @@ export async function ingestDownloadBuffer(job:DownloadJob,buffer:Buffer,attachT
    const posterKey=productPrefix+'/'+job.id+'-'+token+'.jpg';
   const stillOwned=await query(`SELECT 1 FROM video_download_jobs WHERE id=$1 AND lease_token=$2 AND lease_until>now() AND status='verifying'`,[job.id,token]);
   if(!stillOwned?.rowCount)throw new HttpError(409,'DOWNLOAD_LEASE_INVALID');
-  await storage.ensureBucket();
-  published=await storage.putObject({objectKey:key,body:media.buffer,mimeType:media.mimeType});
-  publishedPoster=await storage.putObject({objectKey:posterKey,body:poster.buffer,mimeType:poster.mimeType});
-   if(!await storage.headObject(publishedPoster.bucket,publishedPoster.objectKey))throw new Error('封面上传后无法读取');
-   if(!await storage.headObject(published.bucket,published.objectKey))throw new Error('文件上传后无法读取');
-  // Validate storage receipt, not just the local download. SHA-256 must match exactly.
-  const stored=await storage.readObject(published.bucket,published.objectKey,MAX_VIDEO_BYTES);
-  const {createHash}=await import('node:crypto');
-  if(createHash('sha256').update(stored).digest('hex')!==media.checksum)throw new Error('视频上传校验和不一致，请重试');
+  await withRequestDeadline(storageTimeoutMs, async signal=>{
+   await storage.ensureBucket(undefined,signal);
+   signal.throwIfAborted();
+   published={bucket:storage.defaultBucket,objectKey:key};
+   const videoReceipt=await storage.putObject({objectKey:key,body:media.buffer,mimeType:media.mimeType,signal});
+   signal.throwIfAborted();
+   published=videoReceipt;
+   publishedPoster={bucket:storage.defaultBucket,objectKey:posterKey};
+   const posterReceipt=await storage.putObject({objectKey:posterKey,body:poster.buffer,mimeType:poster.mimeType,signal});
+   signal.throwIfAborted();
+   publishedPoster=posterReceipt;
+   if(!await storage.headObject(publishedPoster.bucket,publishedPoster.objectKey,signal))throw new Error('封面上传后无法读取');
+   signal.throwIfAborted();
+   if(!await storage.headObject(published.bucket,published.objectKey,signal))throw new Error('文件上传后无法读取');
+   signal.throwIfAborted();
+   const stored=await storage.readObject(published.bucket,published.objectKey,MAX_VIDEO_BYTES,signal);
+   signal.throwIfAborted();
+   const {createHash}=await import('node:crypto');
+   if(createHash('sha256').update(stored).digest('hex')!==media.checksum)throw new Error('视频上传校验和不一致，请重试');
+  });
   return await withTransaction(async client=>{
    const current=await client.query(`SELECT 1 FROM video_download_jobs WHERE id=$1 AND lease_token=$2 AND lease_until>now() AND status='verifying' FOR UPDATE`,[job.id,token]);
    if(!current.rowCount)throw new HttpError(409,'DOWNLOAD_LEASE_INVALID');
@@ -340,14 +352,16 @@ export async function ingestDownloadBuffer(job:DownloadJob,buffer:Buffer,attachT
    return material.rows[0].id as string;
   });
  }catch(error){
-  if(published)await storage.deleteObject(published.bucket,published.objectKey);
-   if(publishedPoster)await storage.deleteObject(publishedPoster.bucket,publishedPoster.objectKey);
-  await failDownloadJob(job.id,token,error instanceof Error?error.message:'下载文件校验失败',job.sourceMetadata.autoArchive===true);throw error;
+  await Promise.all([published,publishedPoster].map(object=>object
+   ? withRequestDeadline(5_000,signal=>storage.deleteObject(object.bucket,object.objectKey,signal)).catch(()=>false)
+   : Promise.resolve(false)));
+  const failure=error instanceof RequestTimeoutError?new Error(`对象存储上传或校验超时（${storageTimeoutMs}ms）`,{cause:error}):error;
+  await failDownloadJob(job.id,token,failure instanceof Error?failure.message:'下载文件校验失败',job.sourceMetadata.autoArchive===true);throw failure;
  }
 }
 
 /** Operator-only local bridge; all bytes still pass through the regular ingest boundary. */
-export async function importArchivedSourceVideo(workspaceId:string,userId:string,sourceId:string,buffer:Buffer){
+export async function importArchivedSourceVideo(workspaceId:string,userId:string,sourceId:string,buffer:Buffer,storageTimeoutMs=120_000){
  return withTransaction(async client=>{
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`video-archive:${workspaceId}:${sourceId}`]);
   const actor=await client.query('SELECT 1 FROM memberships WHERE workspace_id=$1 AND user_id=$2 AND role=ANY($3::text[])',[workspaceId,userId,writerRoles]);
@@ -359,8 +373,8 @@ export async function importArchivedSourceVideo(workspaceId:string,userId:string
    FROM video_materials v JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id
    WHERE v.workspace_id=$1 AND v.id::text=$2 AND a.status='ready' AND a.deleted_at IS NULL AND a.byte_size>0 AND a.mime_type LIKE 'video/%'`,[workspaceId,sourceId]);
   const ready=existing.rows[0];
-  if(ready&&await storage.checkObject(ready.bucket,ready.objectKey)){
-    await ensureArchivedVideoPoster(workspaceId,sourceId,ready.assetId,buffer);
+  if(ready&&await withRequestDeadline(storageTimeoutMs,signal=>storage.checkObject(ready.bucket,ready.objectKey,signal))){
+    await ensureArchivedVideoPoster(workspaceId,sourceId,ready.assetId,buffer,storageTimeoutMs);
     return {materialId:ready.id,assetId:ready.assetId,reused:true};
    }
   const batchId=await createDownloadBatch(workspaceId,userId,randomUUID(),[sourceId],[source.rows[0].productId],'archive-import','preview-upload','direct');
@@ -370,7 +384,7 @@ export async function importArchivedSourceVideo(workspaceId:string,userId:string
   const job=claimed?.rows[0];
   if(!job)throw new HttpError(409,'DOWNLOAD_JOB_BUSY');
   try{
-   const materialId=await ingestDownloadBuffer(job,buffer,true);
+   const materialId=await ingestDownloadBuffer(job,buffer,true,storageTimeoutMs);
    const asset=await query<{assetId:string}>('SELECT asset_id AS "assetId" FROM video_materials WHERE workspace_id=$1 AND id=$2',[workspaceId,materialId]);
    return {materialId,assetId:asset!.rows[0].assetId,reused:false};
   }finally{
@@ -465,7 +479,7 @@ export async function completeManualUpload(workspaceId:string,userId:string,batc
 }
 
 /** Backfill missing posters without reuploading existing videos. */
-async function ensureArchivedVideoPoster(workspaceId:string,sourceId:string,assetId:string,buffer:Buffer){
+async function ensureArchivedVideoPoster(workspaceId:string,sourceId:string,assetId:string,buffer:Buffer,storageTimeoutMs=120_000){
  let published:{bucket:string;objectKey:string}|undefined;
  try {
   await withTransaction(async client=>{
@@ -474,14 +488,23 @@ async function ensureArchivedVideoPoster(workspaceId:string,sourceId:string,asse
    const metadata=material.rows[0].metadata;
    const existing=typeof metadata.coverAssetId==='string'?await client.query<{bucket:string;objectKey:string}>(`SELECT bucket,object_key AS "objectKey" FROM assets WHERE workspace_id=$1 AND id::text=$2 AND source_asset_id=$3 AND status='ready' AND deleted_at IS NULL AND mime_type LIKE 'image/%'`,[workspaceId,metadata.coverAssetId,assetId]):undefined;
    const cover=existing?.rows[0];
-   if(cover&&await storage.headObject(cover.bucket,cover.objectKey))return;
+   if(cover&&await withRequestDeadline(storageTimeoutMs,signal=>storage.headObject(cover.bucket,cover.objectKey,signal)))return;
    const poster=await extractVideoPoster(buffer,typeof metadata.coverUrl==='string'?metadata.coverUrl:undefined);
    const video=await client.query<{objectKey:string}>(`SELECT object_key AS "objectKey" FROM assets WHERE workspace_id=$1 AND id=$2`,[workspaceId,assetId]);
    const key=video.rows[0].objectKey.replace(/\.[^/.]+$/,'')+'-poster-'+randomUUID()+'.jpg';
-   published=await storage.putObject({objectKey:key,body:poster.buffer,mimeType:poster.mimeType});
-   if(!await storage.headObject(published.bucket,published.objectKey))throw new Error('封面上传后无法读取');
-   const asset=await client.query<{id:string}>(`INSERT INTO assets(workspace_id,storage_provider,bucket,object_key,asset_type,mime_type,byte_size,checksum,width,height,status,source_asset_id,metadata) VALUES($1,$2,$3,$4,'thumbnail','image/jpeg',$5,$6,$7,$8,'ready',$9,$10::jsonb) RETURNING id`,[workspaceId,storage.storageProvider,published.bucket,key,poster.byteSize,poster.checksum,poster.width,poster.height,assetId,JSON.stringify({kind:'video-poster',coverSource:poster.source})]);
+   await withRequestDeadline(storageTimeoutMs,async signal=>{
+    published={bucket:storage.defaultBucket,objectKey:key};
+    const receipt=await storage.putObject({objectKey:key,body:poster.buffer,mimeType:poster.mimeType,signal});
+    signal.throwIfAborted();
+    published=receipt;
+    if(!await storage.headObject(published.bucket,published.objectKey,signal))throw new Error('封面上传后无法读取');
+    signal.throwIfAborted();
+   });
+   const asset=await client.query<{id:string}>(`INSERT INTO assets(workspace_id,storage_provider,bucket,object_key,asset_type,mime_type,byte_size,checksum,width,height,status,source_asset_id,metadata) VALUES($1,$2,$3,$4,'thumbnail','image/jpeg',$5,$6,$7,$8,'ready',$9,$10::jsonb) RETURNING id`,[workspaceId,storage.storageProvider,published!.bucket,key,poster.byteSize,poster.checksum,poster.width,poster.height,assetId,JSON.stringify({kind:'video-poster',coverSource:poster.source})]);
    await client.query(`UPDATE video_materials SET metadata=metadata || $3::jsonb,updated_at=now() WHERE workspace_id=$1 AND id::text=$2`,[workspaceId,sourceId,JSON.stringify({coverAssetId:asset.rows[0].id,coverSource:poster.source})]);
   });
- }catch(error){if(published)await storage.deleteObject(published.bucket,published.objectKey);throw error;}
+ }catch(error){
+  if(published)await withRequestDeadline(5_000,signal=>storage.deleteObject(published!.bucket,published!.objectKey,signal)).catch(()=>false);
+  throw error;
+ }
 }

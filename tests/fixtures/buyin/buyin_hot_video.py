@@ -51,8 +51,12 @@ def load_category_catalog(page, args, out, industry_id=4):
         raise RuntimeError("Buyin login required")
 def collection_targets(args): return [(int(args.industries), int(args.subcategories))]
 
-def collect_products(page, industry, args, subcategory):
-    return [{"product_id": str(index), "promotion_id": str(index), "name": "Product " + str(index)} for index in range(1, args.products + 1)]
+def collect_products(page, industry, args, subcategory, checkpoint=None):
+    products = [{"product_id": str(index), "promotion_id": str(index), "name": "Product " + str(index)} for index in range(1, args.products + 1)]
+    if checkpoint:
+        checkpoint(products, {"validated": True, "status": "complete", "source_exhausted": True, "pages": [1],
+                              "page_snapshots": [{"page": 1, "has_more": False, "video_ids": [], "products": products}]})
+    return products
 
 def fetch_product(context, product, args, page=None):
     if page is not context:
@@ -61,14 +65,28 @@ def fetch_product(context, product, args, page=None):
     if getattr(context, 'endpoint', None):
         (out / 'browser-endpoint.txt').write_text(context.endpoint, encoding='utf8')
     if hasattr(args, 'repair_video_ids'):
+        committed = load_json(out / 'committed.json') or []
+        if product['product_id'] not in committed:
+            raise RuntimeError('Download began before metadata acknowledgement')
         with (out / 'repair-attempts.jsonl').open('a', encoding='utf8') as evidence:
             evidence.write(json.dumps({'productId': product['product_id'], 'ids': sorted(args.repair_video_ids)}) + '\n')
-        fixture = out / 'sample.mp4'
-        if fixture.is_file():
-            for video_id in args.repair_video_ids:
-                (args.plugin_downloads.verified / f'{video_id}.mp4').write_bytes(fixture.read_bytes())
-                args.plugin_downloads.on_verified(product['product_id'], video_id)
-                args.plugin_downloads.on_verified(product['product_id'], video_id)
+        for index, video_id in enumerate(sorted(args.repair_video_ids)):
+            fixture = out / f'sample-{video_id}.mp4'
+            if not fixture.is_file():
+                fixture = out / 'sample.mp4'
+            if not fixture.is_file():
+                continue
+            if index == 1 and (out / 'hold-second-download').exists():
+                (out / 'second-download-waiting').touch()
+                limit = time.monotonic() + 15
+                while not (out / 'allow-second-download').exists():
+                    if time.monotonic() > limit: raise RuntimeError('test fixture download wait timed out')
+                    time.sleep(0.05)
+            (args.plugin_downloads.verified / f'{video_id}.mp4').write_bytes(fixture.read_bytes())
+            args.plugin_downloads.on_verified(product['product_id'], video_id)
+            args.plugin_downloads.on_verified(product['product_id'], video_id)
+            if index == 1:
+                (out / 'second-download-verified').touch()
         return {}
     if (out / 'repair-attempts-only').exists():
         raise RuntimeError('Already committed product was collected again')
@@ -78,7 +96,8 @@ def fetch_product(context, product, args, page=None):
         while not (out / "allow-second").exists():
             if time.monotonic() > limit: raise RuntimeError("test fixture wait timed out")
             time.sleep(0.05)
-    detail = {"info": {"price": 19}, "videos": [{"id": "7690847101840456063"}], "collection": {"source_exhausted": True, "total_videos": 1}, "incomplete_first": product['product_id'] == '1', "broken": (out / 'fail-first').exists() and product['product_id'] == '1'}
+    ids = load_json(out / 'video-ids.json') or (['7690847101840456063', '7690847101840456064'] if (out / 'two-videos').exists() else ['7690847101840456063'])
+    detail = {"info": {"price": 19}, "videos": [{"content_id": video_id} for video_id in ids], "collection": {"source_exhausted": True, "total_videos": len(ids)}, "incomplete_first": product['product_id'] == '1', "broken": (out / 'fail-first').exists() and product['product_id'] == '1'}
     downloads = getattr(args, 'plugin_downloads', None)
     sample = out / 'sample.mp4'
     if downloads is not None and sample.is_file():
@@ -106,4 +125,4 @@ def build_product_rows(products, details, display):
 def build_video_rows(products, details):
     if any(details[p['promotion_id']].get('broken') for p in products):
         return [{"商品ID": p['product_id'], "视频ID": "7690847101840456063", "一级类目ID": "4", "二级类目ID": "1000003282"} for p in products]
-    return [{"商品ID": p["product_id"], "视频ID": "7690847101840456063", "行业类目": "服装", "一级类目ID": "4", "二级类目": "服装", "二级类目ID": "1000003282", "发布时间": "2026-11-01 10:00:00", "播放量": "100", "视频时长(秒)": "10"} for p in products]
+    return [{"商品ID": p["product_id"], "视频ID": v['content_id'], "行业类目": "服装", "一级类目ID": "4", "二级类目": "服装", "二级类目ID": "1000003282", "发布时间": "2026-11-01 10:00:00", "播放量": "100", "视频时长(秒)": "10"} for p in products for v in details[p['promotion_id']]['videos']]

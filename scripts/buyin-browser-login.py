@@ -152,7 +152,11 @@ async def main():
     threading.Thread(target=read_commands, daemon=True).start()
     async with async_playwright() as pw:
         if args.cdp_url:
-            browser = await pw.chromium.connect_over_cdp(args.cdp_url)
+            try:
+                browser = await pw.chromium.connect_over_cdp(args.cdp_url, timeout=10000)
+            except PlaywrightError:
+                emit({"type": "error", "code": "BUYIN_LOGIN_CHROME_DISCONNECTED"})
+                return
             context = browser.contexts[0]
         else:
             context = await pw.chromium.launch_persistent_context(
@@ -184,12 +188,14 @@ async def main():
             next_check = 0
             next_login_entry = 0
             unsupported_since = None
+            login_prompt_url = None
             async def stream_frames():
                 while True:
-                    if not authenticated and urlparse(page.url).hostname in LOGIN_HOSTS:
+                    frame_url = page.url
+                    if not authenticated and (not args.cdp_url or login_prompt_url == frame_url) and urlparse(frame_url).hostname in LOGIN_HOSTS:
                         try:
                             image = await page.screenshot(type='jpeg', quality=65, timeout=1500)
-                            if not authenticated:
+                            if not authenticated and (not args.cdp_url or frame_url == page.url == login_prompt_url):
                                 emit({'type': 'state', 'status': 'waiting', 'image': base64.b64encode(image).decode(),
                                       'width': WIDTH, 'height': HEIGHT})
                         except Exception:
@@ -233,14 +239,20 @@ async def main():
                                 await page.goto(VERIFY_URL, wait_until="domcontentloaded", timeout=20000)
                                 verifying = True
                                 await page.wait_for_timeout(1500)
+                            body_url = page.url
                             body = await page.locator("body").inner_text(timeout=3000)
-                            authenticated = authenticated_url(page.url) and len(body) > 200 and not any(
-                                text in body for text in ("扫码登录", "请先登录", "登录已失效", "安全验证")
+                            blocked = any(text in body for text in ("扫码登录", "请先登录", "登录已失效", "安全验证"))
+                            if args.cdp_url:
+                                blocked = blocked or any(text in body for text in VERIFICATION_TEXT)
+                                login_prompt_url = body_url if blocked else None
+                            authenticated = authenticated_url(page.url) and len(body) > 200 and not blocked and (
+                                not args.cdp_url or body_url == page.url
                             )
                         except Exception:
                             authenticated = False
                     else:
                         verifying = False
+                        login_prompt_url = page.url
                     if authenticated:
                         emit({"type": "state", "status": "ready"})
                     else:

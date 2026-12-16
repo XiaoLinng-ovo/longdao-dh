@@ -123,6 +123,7 @@ $null
 # Local collection exports and imported platform data
 /incoming/
 **/incoming/
+/data/buyin-collector/
 
 # Root-level scraped and debug artifacts
 /api-*.json

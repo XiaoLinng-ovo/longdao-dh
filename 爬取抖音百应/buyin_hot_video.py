@@ -458,20 +458,40 @@ def wait_for_text(page, text: str, timeout_s: float = 20.0) -> bool:
     return False
 
 
-def human_wheel_scroll(page, rounds: int = 1) -> None:
-    """鼠标滚轮分段滚动，偶尔回滚，像人在看列表。"""
-    size = page.evaluate("() => ({w: innerWidth, h: innerHeight})") or {"w": 1440, "h": 900}
-    page.mouse.move(size["w"] * random.uniform(0.4, 0.62),
-                    size["h"] * random.uniform(0.45, 0.7),
-                    steps=random.randint(6, 14))
-    for _ in range(rounds):
-        for _ in range(random.randint(2, 4)):
-            page.mouse.wheel(0, random.randint(280, 620))
-            time.sleep(random.uniform(0.25, 0.7))
-        human_delay(0.9, 0.45)
-        if random.random() < 0.25:
-            page.mouse.wheel(0, -random.randint(80, 260))
-            human_delay(0.6, 0.3)
+def scroll_hot_video_list(page) -> Dict[str, Any]:
+    """Scroll the visible ranking list's own scrollable ancestor."""
+    return page.evaluate("""() => {
+        const visible = el => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+        };
+        const lists = [...document.querySelectorAll("[class*='hotCardList'] [class*='infinit']")].filter(visible);
+        if (lists.length !== 1) return { found: false, reason: '榜单容器缺失或不唯一' };
+        const list = lists[0];
+        let scroller = list;
+        while (scroller && scroller !== document.body && scroller !== document.documentElement) {
+            if (/auto|scroll/.test(getComputedStyle(scroller).overflowY)) break;
+            scroller = scroller.parentElement;
+        }
+        if (!scroller || scroller === document.body || scroller === document.documentElement) {
+            scroller = document.scrollingElement;
+        }
+        if (!scroller) return { found: false, reason: '榜单滚动容器未初始化' };
+        const before = scroller.scrollTop;
+        const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        const step = Math.max(1, Math.floor(scroller.clientHeight * 0.8));
+        if (before >= max - 2 && max > 0) scroller.scrollTop = Math.max(0, before - 2);
+        scroller.scrollTop = Math.min(max, before + step);
+        // A short first page may have no scroll range and emit no native scroll event.
+        if (scroller.scrollTop === before) {
+            if (scroller === document.scrollingElement) document.dispatchEvent(new Event('scroll', { bubbles: true }));
+            else scroller.dispatchEvent(new Event('scroll'));
+        }
+        return { found: true, before, top: scroller.scrollTop,
+            height: scroller.scrollHeight, client: scroller.clientHeight,
+            at_end: scroller.scrollTop >= max - 2,
+            class_name: String(scroller.className || '').slice(0, 200) };
+    }""")
 
 
 # ==========================================================================
@@ -781,102 +801,224 @@ def select_list_filters(page, industry_id, subcategory_id, args) -> None:
 
 
 def collect_products(page, industry_id: int, args,
-                     subcategory_id: Optional[int] = None) -> List[Dict[str, Any]]:
+                     subcategory_id: Optional[int] = None, checkpoint=None) -> List[Dict[str, Any]]:
     pages: Dict[int, Dict[str, Any]] = {}
-    requests: Dict[int, Dict[str, str]] = {}
-    errors = []
-
-    def capture(response) -> None:
-        if not list_request_matches(response.url, industry_id, subcategory_id, args):
-            return
-        try:
-            payload = response.json()
-            if response.status != 200 or payload.get("code", 0) not in (0, "0"):
-                errors.append(str(payload.get("msg") or payload.get("message") or response.status))
-                return
-            data = payload.get("data")
-            if not isinstance(data, dict) or not isinstance(data.get("video_list"), list):
-                return
-            number = int(parse_qs(urlparse(response.url).query)["page"][0])
-            if number >= 1:
-                pages[number] = data
-                # 保存筛选与页码，排除带签名的完整 URL。
-                requests[number] = {k: v[0] for k, v in parse_qs(urlparse(response.url).query).items()
-                                    if k in ("industry_id", "first_category_id", "level", "time_range_id",
-                                             "sort_id", "sort_type", "page", "page_size")}
-        except (ValueError, KeyError, TypeError, PWError):
-            pass
-
+    requests: Dict[Any, int] = {}
+    request_counts: Dict[int, int] = {}
+    pending: Dict[int, Set[Any]] = {}
+    failures: Dict[int, str] = {}
+    request_parameters: Dict[int, Dict[str, str]] = {}
+    scrolls = []
+    reason = ""
     label = INDUSTRIES[industry_id] + (" > " + SUBCATEGORIES[industry_id][subcategory_id]
                                       if subcategory_id is not None else "")
     period = str(args.time_range)
+
+    def capture_request(request):
+        if not list_request_matches(request.url, industry_id, subcategory_id, args):
+            return
+        try:
+            number = int(parse_qs(urlparse(request.url).query)["page"][0])
+        except (ValueError, KeyError, TypeError):
+            return
+        if number < 1:
+            return
+        requests[request] = number
+        request_counts[number] = request_counts.get(number, 0) + 1
+        pending.setdefault(number, set()).add(request)
+        failures.pop(number, None)
+        request_parameters[number] = {k: v[0] for k, v in parse_qs(urlparse(request.url).query).items()
+            if k in ("industry_id", "first_category_id", "level", "time_range_id",
+                     "sort_id", "sort_type", "page", "page_size")}
+
+    def capture_finished(request):
+        # A response whose request predates this listener belongs to an older page visit.
+        number = requests.pop(request, None)
+        if number is None:
+            return
+        pending[number].discard(request)
+        if number in pages:
+            return
+        try:
+            response = request.response()
+            if response is None or response.status != 200:
+                failures[number] = f"HTTP {response.status}" if response else "榜单请求没有响应"
+                return
+            payload = response.json()
+            if not isinstance(payload, dict) or payload.get("code", 0) not in (0, "0"):
+                message = (payload.get("msg") or payload.get("message")) if isinstance(payload, dict) else ""
+                code = payload.get("code") if isinstance(payload, dict) else None
+                failures[number] = "榜单请求触发安全验证" if str(code) == "10001010A" else str(
+                    message or f"榜单接口返回业务错误（{code}）")[:300]
+                return
+            data = payload.get("data")
+            if not isinstance(data, dict) or not isinstance(data.get("video_list"), list) or not isinstance(data.get("has_more"), bool):
+                failures[number] = "榜单响应结构变化，缺少 video_list 或布尔 has_more"
+                return
+            for video in data["video_list"]:
+                basic = video.get("video_basic") if isinstance(video, dict) else None
+                products = basic.get("product_list") if isinstance(basic, dict) else None
+                if not isinstance(products, list) or any(
+                        not isinstance(p, dict) or not p.get("product_id") or not p.get("promotion_id")
+                        for p in products):
+                    failures[number] = "榜单商品字段变化，缺少 product_id 或 promotion_id"
+                    return
+            # Keep the first validated response for each page. Duplicate callbacks cannot overwrite it.
+            if number not in pages:
+                pages[number] = data
+                log(f"[列表] {label} · {PERIOD_NAMES[period]}：第 {number} 页返回 {len(data['video_list'])} 条视频")
+            failures.pop(number, None)
+        except (ValueError, TypeError, PWError):
+            failures[number] = "榜单响应无法解析为有效 JSON"
+
+    def capture_failed(request):
+        number = requests.pop(request, None)
+        if number is not None:
+            pending[number].discard(request)
+            if number not in pages:
+                failures[number] = "榜单请求网络失败"
+
+    def page_failed(number):
+        failure = failures.get(number)
+        if failure and any(marker in failure for marker in RISK_MARKERS):
+            raise RiskControl(failure)
+        return bool(failure and not pending.get(number))
+
+    def wait_for_page(number, seconds, *, request_only=False):
+        deadline = time.monotonic() + seconds
+        next_page_check = time.monotonic() + 1
+        while (number not in pages and not page_failed(number)
+               and not (request_only and pending.get(number)) and time.monotonic() < deadline):
+            page.wait_for_timeout(min(100, max(1, int((deadline - time.monotonic()) * 1000))))
+            if time.monotonic() >= next_page_check:
+                require_hot_video_page(page, f"等待榜单第 {number} 页")
+                next_page_check = time.monotonic() + 1
+        require_hot_video_page(page, f"等待榜单第 {number} 页")
+
+    def snapshot():
+        products, seen, page_snapshots = [], set(), []
+        number = 1
+        while number in pages:
+            data = pages[number]
+            page_products, video_ids = [], []
+            for video in data["video_list"]:
+                vb = video["video_basic"]
+                video_ids.append(str(vb.get("id") or ""))
+                for prod in vb["product_list"]:
+                    product = {"industry_id": industry_id, "industry_name": INDUSTRIES[industry_id],
+                        "subcategory_id": subcategory_id,
+                        "subcategory_name": SUBCATEGORIES[industry_id].get(subcategory_id, ""),
+                        "promotion_id": str(prod["promotion_id"]), "product_id": str(prod["product_id"]),
+                        "name": prod.get("name") or "", "cover": prod.get("cover") or "",
+                        "page_views": vb.get("page_views"), "likes": vb.get("likes"),
+                        "gmv_range": vb.get("gmv_range"), "video_id": vb.get("id") or ""}
+                    page_products.append(product)
+                    if product["product_id"] not in seen:
+                        seen.add(product["product_id"])
+                        products.append(product)
+            page_snapshots.append({"page": number, "has_more": data["has_more"],
+                "video_ids": video_ids, "products": page_products})
+            if data["has_more"] is False:
+                break
+            number += 1
+        exhausted = bool(page_snapshots and page_snapshots[-1]["has_more"] is False)
+        complete = len(products) >= args.products or exhausted
+        meta = {"validated": bool(page_snapshots), "source_exhausted": exhausted,
+            "status": "complete" if complete else "in_progress", "pages": [p["page"] for p in page_snapshots],
+            "page_snapshots": page_snapshots, "collected_products": len(products),
+            "query": {**query_signature(args, subcategory_id), "industry_id": str(industry_id)},
+            "requests": [request_parameters[n] for n in sorted(request_parameters)],
+            "request_counts": {str(n): count for n, count in request_counts.items()},
+            "received_pages": sorted(pages), "pending_pages": sorted(n for n, active in pending.items() if active),
+            "scrolls": list(scrolls), "api_errors": [failures[n] for n in sorted(failures) if n not in pages],
+            "incomplete_reason": "" if complete else reason}
+        return products, meta
+
+    page.on("request", capture_request)
+    page.on("requestfinished", capture_finished)
+    page.on("requestfailed", capture_failed)
     log(f"[列表] {label} · {PERIOD_NAMES[period]} · Lv {args.level}")
-    previous_period = "4" if period == "3" else "3"
-    page.on("response", capture)
     try:
-        # An already selected period may not initiate another list request.
+        previous_period = "4" if period == "3" else "3"
         if is_hot_video_page(page) and period_button(page, previous_period, selected=True).is_visible():
             require_hot_video_page(page, "切换榜单筛选")
         else:
             open_hot_video_page(page, industry_id, args)
         select_list_filters(page, industry_id, subcategory_id, args)
-        deadline = time.monotonic() + args.video_page_timeout
-        while 1 not in pages and time.monotonic() < deadline and not errors:
-            if not is_hot_video_page(page):
-                require_hot_video_page(page, "等待榜单响应")
-            page.wait_for_timeout(250)
+        wait_for_page(1, args.video_page_timeout)
         if 1 not in pages:
-            require_hot_video_page(page, "等待榜单响应")
-            reason = "；".join(errors) or f"等待 {args.video_page_timeout:g} 秒未返回"
-            raise RuntimeError(f"{label} · {PERIOD_NAMES[period]} · Lv {args.level} 未取得匹配首页响应：{reason}")
+            page_failed(1)
+            raise RuntimeError(f"{label} · {PERIOD_NAMES[period]} 未取得匹配首页响应：" +
+                               (f"请求已发出，等待 {args.video_page_timeout:g} 秒仍未完成" if pending.get(1)
+                                else failures.get(1, "筛选后未发出匹配的首页请求")))
 
-        def products_from_pages():
-            products, seen = [], set()
-            for number in sorted(pages):
-                if number > 1 and number - 1 not in pages:
+        idle_triggers = 0
+        container_misses = 0
+        last_saved = 0
+        while True:
+            products, meta = snapshot()
+            if len(meta["pages"]) != last_saved:
+                if checkpoint is not None and meta["status"] != "complete":
+                    checkpoint(products, meta)
+                last_saved = len(meta["pages"])
+                idle_triggers = 0
+            if meta["status"] == "complete":
+                break
+            target_page = len(meta["pages"]) + 1
+            require_hot_video_page(page, f"等待榜单第 {target_page} 页")
+            if target_page in pages:
+                continue
+            if page_failed(target_page):
+                reason = f"第 {target_page} 页失败：{failures[target_page]}"
+                break
+            # An outstanding request owns the wait. Never trigger another page while it is in flight.
+            if not pending.get(target_page):
+                if len(scrolls) >= args.max_scroll:
+                    reason = f"第 {target_page} 页未触发，已达到 {args.max_scroll} 次滚动上限"
                     break
-                for video in pages[number]["video_list"]:
-                    vb = video.get("video_basic") or {}
-                    for prod in vb.get("product_list") or []:
-                        pid = str(prod.get("promotion_id") or "")
-                        if not pid or pid in seen:
-                            continue
-                        seen.add(pid)
-                        products.append({"industry_id": industry_id, "industry_name": INDUSTRIES[industry_id],
-                            "subcategory_id": subcategory_id,
-                            "subcategory_name": SUBCATEGORIES[industry_id].get(subcategory_id, ""),
-                            "promotion_id": pid, "product_id": str(prod.get("product_id") or ""),
-                            "name": prod.get("name") or "", "cover": prod.get("cover") or "",
-                            "page_views": vb.get("page_views"), "likes": vb.get("likes"),
-                            "gmv_range": vb.get("gmv_range"), "video_id": vb.get("id") or ""})
-            return products
-
-        exhausted = False
-        idle_scrolls = 0
-        for attempt in range(args.max_scroll + 1):
-            products = products_from_pages()
-            contiguous = sorted(pages) == list(range(1, max(pages) + 1))
-            exhausted = contiguous and pages[max(pages)].get("has_more") is False
-            if len(products) >= args.products or exhausted or attempt == args.max_scroll:
-                break
-            check_risk(page)
-            previous_page = max(pages)
-            human_wheel_scroll(page, 1)
-            deadline = time.monotonic() + min(3, args.video_page_timeout)
-            while max(pages) == previous_page and time.monotonic() < deadline and not errors:
-                page.wait_for_timeout(250)
-            idle_scrolls = idle_scrolls + 1 if max(pages) == previous_page else 0
-            if errors or idle_scrolls >= 6:
-                break
-        meta = {"validated": True, "source_exhausted": exhausted, "pages": sorted(pages),
-                "requests": [requests[n] for n in sorted(requests)],
-                "collected_products": len(products), "api_errors": errors,
-                "incomplete_reason": "" if len(products) >= args.products or exhausted else "翻页未完成，需重试"}
+                movement = scroll_hot_video_list(page)
+                scrolls.append({"page": target_page, **movement})
+                if not movement.get("found"):
+                    reason = f"第 {target_page} 页未触发：{movement.get('reason', '榜单容器未找到')}"
+                    container_misses += 1
+                    if container_misses >= 3 or len(scrolls) >= args.max_scroll:
+                        break
+                    wait_for_page(target_page, min(args.video_page_timeout, 1), request_only=True)
+                    continue
+                container_misses = 0
+                idle_triggers = idle_triggers + 1 if movement["at_end"] else 0
+                wait_for_page(target_page, min(args.video_page_timeout, 2 if movement["at_end"] else 0.5),
+                              request_only=True)
+            if target_page not in pages and pending.get(target_page):
+                wait_for_page(target_page, args.video_page_timeout)
+                if target_page not in pages and not page_failed(target_page):
+                    reason = f"第 {target_page} 页请求已发出，等待 {args.video_page_timeout:g} 秒仍未完成"
+                    break
+            if target_page not in pages and not page_failed(target_page):
+                if idle_triggers >= 3:
+                    reason = f"第 {target_page} 页请求未发出，榜单触底重试 3 次仍无进展"
+                    break
+                if idle_triggers:
+                    log(f"[列表] {label}：第 {target_page} 页未触发，重新核对榜单触底状态（{idle_triggers}/3）")
+        products, meta = snapshot()
+        if meta["status"] != "complete":
+            meta.update(status="incomplete", incomplete_reason=reason or "榜单续页未完成")
+        if checkpoint is not None:
+            checkpoint(products, meta)
         log(f"[列表] {label}：取得 {min(args.products, len(products))} 个商品" +
-            ("，平台列表已结束" if exhausted else ""))
+            ("，平台列表已结束" if meta["source_exhausted"] else ""))
         return CollectedProducts(products[:args.products], meta)
+    except Exception as exc:
+        reason = str(exc)[:500]
+        products, meta = snapshot()
+        meta.update(status="incomplete", incomplete_reason=reason)
+        if checkpoint is not None:
+            checkpoint(products, meta)
+        raise
     finally:
-        page.remove_listener("response", capture)
+        page.remove_listener("request", capture_request)
+        page.remove_listener("requestfinished", capture_finished)
+        page.remove_listener("requestfailed", capture_failed)
 
 
 def _sink(response, api_marker: str, out: List[Dict[str, Any]]) -> None:
@@ -1639,6 +1781,9 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
         diagnostic_stage(f"开始处理视频，共 {len(videos)} 个响应")
 
         collection = collect_video_pages(page, videos, video_pages, args, product)
+        snapshot = getattr(args, "video_page_snapshot", None)
+        if snapshot is not None and collection["pages"] == [1] and not collection["incomplete_reason"]:
+            snapshot.update(product=product, items=merge_videos([video_pages[1]["payload"]]))
         if not videos and os.environ.get("BUYIN_PLUGIN_DIAGNOSTICS") == "1":
             evidence = page.evaluate("""() => ({
                 tabs: Array.from(document.querySelectorAll('[role=tab]')).map(el => ({

@@ -1,14 +1,38 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { resolve } from 'node:path';
 import { BuyinBrowserLogins, startDriver } from '../apps/server/src/modules/buyin-browser-login.ts';
+import type { BuyinBrowserBinding, BuyinBrowserBindingStore } from '../apps/server/src/modules/buyin-browser-binding.ts';
+
+function setTestEnv(t: TestContext, settings: Record<string, string>) {
+  const previous = Object.keys(settings).map(key => [key, process.env[key]] as const);
+  Object.assign(process.env, settings);
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+}
+
+beforeEach(t => setTestEnv(t, { BUYIN_COLLECTOR_ENABLED: 'true', BUYIN_COLLECTOR_PLUGIN_DOWNLOADS: 'false', BUYIN_COLLECTOR_CDP_URL: 'http://localhost:9222' }));
+
+function memoryBindings(): BuyinBrowserBindingStore {
+  let binding: BuyinBrowserBinding | undefined;
+  return {
+    async get() { return binding; },
+    async insert(value) { if (binding) return false; binding = value; return true; },
+    async delete(value) { if (binding?.id !== value.id) return false; binding = undefined; return true; },
+  };
+}
 
 test('shared plugin browser accepts loopback hostnames without exposing the address', async () => {
+  process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'true';
   let emit!: (message: any) => void;
   const manager = new BuyinBrowserLogins(async onMessage => {
     emit = onMessage;
     return { send() {}, async close() {} };
-  });
+  }, Date.now, 'buyin', memoryBindings());
   try {
     await manager.start('shared', 'tester');
     await new Promise(resolve => setImmediate(resolve));
@@ -276,5 +300,53 @@ test('login capacity is bounded and released after cancellation', async () => {
   } finally {
     await manager.close();
     if (previous === undefined) delete process.env.BUYIN_COLLECTOR_ENABLED; else process.env.BUYIN_COLLECTOR_ENABLED = previous;
+  }
+});
+
+test('only the verified plugin scope can reconnect once after the driver drops', async () => {
+  process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'true';
+  const drivers: { emit: (message: any) => void; exit: () => void; closed: boolean }[] = [];
+  const manager = new BuyinBrowserLogins(async (emit, exit) => {
+    const driver = { emit, exit, closed: false };
+    drivers.push(driver);
+    return { send() {}, async close() { driver.closed = true; } };
+  }, Date.now, 'buyin', memoryBindings());
+  const ready = (driver: typeof drivers[number]) => {
+    driver.emit({ type: 'endpoint', endpoint: 'http://localhost:9222' });
+    driver.emit({ type: 'state', status: 'ready' });
+  };
+  try {
+    assert.equal((await manager.get('workspace', 'admin')).status, 'disconnected');
+    assert.equal(drivers.length, 0);
+    const first = await manager.start('workspace', 'admin');
+    ready(drivers[0]);
+    assert.equal((await manager.get('workspace', 'admin')).id, first.id);
+    const lease = manager.acquire('workspace', 'admin');
+    drivers[0].exit();
+    assert.equal((await manager.get('workspace', 'admin')).id, first.id, 'do not replace a leased session');
+    lease.release();
+    assert.equal((await manager.get('workspace', 'other')).status, 'disconnected');
+    assert.equal((await manager.get('another-workspace', 'admin')).status, 'disconnected');
+
+    const replacements = await Promise.all([manager.get('workspace', 'admin'), manager.get('workspace', 'admin')]);
+    assert.equal(replacements[0].status, 'starting');
+    assert.notEqual(replacements[0].id, first.id);
+    assert.equal(replacements[0].id, replacements[1].id);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(drivers.length, 2);
+    assert.equal(drivers[0].closed, true);
+    ready(drivers[0]); // Late messages must not mark the replacement ready.
+    assert.equal((await manager.get('workspace', 'admin')).status, 'starting');
+    ready(drivers[1]);
+    assert.equal((await manager.get('workspace', 'admin')).status, 'ready');
+
+    drivers[1].exit();
+    assert.equal((await manager.get('workspace', 'admin')).status, 'failed');
+    assert.equal(drivers.length, 2, 'automatic recovery does not loop');
+    await manager.cancel('workspace', 'admin', replacements[0].id);
+    assert.equal((await manager.get('workspace', 'admin')).status, 'disconnected');
+    assert.equal(drivers.length, 2);
+  } finally {
+    await manager.close();
   }
 });

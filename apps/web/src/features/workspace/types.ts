@@ -1355,6 +1355,7 @@ export type BuyinBrowserLogin = {
   id: string;
   status: 'disconnected' | 'starting' | 'waiting' | 'ready' | 'failed';
   busy: boolean;
+  dedicated?: true;
   expiresAt?: string;
   image?: string;
   width?: number;

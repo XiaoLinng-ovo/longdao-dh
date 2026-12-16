@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -349,7 +350,7 @@ class SecondaryCollectionTests(unittest.TestCase):
         with patch.object(app, "check_risk"), patch.object(app, "select_list_filters", side_effect=RuntimeError("menu failed")):
             with self.assertRaisesRegex(RuntimeError, "menu failed"):
                 app.collect_products(page, 7, app.parse_args([]), 1000004471)
-        page.remove_listener.assert_called_once_with("response", page.on.call_args.args[1])
+        self.assertEqual(page.remove_listener.call_args_list, page.on.call_args_list)
 
     def test_list_waits_for_matching_success_not_default_response(self):
         args = app.parse_args(["--products", "1", "--max-scroll", "0"])
@@ -359,19 +360,24 @@ class SecondaryCollectionTests(unittest.TestCase):
         good.url = "https://buyin.jinritemai.com" + app.LIST_API + "?industry_id=7&first_category_id=1000004471&level=3&time_range_id=3&sort_id=2&sort_type=2&page=1"
         good.status = 200
         good.json.return_value = {"code": 0, "data": {"has_more": False, "video_list": [
-            {"video_basic": {"id": "v", "product_list": [{"promotion_id": "p"}]}}]}}
+            {"video_basic": {"id": "v", "product_list": [{"product_id": "1", "promotion_id": "p"}]}}]}}
         wrong = MagicMock()
         wrong.url = good.url.replace("industry_id=7", "industry_id=4")
         def navigate(*args, **kwargs):
-            capture = page.on.call_args.args[1]
-            capture(wrong)
-            capture(good)
+            listeners = dict(event.args for event in page.on.call_args_list)
+            for response, started in [(wrong, True), (good, False), (good, True)]:
+                request = MagicMock(url=response.url)
+                request.response.return_value = response
+                if started:
+                    listeners['request'](request)
+                listeners['requestfinished'](request)
         with patch.object(app, "check_risk"), patch.object(app, "select_list_filters", side_effect=navigate):
             products = app.collect_products(page, 7, args, 1000004471)
         wrong.json.assert_not_called()
         self.assertEqual(products[0]["subcategory_name"], "家具")
         self.assertTrue(products.collection["source_exhausted"])
-        page.remove_listener.assert_called_once()
+        good.json.assert_called_once()
+        self.assertEqual(page.remove_listener.call_args_list, page.on.call_args_list)
 
     def test_default_expands_all_secondary_categories(self):
         self.assertEqual(len(app.collection_targets(app.parse_args([]))), 40)
@@ -493,7 +499,7 @@ class ListFilterBrowserTests(unittest.TestCase):
                 promotion = ":".join(query.get(key, ["-"])[0] for key in
                                      ("time_range_id", "level", "first_category_id"))
                 route.fulfill(json={"code": 0, "data": {"has_more": False, "video_list": [
-                    {"video_basic": {"product_list": [{"promotion_id": promotion}]}}
+                    {"video_basic": {"product_list": [{"product_id": promotion, "promotion_id": promotion}]}}
                 ]}})
             else:
                 route.abort()
@@ -521,6 +527,131 @@ class ListFilterBrowserTests(unittest.TestCase):
                 self.assertEqual(errors, [])
             finally:
                 browser.close()
+
+
+@unittest.skipUnless(os.environ.get("BUYIN_PLUGIN_TEST_CHROME"), "Set BUYIN_PLUGIN_TEST_CHROME to test with local Chrome")
+class RankingPaginationBrowserTests(unittest.TestCase):
+    html = """
+    <style>
+      body { height: 2200px; margin: 0; }
+      .hotCardList { height: 210px; }
+      .auxo-sp-infinit-container { height: 180px; overflow-y: auto; }
+      .video-card { height: 90px; border-bottom: 1px solid #ddd; }
+    </style>
+    <div class="hotCardList"><div class="hotCardList">
+      <div class="auxo-sp-infinit-container" id="ranking-list">
+        <div class="video-card">first card</div>
+      </div>
+    </div></div>
+    <script>
+      let requested = false, eventsAtEnd = 0;
+      document.querySelector('#ranking-list').addEventListener('scroll', event => {
+        const list = event.currentTarget;
+        if (!requested && list.scrollTop + list.clientHeight >= list.scrollHeight - 2) {
+          if (++eventsAtEnd < REQUIRED_EVENTS) return;
+          requested = true;
+          fetch('/api/anchor/creative/search_videos?industry_id=7&first_category_id=1000004471&level=3&time_range_id=3&sort_id=2&sort_type=2&page=2');
+        }
+      });
+    </script>
+    """
+
+    def run_collection(self, behavior, target=2):
+        counters = {"pages": []}
+        held = []
+        query = "industry_id=7&first_category_id=1000004471&level=3&time_range_id=3&sort_id=2&sort_type=2"
+
+        def route_request(route):
+            url = urlparse(route.request.url)
+            if url.path == app.HOT_VIDEO_PATH:
+                events = {"retry-second-page": "2", "no-next-request": "Infinity"}.get(behavior, "1")
+                route.fulfill(content_type="text/html; charset=utf-8", body=self.html.replace("REQUIRED_EVENTS", events))
+                return
+            if url.path != app.LIST_API:
+                route.abort()
+                return
+            number = int(parse_qs(url.query)["page"][0])
+            counters["pages"].append(number)
+            if number == 1:
+                video_list = [{"video_basic": {"id": "video-a", "product_list": [
+                    {"product_id": "product-a", "promotion_id": "promotion-a"}]}}]
+                route.fulfill(json={"code": 0, "data": {"has_more": True, "video_list": video_list}})
+            elif behavior in ("slow-second-page", "retry-second-page") and number == 2:
+                if behavior == "slow-second-page":
+                    time.sleep(0.6)
+                video_list = [
+                    {"video_basic": {"id": "video-a2", "product_list": [
+                        {"product_id": "product-a", "promotion_id": "promotion-a2"}]}},
+                    {"video_basic": {"id": "video-b", "product_list": [
+                        {"product_id": "product-b", "promotion_id": "promotion-b"}]}}
+                ]
+                route.fulfill(json={"code": 0, "data": {"has_more": False, "video_list": video_list}})
+            elif behavior == "page-gap" and number == 2:
+                # Keep the request pending even after page 3 has completed.
+                held.append(route)
+                return
+            elif behavior == "page-gap" and number == 3:
+                route.fulfill(json={"code": 0, "data": {"has_more": False, "video_list": [
+                    {"video_basic": {"id": "video-c", "product_list": [
+                        {"product_id": "product-c", "promotion_id": "promotion-c"}]}}
+                ]}})
+            else:
+                route.abort()
+
+        args = app.parse_args(["--time-range", "3", "--products", str(target), "--max-scroll", "4",
+                               "--video-page-timeout", "2" if behavior == "page-gap" else "1"])
+        with app.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ["BUYIN_PLUGIN_TEST_CHROME"])
+            try:
+                page = browser.new_page(viewport={"width": 900, "height": 700})
+                page.route("**/*", route_request)
+                def select(*_):
+                    page.evaluate(f"""async () => {{
+                        await fetch('/api/anchor/creative/search_videos?{query}&page=1');
+                        if ({json.dumps(behavior)} === 'page-gap')
+                            fetch('/api/anchor/creative/search_videos?{query}&page=3');
+                    }}""")
+                with patch.object(app, "select_list_filters", side_effect=select):
+                    products = app.collect_products(page, 7, args, 1000004471)
+                scroll_state = page.locator("#ranking-list").evaluate("el => ({top: el.scrollTop, outer: document.scrollingElement.scrollTop, height: el.scrollHeight, client: el.clientHeight})")
+                return products, counters, scroll_state
+            finally:
+                for route in held:
+                    route.abort()
+                browser.close()
+
+    def test_one_product_first_page_waits_for_slow_next_page_and_deduplicates_by_product(self):
+        products, counters, scroll_state = self.run_collection("slow-second-page", target=20)
+        self.assertEqual([p["product_id"] for p in products], ["product-a", "product-b"])
+        self.assertEqual(products.collection["pages"], [1, 2])
+        self.assertTrue(products.collection["source_exhausted"])
+        self.assertEqual(counters["pages"], [1, 2])
+        self.assertEqual(scroll_state["height"], scroll_state["client"])
+        self.assertEqual(products.collection["scrolls"][0]["class_name"], "auxo-sp-infinit-container")
+        self.assertEqual(scroll_state["outer"], 0)
+
+    def test_at_end_retry_triggers_only_the_missing_page(self):
+        products, counters, _ = self.run_collection("retry-second-page")
+        self.assertEqual(products.collection["status"], "complete")
+        self.assertEqual(counters["pages"], [1, 2])
+        self.assertEqual([move["page"] for move in products.collection["scrolls"]], [2, 2])
+
+    def test_no_request_at_end_is_not_source_exhaustion(self):
+        products, counters, _ = self.run_collection("no-next-request")
+        self.assertEqual(counters["pages"], [1])
+        self.assertEqual(len(products.collection["scrolls"]), 3)
+        self.assertFalse(products.collection["source_exhausted"])
+        self.assertIn("第 2 页请求未发出", products.collection["incomplete_reason"])
+
+    def test_later_page_cannot_fill_a_missing_middle_page(self):
+        products, counters, _ = self.run_collection("page-gap")
+        self.assertEqual([p["product_id"] for p in products], ["product-a"])
+        self.assertEqual(products.collection["pages"], [1])
+        self.assertEqual(products.collection["received_pages"], [1, 3])
+        self.assertEqual(products.collection["pending_pages"], [2])
+        self.assertCountEqual(counters["pages"], [1, 2, 3])
+        self.assertEqual(products.collection["status"], "incomplete")
+        self.assertIn("第 2 页请求已发出", products.collection["incomplete_reason"])
 
 
 class MainTests(unittest.TestCase):

@@ -7,6 +7,7 @@ import { MAX_POSTER_BYTES, MAX_VIDEO_BYTES, inspectVideoFile } from '../infrastr
 import { createDysyncClient, type DysyncVideo } from '../infrastructure/dysync-client.js';
 import { downloadResolvedVideo } from '../infrastructure/video-resolver.js';
 import { createDownloadBatch, importArchivedSourceVideo } from './video-download-service.js';
+import { withRequestDeadline } from '../infrastructure/request-deadline.js';
 
 export type ArchiveVideo = { sourceId: string; videoId: string; title: string; sourceUrl?: string | null; assetId: string | null };
 export type ArchiveProduct = { productId: string; sourceProductId: string; title: string; category: string; videos: ArchiveVideo[] };
@@ -127,6 +128,7 @@ export type LocalVideoFilenameFormat = 'id' | 'id-title';
 /** Only files verified by the current collector run, for the just-committed product. */
 export async function archiveCollectedPluginVideos(options: {
   workspaceId: string; userId: string; runDirectory: string; productId: string; videoIds: string[]; runId?: string;
+  storageTimeoutMs?: number;
   onFailure: (videoId: string, reason: string) => void;
 }) {
   const ids = [...new Set(options.videoIds)];
@@ -151,7 +153,7 @@ export async function archiveCollectedPluginVideos(options: {
       const matches = (sources?.rows ?? []).filter(row => row.videoId === id);
       if (!sourceIdPattern.test(id) || matches.length !== 1) throw new Error('未找到唯一的原素材记录');
       const bytes = await fileBytes(archiveChild(directory, id + '.mp4'));
-      await importArchivedSourceVideo(options.workspaceId, options.userId, matches[0]!.id, bytes);
+      await importArchivedSourceVideo(options.workspaceId, options.userId, matches[0]!.id, bytes, options.storageTimeoutMs);
     } catch (error) {
       pending++;
       options.onFailure(id, (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? '未取得核对过的 MP4'
@@ -163,6 +165,7 @@ export async function archiveCollectedPluginVideos(options: {
 
 export async function reconcileCollectedPluginVideos(options: {
   runId: string; workspaceId: string; userId: string; runDirectory: string;
+  concurrency?: number; storageTimeoutMs?: number;
   onFailure: (productId: string, videoId: string, reason: string) => void;
   isPaused: () => Promise<boolean>;
 }) {
@@ -185,33 +188,39 @@ export async function reconcileCollectedPluginVideos(options: {
   }
   const products: Record<string, string[]> = {};
   let ready = 0;
-  for (const source of sources?.rows ?? []) {
-    if (await options.isPaused()) break;
-    const { id, productId, videoId, bucket, objectKey } = source;
-    if (!sourceIdPattern.test(videoId) || !/^\d{1,25}$/.test(productId)) continue;
-    try {
-      if (bucket && objectKey && await getObjectStorage().checkObject(bucket, objectKey)) {
-        ready++;
-        continue;
-      }
-      if (directory) {
-        const bytes = await fileBytes(archiveChild(directory, videoId + '.mp4')).catch((error: NodeJS.ErrnoException) => {
-          if (error.code === 'ENOENT') return undefined;
-          throw error;
-        });
-        if (bytes) {
-          await importArchivedSourceVideo(options.workspaceId, options.userId, id, bytes);
+  const remaining = (sources?.rows ?? []).values();
+  const concurrency = options.concurrency ?? 1;
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (!await options.isPaused()) {
+      const next = remaining.next();
+      if (next.done) return;
+      const { id, productId, videoId, bucket, objectKey } = next.value;
+      if (!sourceIdPattern.test(videoId) || !/^\d{1,25}$/.test(productId)) continue;
+      try {
+        if (bucket && objectKey && await withRequestDeadline(options.storageTimeoutMs ?? 120_000,
+          signal => getObjectStorage().checkObject(bucket, objectKey, signal))) {
           ready++;
           continue;
         }
+        if (directory) {
+          const bytes = await fileBytes(archiveChild(directory, videoId + '.mp4')).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return undefined;
+            throw error;
+          });
+          if (bytes) {
+            await importArchivedSourceVideo(options.workspaceId, options.userId, id, bytes, options.storageTimeoutMs);
+            ready++;
+            continue;
+          }
+        }
+      } catch (error) {
+        options.onFailure(productId, videoId, error instanceof Error ? error.message : '视频归档失败');
+        continue;
       }
-    } catch (error) {
-      options.onFailure(productId, videoId, error instanceof Error ? error.message : '视频归档失败');
-      continue;
+      (products[productId] ??= []).push(videoId);
+      options.onFailure(productId, videoId, '未取得核对过的 MP4');
     }
-    (products[productId] ??= []).push(videoId);
-    options.onFailure(productId, videoId, '未取得核对过的 MP4');
-  }
+  }));
   return { ready, products };
 }
 

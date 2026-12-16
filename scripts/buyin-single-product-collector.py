@@ -61,6 +61,74 @@ def collect_sequence(products, completed, collect, commit, checkpoint, skipped=N
             after_commit(product, bundle)
 
 
+def ranking_page_key(snapshot):
+    return (snapshot['page'], snapshot['has_more'], snapshot['video_ids'],
+            [(p['product_id'], p['promotion_id']) for p in snapshot['products']])
+
+
+def collect_ranking_index(source, page, out, industry, subcategory, args_by_period):
+    frozen_path = out / 'index.json'
+    frozen = source.load_json(frozen_path)
+    if isinstance(frozen, dict) and all(isinstance(frozen.get(p), list) for p in args_by_period):
+        # Older runs may have already committed details against this index.
+        return {p: frozen[p] for p in args_by_period}
+
+    index = {}
+    for period, args in args_by_period.items():
+        path = out / 'ranking' / f'{period}.json'
+        query = {'industry': str(industry), 'subcategory': str(subcategory), 'period': period,
+                 'level': str(args.level), 'sort': str(args.sort), 'date': args.batch_date,
+                 'target': args.products}
+        prior = source.load_json(path) or {}
+        if prior.get('version') != 1 or prior.get('query') != query:
+            prior = {}
+        saved = prior.get('products')
+        prior_meta = prior.get('collection') or {}
+        if (prior_meta.get('status') == 'complete' and prior_meta.get('validated')
+                and isinstance(saved, list) and (len(saved) >= args.products or prior_meta.get('source_exhausted'))):
+            index[period] = saved
+            print(f'[ranking] period={period}; reused completed index; products={len(saved)}', file=sys.stderr, flush=True)
+            continue
+
+        current_meta = {}
+        replayed = 0
+        previous_pages = prior_meta.get('page_snapshots') or []
+
+        def persist(products, meta):
+            source.save_json(path, {'version': 1, 'query': query, 'products': list(products)[:args.products],
+                                    'collection': meta})
+
+        def checkpoint(products, meta):
+            nonlocal current_meta, replayed, previous_pages
+            pages = meta['page_snapshots']
+            if previous_pages:
+                while replayed < min(len(pages), len(previous_pages)):
+                    if ranking_page_key(pages[replayed]) != ranking_page_key(previous_pages[replayed]):
+                        print(f'[ranking] period={period}; page={pages[replayed]["page"]}; ranking changed; rebuilt from current session',
+                              file=sys.stderr, flush=True)
+                        previous_pages = []
+                        break
+                    replayed += 1
+                if previous_pages and (replayed == len(previous_pages) or meta['status'] == 'complete'):
+                    print(f'[ranking] period={period}; verified {replayed} saved pages against current session',
+                          file=sys.stderr, flush=True)
+                    previous_pages = []
+            current_meta = meta
+            # Only a successfully returned collection may be reused as complete.
+            persist(products, {**meta, 'status': 'in_progress' if meta['status'] == 'complete' else meta['status']})
+
+        products = source.collect_products(page, industry, args, subcategory, checkpoint=checkpoint)
+        if (current_meta.get('status') != 'complete' or not current_meta.get('validated')
+                or (len(products) < args.products and not current_meta.get('source_exhausted'))):
+            raise RuntimeError(f"Product list incomplete: period={period}; collected={len(products)}; "
+                               f"pages={current_meta.get('pages')}; "
+                               f"reason={current_meta.get('incomplete_reason') or '下一页未完成'}")
+        persist(products, current_meta)
+        index[period] = list(products)
+    source.save_json(frozen_path, index)
+    return index
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--collector-root", required=True)
@@ -128,24 +196,19 @@ def main():
                 def on_verified(product_id, video_id):
                     print(json.dumps({"type": "plugin-video-ready", "productId": product_id,
                                       "videoId": video_id}), file=sys.__stdout__, flush=True)
+                downloads.on_verified = on_verified
             source.load_category_catalog(page, first, out, industry_id=industry)
             for args in args_by_period.values():
                 if source.collection_targets(args) != [(int(industry), int(subcategory))]:
                     raise RuntimeError("Category selection changed; refusing broader collection")
-            index = source.load_json(out / "index.json")
-            if index is None:
-                index = {}
-                for period, args in args_by_period.items():
-                    products = source.collect_products(page, int(industry), args, int(subcategory))
-                    if len(products) < args.products and not getattr(products, "collection", {}).get("source_exhausted"):
-                        raise RuntimeError("Product list incomplete; stopped without expanding category")
-                    index[period] = list(products)
-                source.save_json(out / "index.json", index)
+            index = collect_ranking_index(source, page, out, int(industry), int(subcategory), args_by_period)
             selected = {}
             for products in index.values():
                 for product in products:
                     selected.setdefault(str(product["product_id"]), product)
             selected = list(selected.values())[:config["productsPerTarget"]]
+
+            video_page_snapshot = {}
 
             def collect(product):
                 periods = []
@@ -154,8 +217,8 @@ def main():
                     if current is None:
                         current = {**product, "page_views": None, "likes": None, "gmv_range": None}
                     # The ranking is already saved. Reuse this tab for every detail and retry.
-                    # Stage verified files while the cards are already on screen.
-                    period_args = SimpleNamespace(**vars(args), plugin_downloads=downloads) if downloads is not None else args
+                    video_page_snapshot.clear()
+                    period_args = SimpleNamespace(**vars(args), video_page_snapshot=video_page_snapshot) if downloads else args
                     detail = source.fetch_product(context, current, period_args, page=page)
                     if not source.detail_complete(detail, args.videos):
                         incomplete = detail if isinstance(detail, dict) else {}
@@ -193,27 +256,44 @@ def main():
                 pending.unlink(missing_ok=True)
 
             def download_missing(product, wanted):
+                visited_details = set()
                 for period, args in args_by_period.items():
                     missing = {vid for vid in wanted if not downloads.verified_file_exists(
                         downloads.verified / f"{vid}.mp4")}
                     if not missing:
                         return
                     current = next((p for p in index[period] if p["product_id"] == product["product_id"]), product)
+                    # The detail URL and video query are keyed by promotion, not ranking period.
+                    promotion_id = str(current["promotion_id"])
+                    if promotion_id in visited_details:
+                        continue
+                    visited_details.add(promotion_id)
                     source.fetch_product(context, current,
                         SimpleNamespace(**vars(args), plugin_downloads=downloads,
                                          repair_video_ids=missing), page=page)
 
-            def upload_after_commit(_product, bundle):
+            def download_after_commit(product, bundle):
                 wanted = {video["视频ID"] for period in bundle["periods"] for video in period["videos"]
                           if video.get("视频ID")}
                 for vid in sorted(wanted):
                     if downloads.verified_file_exists(downloads.verified / f"{vid}.mp4"):
                         on_verified(bundle["productId"], vid)
+                # Download only committed IDs; each verified card notifies the server
+                # before the browser moves on to the next one.
+                current = video_page_snapshot.get("product")
+                items = video_page_snapshot.get("items", [])
+                missing = {vid for vid in wanted if not downloads.verified_file_exists(downloads.verified / f"{vid}.mp4")}
+                if (missing and current is not None and str(current["product_id"]) == bundle["productId"]
+                        and missing <= {str(item["content_id"]) for item in items}):
+                    downloads.download_page(page, items, missing, current)
+                    # Don't reload the same page immediately after a card failed. The
+                    # final repair pass can retry whichever IDs are still missing.
+                    return
+                download_missing(product, wanted)
 
             collect_sequence(selected, completed, collect, commit, checkpoint, skipped, skip,
-                             after_commit=upload_after_commit if downloads is not None else None)
+                             after_commit=download_after_commit if downloads is not None else None)
             if downloads is not None:
-                downloads.on_verified = on_verified  # Repair only visits products with a receipt.
                 print(json.dumps({"type": "plugin-repair-plan"}), file=sys.__stdout__, flush=True)
                 plan = json.loads(sys.stdin.readline())
                 if plan.get("type") != "plugin-repair-plan":

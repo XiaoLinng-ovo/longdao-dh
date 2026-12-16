@@ -1,7 +1,7 @@
 import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, PutObjectCommand, S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { isManagedLocalStorage, withLocalStorageRecovery } from './local-storage.js';
-import { Readable } from 'node:stream';
+import { addAbortSignal, Readable } from 'node:stream';
 import { storageOperationError } from './storage-errors.js';
 
 export type AssetType = 'image' | 'video' | 'audio' | 'document' | 'thumbnail';
@@ -29,6 +29,7 @@ export type PutObjectRequest = {
   bucket?: string;
   cacheControl?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 };
 
 export interface ObjectStorage {
@@ -98,11 +99,15 @@ export class S3CompatibleStorage implements ObjectStorage {
   }
 
   /** Bounded reads for validating uploaded material; coordinates come from server-owned jobs. */
-  async readObject(bucket: string, objectKey: string, maxBytes: number): Promise<Buffer> {
-    const object = await withLocalStorageRecovery(() => this.getClient().send(new GetObjectCommand({ Bucket: bucket, Key: objectKey }),{abortSignal:AbortSignal.timeout(15000)}));
+  async readObject(bucket: string, objectKey: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+    const object = await withLocalStorageRecovery(() => {
+      signal?.throwIfAborted();
+      return this.getClient().send(new GetObjectCommand({ Bucket: bucket, Key: objectKey }), { abortSignal: signal ?? AbortSignal.timeout(15000) });
+    });
     if (!object.Body || (object.ContentLength ?? 0) > maxBytes) throw new Error('文件为空或超过大小限制');
     const chunks: Buffer[] = []; let size = 0;
     try {
+      if (signal && object.Body instanceof Readable) addAbortSignal(signal, object.Body);
       for await (const chunk of object.Body as AsyncIterable<Uint8Array>) {
         size += chunk.byteLength;
         if (size > maxBytes) throw new Error('文件超过大小限制');
@@ -113,10 +118,13 @@ export class S3CompatibleStorage implements ObjectStorage {
     return Buffer.concat(chunks);
   }
 
-  async deleteObject(bucket: string, objectKey: string): Promise<boolean> {
+  async deleteObject(bucket: string, objectKey: string, signal?: AbortSignal): Promise<boolean> {
     try {
       const client = this.getClient();
-      await withLocalStorageRecovery(() => client.send(new DeleteObjectCommand({ Bucket: bucket, Key: objectKey })));
+      await withLocalStorageRecovery(() => {
+        signal?.throwIfAborted();
+        return client.send(new DeleteObjectCommand({ Bucket: bucket, Key: objectKey }), { abortSignal: signal });
+      });
       return true;
     } catch {
       return false;
@@ -128,30 +136,32 @@ export class S3CompatibleStorage implements ObjectStorage {
     const bucket = request.bucket ?? this.bucket;
     const client = this.getClient();
     const body = request.body;
-    try { await withLocalStorageRecovery(() => client.send(new PutObjectCommand({
-      Bucket: bucket,
-      Key: request.objectKey,
-      Body: body,
-      ContentType: request.mimeType,
-      CacheControl: request.cacheControl,
-    }),request.timeoutMs ? {abortSignal:AbortSignal.timeout(request.timeoutMs)} : undefined)); } catch (error) { throw storageOperationError(error); }
+    try { await withLocalStorageRecovery(() => {
+      request.signal?.throwIfAborted();
+      return client.send(new PutObjectCommand({
+        Bucket: bucket, Key: request.objectKey, Body: body, ContentType: request.mimeType, CacheControl: request.cacheControl,
+      }), { abortSignal: request.signal ?? (request.timeoutMs ? AbortSignal.timeout(request.timeoutMs) : undefined) });
+    }); } catch (error) { throw storageOperationError(error); }
     const byteSize = typeof body === 'string' ? Buffer.byteLength(body) : body.byteLength;
     return { bucket, objectKey: request.objectKey, byteSize };
   }
 
   /** 判断对象是否真实存在，避免为失效的历史对象签发 404 预览链接。 */
-  async headObject(bucket: string, objectKey: string): Promise<boolean> {
+  async headObject(bucket: string, objectKey: string, signal?: AbortSignal): Promise<boolean> {
     try {
-      return await this.checkObject(bucket, objectKey);
+      return await this.checkObject(bucket, objectKey, signal);
     } catch {
       return false;
     }
   }
 
   /** Authentication and network failures must not be confused with missing objects. */
-  async checkObject(bucket: string, objectKey: string): Promise<boolean> {
+  async checkObject(bucket: string, objectKey: string, signal?: AbortSignal): Promise<boolean> {
     try {
-      await withLocalStorageRecovery(() => this.getClient().send(new HeadObjectCommand({ Bucket: bucket, Key: objectKey })));
+      await withLocalStorageRecovery(() => {
+        signal?.throwIfAborted();
+        return this.getClient().send(new HeadObjectCommand({ Bucket: bucket, Key: objectKey }), { abortSignal: signal });
+      });
       return true;
     } catch (error) {
       const failure = error as { $metadata?: { httpStatusCode?: number } };
@@ -160,15 +170,21 @@ export class S3CompatibleStorage implements ObjectStorage {
     }
   }
 
-  async ensureBucket(bucket = this.bucket): Promise<string> {
+  async ensureBucket(bucket = this.bucket, signal?: AbortSignal): Promise<string> {
     const client = this.getClient();
     try {
-      await withLocalStorageRecovery(() => client.send(new HeadBucketCommand({ Bucket: bucket })));
+      await withLocalStorageRecovery(() => {
+        signal?.throwIfAborted();
+        return client.send(new HeadBucketCommand({ Bucket: bucket }), { abortSignal: signal });
+      });
       return bucket;
     } catch (error) {
       if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode !== 404) throw error;
       try {
-        await withLocalStorageRecovery(() => client.send(new CreateBucketCommand({ Bucket: bucket })));
+        await withLocalStorageRecovery(() => {
+          signal?.throwIfAborted();
+          return client.send(new CreateBucketCommand({ Bucket: bucket }), { abortSignal: signal });
+        });
       } catch (error) {
         const name = error instanceof Error ? error.name : '';
         if (name !== 'BucketAlreadyOwnedByYou' && name !== 'BucketAlreadyExists') throw error;

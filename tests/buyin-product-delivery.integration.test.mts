@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, access, rm, copyFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -11,12 +11,13 @@ import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { renderProductVideo } from '../apps/server/src/infrastructure/media-renderer.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { commitBuyinProduct, recordSkippedBuyinProduct } from '../apps/server/src/modules/buyin-product-delivery.ts';
+import { archiveCollectedPluginVideos } from '../apps/server/src/modules/product-video-archive.ts';
 import { createBuyinCollectionRun, executeBuyinCollectionRun, pauseBuyinCollectionRun, recoverInterruptedBuyinCollectionRuns, resumeBuyinCollectionRun, cancelBuyinCollectionRun, dispatchDueBuyinCollectionSchedules } from '../apps/server/src/modules/buyin-collection.ts';
 import { registerBuyinCollectionRoutes } from '../apps/server/src/modules/buyin-collections.ts';
 import { registerBuyinBrowserLoginRoutes, buyinBrowserLogins } from '../apps/server/src/modules/buyin-browser-login.ts';
 import { config, bundle } from './buyin-product-delivery.test.mts';
 
-test('per-product delivery is atomic, idempotent, sequential and administrator-only', { skip: !process.env.DATABASE_URL, timeout: 90_000 }, async (t) => {
+test('per-product delivery is atomic, idempotent, sequential and administrator-only', { skip: !process.env.DATABASE_URL, timeout: 150_000 }, async (t) => {
   const dispose = await billingTestDatabase();
   const oldEnv = { ...process.env };
   const directory = await mkdtemp(join(tmpdir(), 'buyin-delivery-'));
@@ -325,13 +326,329 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         const result = await readRun(id);
         assert.equal(result.status, 'succeeded', JSON.stringify(result));
         assert.equal(result.import_summary.pluginReady, 2, 'both products can use the same source video ID');
-        await assert.rejects(access(join(out, 'repair-attempts.jsonl')), { code: 'ENOENT' });
+        const downloads = (await readFile(join(out, 'repair-attempts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        assert.deepEqual(downloads, [{ productId: '1', ids: ['7690847101840456063'] }],
+          'the same source video shared by both ranking periods is downloaded once');
       } finally {
         await writeFile(join(out, 'allow-second'), '');
         await activeExecution;
         for (const mock of [ensure, put, head, check, read, remove]) mock.mock.restore();
         process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'false';
         delete process.env.BUYIN_COLLECTOR_CDP_URL;
+      }
+    });
+    await t.test('two uploads run concurrently and finish out of order with intact source bindings', async (t) => {
+      const workspace = randomUUID();
+      await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspace, org, 'Distinct video payload tests']);
+      const pluginConfig = { ...config, productsPerTarget: 1, videosPerProduct: 2 };
+      const id = randomUUID();
+      await query("INSERT INTO buyin_collection_runs(id,workspace_id,trigger_source,status,config) VALUES($1,$2,'manual','queued',$3::jsonb)",
+        [id, workspace, JSON.stringify(pluginConfig)]);
+      const out = join(directory, workspace, id);
+      const videoIds = ['7690847101840456063', '7690847101840456064'];
+      const actorId = randomUUID();
+      await query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [actorId, actorId + '@test.invalid', 'Plugin operator']);
+      await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'platform_admin')", [actorId, workspace]);
+      await query('UPDATE buyin_collection_runs SET requested_by=$2 WHERE id=$1', [id, actorId]);
+      await mkdir(out, { recursive: true });
+      const payloads = new Map<string, Buffer>();
+      const checksums = new Map<string, string>();
+      for (const videoId of videoIds) {
+        const media = await renderProductVideo({ scenes: [{ headline: `Video ${videoId}`, subline: videoId, bullets: [], publishCopy: '' }],
+          options: { seconds: 3, fps: 12, width: 360, height: 640 } });
+        payloads.set(videoId, media.buffer);
+        checksums.set(videoId, createHash('sha256').update(media.buffer).digest('hex'));
+        await writeFile(join(out, `sample-${videoId}.mp4`), media.buffer);
+      }
+      assert.notEqual(checksums.get(videoIds[0]!), checksums.get(videoIds[1]!), 'the fixture files must have distinct content');
+      await writeFile(join(out, 'two-videos'), '');
+      await writeFile(join(out, 'hold-second-download'), '');
+      const storage = getObjectStorage();
+      const objects = new Map<string, Buffer>();
+      const firstUploadStarted = Promise.withResolvers<void>();
+      const finishFirstUpload = Promise.withResolvers<void>();
+      const uploadedPayloads: Buffer[] = [];
+      let videoPuts = 0;
+      t.mock.method(storage, 'ensureBucket', async () => 'fixture');
+      t.mock.method(storage, 'putObject', async ({ objectKey, body }: Parameters<typeof storage.putObject>[0]) => {
+        const buffer = Buffer.from(body);
+        if (objectKey.endsWith('.mp4')) uploadedPayloads.push(buffer);
+        if (objectKey.endsWith('.mp4') && ++videoPuts === 1) {
+          firstUploadStarted.resolve();
+          await finishFirstUpload.promise;
+        }
+        objects.set(objectKey, buffer);
+        return { bucket: 'fixture', objectKey, byteSize: buffer.length };
+      });
+      t.mock.method(storage, 'headObject', async (_bucket: string, key: string) => objects.has(key));
+      t.mock.method(storage, 'checkObject', async (_bucket: string, key: string) => objects.has(key));
+      t.mock.method(storage, 'readObject', async (_bucket: string, key: string) => objects.get(key)!);
+      t.mock.method(storage, 'deleteObject', async (_bucket: string, key: string) => objects.delete(key));
+      const waitFor = async (file: string) => {
+        for (let n = 0; n < 120; n++) {
+          if (await access(join(out, file)).then(() => true, () => false)) return;
+          await new Promise(done => setTimeout(done, 50));
+        }
+        assert.fail(`${file} was not written: ${JSON.stringify(await readRun(id))}`);
+      };
+      const readMaterials = async () => (await query(`SELECT v.id,v.product_id,v.asset_id,v.metadata,
+        p.metadata AS product_metadata,a.object_key,a.checksum AS asset_checksum,a.status AS asset_status,
+        a.metadata AS asset_metadata,a.byte_size
+        FROM video_materials v JOIN products p ON p.id=v.product_id AND p.workspace_id=v.workspace_id
+        LEFT JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id
+        WHERE v.workspace_id=$1 AND v.metadata->>'collectionRunId'=$2
+        ORDER BY v.metadata->>'sourceVideoId'`, [workspace, id]))!.rows;
+      process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'true';
+      process.env.BUYIN_COLLECTOR_VIDEO_ARCHIVE_CONFIRMED_RIGHTS = 'true';
+      process.env.BUYIN_COLLECTOR_CDP_URL = 'http://127.0.0.1:1';
+      try {
+        activeExecution = executeBuyinCollectionRun(id);
+        await waitFor('second-download-waiting');
+        await Promise.race([firstUploadStarted.promise, new Promise<never>((_, reject) => {
+          const timer = setTimeout(() => reject(new Error('first upload did not start before second download')), 6000);
+          firstUploadStarted.promise.finally(() => clearTimeout(timer));
+        })]);
+        assert.equal(await receiptCount(id), 1);
+        assert.deepEqual(uploadedPayloads, [payloads.get(videoIds[0]!)], 'the first upload contains the first video');
+        const before = await readMaterials();
+        assert.equal(before.length, 2);
+        assert.deepEqual(before.map(row => row.metadata.sourceVideoId), videoIds);
+        assert.ok(before.every(row => row.asset_id === null), 'uploading bytes does not publish incomplete assets');
+        await assert.rejects(access(join(out, 'plugin-videos', '7690847101840456064.mp4')), { code: 'ENOENT' });
+        const failures: string[] = [];
+        for (const invalid of [
+          { productId: '2' },
+          { runId: randomUUID() },
+          { workspaceId: randomUUID() },
+        ]) {
+          assert.equal(await archiveCollectedPluginVideos({ workspaceId: workspace, userId: actorId,
+            runDirectory: out, productId: '1', videoIds: [videoIds[0]!], runId: id,
+            onFailure: (_videoId, reason) => failures.push(reason), ...invalid }), 1);
+        }
+        assert.equal(failures.length, 3);
+        assert.ok(failures.every(reason => reason === '未找到唯一的原素材记录'));
+        assert.equal(videoPuts, 1, 'mismatched notifications never start another upload');
+        assert.deepEqual(await readMaterials(), before, 'mismatched notifications preserve the original records');
+        await writeFile(join(out, 'allow-second-download'), '');
+        await waitFor('second-download-verified');
+        for (const videoId of videoIds) {
+          assert.deepEqual(await readFile(join(out, 'plugin-videos', `${videoId}.mp4`)), payloads.get(videoId));
+        }
+        for (let n = 0; n < 120 && (await readRun(id)).import_summary.pluginReady !== 1; n++) {
+          await new Promise(done => setTimeout(done, 50));
+        }
+        const concurrent = await readMaterials();
+        assert.equal(concurrent[0]!.asset_id, null, 'first upload remains blocked');
+        assert.ok(concurrent[1]!.asset_id, 'second upload finishes independently of the first');
+        assert.equal(concurrent[1]!.asset_checksum, checksums.get(videoIds[1]!));
+        assert.equal((await readRun(id)).import_summary.pluginReady, 1, 'only the second video is counted');
+        assert.equal(videoPuts, 2);
+        const pausing = pauseBuyinCollectionRun(workspace, id);
+        for (let n = 0; n < 120 && (await readRun(id)).status !== 'paused'; n++) {
+          await new Promise(done => setTimeout(done, 50));
+        }
+        assert.equal((await readRun(id)).status, 'paused');
+        finishFirstUpload.resolve();
+        await pausing;
+        assert.equal((await readRun(id)).import_summary.pluginReady, 2, 'the in-flight upload is counted after pausing');
+        const paused = await readMaterials();
+        assert.ok(paused[0]!.asset_id);
+        assert.equal(paused[0]!.asset_checksum, checksums.get(videoIds[0]!));
+        assert.equal(paused[1]!.asset_id, concurrent[1]!.asset_id, 'the earlier completed second video retains its asset');
+        assert.equal(videoPuts, 2);
+        await resumeBuyinCollectionRun(workspace, id, actorId);
+        activeExecution = executeBuyinCollectionRun(id);
+        await activeExecution;
+        const result = await readRun(id);
+        assert.equal(result.status, 'succeeded', JSON.stringify(result));
+        assert.equal(result.import_summary.committedVideos, 2);
+        assert.equal(result.import_summary.pluginReady, 2);
+        assert.equal(videoPuts, 2, 'resume reuses both uploaded videos');
+        assert.deepEqual(uploadedPayloads, videoIds.map(videoId => payloads.get(videoId)), 'upload byte order matches video order');
+        assert.equal(await receiptCount(id), 1, 'resume preserves the original product receipt');
+        const after = await readMaterials();
+        assert.equal(after.length, 2, 'duplicate notifications never create extra materials');
+        assert.deepEqual(after.map(row => row.id), before.map(row => row.id), 'uploads enrich the original material rows');
+        assert.equal(new Set(after.map(row => row.asset_id)).size, 2, 'different videos have different assets');
+        assert.equal([...objects.keys()].filter(key => key.endsWith('.mp4')).length, 2);
+        assert.equal([...objects.keys()].filter(key => key.endsWith('.jpg')).length, 2);
+        for (const [index, row] of after.entries()) {
+          const videoId = videoIds[index]!;
+          assert.equal(row.metadata.sourceProductId, '1');
+          assert.equal(row.metadata.sourceVideoId, videoId);
+          assert.equal(row.metadata.collectionRunId, id);
+          assert.equal(row.product_metadata.rawCollection.productId, '1');
+          assert.equal(row.metadata.productArchive.productId, row.product_id);
+          assert.equal(row.asset_metadata.productArchive.productId, row.product_id);
+          assert.ok(row.object_key.startsWith(`${workspace}/products/${row.product_id}/videos/`));
+          assert.equal(row.metadata.mediaValidated, true);
+          assert.equal(row.metadata.downloadStatus, 'downloaded');
+          assert.equal(row.asset_status, 'ready');
+          assert.equal(row.metadata.checksum, checksums.get(videoId));
+          assert.equal(row.asset_checksum, checksums.get(videoId));
+          assert.equal(Number(row.byte_size), payloads.get(videoId)!.length);
+          assert.deepEqual(objects.get(row.object_key), payloads.get(videoId), 'stored bytes belong to the expected video');
+          assert.deepEqual(row.metadata.csvPeriods, before[index]!.metadata.csvPeriods);
+          assert.deepEqual(Object.keys(row.metadata.csvPeriods).sort(), ['近30天', '近7天'].sort());
+          assert.deepEqual(row.product_metadata.csvPeriods, before[index]!.product_metadata.csvPeriods);
+        }
+        const attempts = (await readFile(join(out, 'repair-attempts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        assert.deepEqual(attempts, [{ productId: '1', ids: videoIds }], 'resume reuses the second local download');
+        t.diagnostic('Second video completed while first upload was blocked; out-of-order completion, pause and resume retained two original materials, two assets and exactly two MP4 PUTs.');
+      } finally {
+        finishFirstUpload.resolve();
+        await writeFile(join(out, 'allow-second-download'), '');
+        await activeExecution;
+        process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'false';
+        delete process.env.BUYIN_COLLECTOR_CDP_URL;
+      }
+    });
+    await t.test('upload slots are bounded and failures are isolated, cleaned up and retried from local files', async (t) => {
+      const workspace = randomUUID(), id = randomUUID(), actorId = randomUUID();
+      const pluginConfig = { ...config, productsPerTarget: 1, videosPerProduct: 4 };
+      await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspace, org, 'Upload fault tests']);
+      await query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [actorId, actorId + '@test.invalid', 'Plugin operator']);
+      await query("INSERT INTO memberships(user_id,workspace_id,role) VALUES($1,$2,'platform_admin')", [actorId, workspace]);
+      await query("INSERT INTO buyin_collection_runs(id,workspace_id,requested_by,trigger_source,status,config) VALUES($1,$2,$3,'manual','queued',$4::jsonb)",
+        [id, workspace, actorId, JSON.stringify(pluginConfig)]);
+      const out = join(directory, workspace, id);
+      const videoIds = ['7690847101840456063', '7690847101840456064', '7690847101840456065', '7690847101840456066'];
+      const [slow, healthy, coverFailure, corrupt] = videoIds;
+      await mkdir(out, { recursive: true });
+      await writeFile(join(out, 'video-ids.json'), JSON.stringify(videoIds));
+      const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+      const digests = new Map<string, string>();
+      for (const videoId of videoIds) {
+        const { buffer } = await renderProductVideo({ scenes: [{ headline: `Video ${videoId}`, subline: videoId, bullets: [], publishCopy: '' }],
+          options: { seconds: 3, fps: 12, width: 360, height: 640 } });
+        digests.set(digest(buffer), videoId);
+        await writeFile(join(out, `sample-${videoId}.mp4`), buffer);
+      }
+      assert.equal(digests.size, videoIds.length);
+      const storage = getObjectStorage();
+      const objects = new Map<string, Buffer>();
+      const videoByKey = new Map<string, string>();
+      const attempts = new Map<string, number>();
+      const finishHealthy = Promise.withResolvers<void>();
+      const finishLateResponse = Promise.withResolvers<void>();
+      let slowSignal: AbortSignal | undefined;
+      let lateReturned = false;
+      let corruptReadback = true;
+      const keyFor = (key: string) => key.replace(/\.jpg$/, '.mp4');
+      t.mock.method(storage, 'ensureBucket', async () => storage.defaultBucket);
+      t.mock.method(storage, 'putObject', async ({ objectKey, body, signal }: Parameters<typeof storage.putObject>[0]) => {
+        const buffer = Buffer.from(body);
+        const receipt = { bucket: storage.defaultBucket, objectKey, byteSize: buffer.length };
+        if (objectKey.endsWith('.mp4')) {
+          const videoId = digests.get(digest(buffer))!;
+          assert.ok(videoId);
+          videoByKey.set(objectKey, videoId);
+          attempts.set(videoId, (attempts.get(videoId) ?? 0) + 1);
+          if (videoId === slow && attempts.get(videoId) === 1) {
+            slowSignal = signal;
+            // Model a PUT that stored bytes but whose response never arrives before the deadline.
+            objects.set(objectKey, buffer);
+            await finishLateResponse.promise;
+            lateReturned = true;
+            return receipt;
+          }
+          if (videoId === healthy) await finishHealthy.promise;
+        } else if (videoByKey.get(keyFor(objectKey)) === coverFailure && attempts.get(coverFailure!) === 1) {
+          objects.set(objectKey, buffer);
+          throw new Error('fixture poster PUT failed');
+        }
+        signal?.throwIfAborted();
+        objects.set(objectKey, buffer);
+        return receipt;
+      });
+      t.mock.method(storage, 'headObject', async (_bucket: string, key: string) => objects.has(key));
+      t.mock.method(storage, 'checkObject', async (_bucket: string, key: string) => objects.has(key));
+      t.mock.method(storage, 'readObject', async (_bucket: string, key: string) =>
+        corruptReadback && videoByKey.get(key) === corrupt ? Buffer.from('corrupted') : objects.get(key)!);
+      t.mock.method(storage, 'deleteObject', async (bucket: string, key: string) => {
+        assert.equal(bucket, storage.defaultBucket);
+        return objects.delete(key);
+      });
+      const readMaterials = async () => (await query(`SELECT v.id,v.asset_id,v.metadata->>'sourceVideoId' AS video_id,
+        a.checksum,a.object_key FROM video_materials v LEFT JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id
+        WHERE v.workspace_id=$1 AND v.metadata->>'collectionRunId'=$2 ORDER BY video_id`, [workspace, id]))!.rows;
+      const waitUntil = async (message: string, condition: () => Promise<boolean>) => {
+        for (let n = 0; n < 160; n++) {
+          if (await condition()) return;
+          await new Promise(done => setTimeout(done, 50));
+        }
+        assert.fail(message + ': ' + JSON.stringify(await readRun(id)));
+      };
+      process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'true';
+      process.env.BUYIN_COLLECTOR_VIDEO_ARCHIVE_CONFIRMED_RIGHTS = 'true';
+      process.env.BUYIN_COLLECTOR_CDP_URL = 'http://127.0.0.1:1';
+      const previousTimeout = process.env.BUYIN_COLLECTOR_UPLOAD_TIMEOUT_MS;
+      process.env.BUYIN_COLLECTOR_UPLOAD_TIMEOUT_MS = '6000';
+      try {
+        activeExecution = executeBuyinCollectionRun(id);
+        await waitUntil('all files staged with both upload slots occupied', async () => Boolean(slowSignal) && attempts.has(healthy!) &&
+          await access(join(out, 'plugin-videos', `${corrupt}.mp4`)).then(() => true, () => false));
+        assert.equal(attempts.size, 2, 'a third upload cannot start with both slots occupied');
+        const before = await readMaterials();
+        assert.equal(before.length, 4);
+        assert.ok(before.every(row => row.asset_id === null));
+        finishHealthy.resolve();
+        await waitUntil('healthy video completed and queued videos started', async () =>
+          Boolean((await readMaterials())[1]?.asset_id) && attempts.has(coverFailure!) && attempts.has(corrupt!));
+        assert.equal(slowSignal?.aborted, false, 'the other slot kept working while the first PUT was blocked');
+        await activeExecution;
+        assert.equal(slowSignal?.aborted, true, 'the storage request receives a cancellation signal');
+        const partial = await readRun(id);
+        assert.equal(partial.status, 'partial', JSON.stringify(partial));
+        assert.equal(partial.import_summary.pluginReady, 3);
+        assert.match(partial.log_excerpt, /对象存储上传或校验超时（6000ms）/);
+        assert.match(partial.log_excerpt, /fixture poster PUT failed/);
+        assert.match(partial.log_excerpt, /视频上传校验和不一致/);
+        assert.equal(attempts.get(slow!), 2);
+        assert.equal(attempts.get(healthy!), 1);
+        assert.equal(attempts.get(coverFailure!), 2);
+        assert.equal(attempts.get(corrupt!), 3);
+        const after = await readMaterials();
+        assert.deepEqual(after.map(row => row.id), before.map(row => row.id));
+        assert.ok(after.slice(0, 3).every(row => row.asset_id));
+        assert.equal(after[3]!.asset_id, null, 'corrupt data is never linked to a material');
+        assert.equal(objects.size, 6, 'failed attempts leave neither the video nor its poster in storage');
+        assert.equal((await query('SELECT count(*)::int AS count FROM assets WHERE workspace_id=$1', [workspace]))!.rows[0].count, 6);
+        finishLateResponse.resolve();
+        await waitUntil('late response returned', async () => lateReturned);
+        assert.deepEqual(await readMaterials(), after, 'late upload completion cannot publish another asset');
+        assert.equal(objects.size, 6, 'late upload completion cannot start a poster upload');
+        corruptReadback = false;
+        // Re-enter via the same checkpoint; every file is already on disk.
+        await query("UPDATE buyin_collection_runs SET status='paused' WHERE id=$1", [id]);
+        await resumeBuyinCollectionRun(workspace, id, actorId);
+        activeExecution = executeBuyinCollectionRun(id);
+        await activeExecution;
+        const resumed = await readRun(id);
+        assert.equal(resumed.status, 'succeeded', JSON.stringify(resumed));
+        assert.equal(resumed.import_summary.pluginReady, 4);
+        assert.deepEqual(videoIds.map(videoId => attempts.get(videoId)), [2, 1, 2, 4]);
+        assert.equal(await receiptCount(id), 1);
+        assert.equal(objects.size, 8);
+        const success = await readMaterials();
+        assert.deepEqual(success.map(row => row.id), before.map(row => row.id));
+        assert.deepEqual(success.slice(0, 3), after.slice(0, 3));
+        assert.equal(new Set(success.map(row => row.asset_id)).size, 4);
+        for (const row of success) {
+          assert.ok(row.asset_id);
+          assert.equal(digests.get(row.checksum), row.video_id);
+          assert.equal(digest(objects.get(row.object_key)!), row.checksum);
+        }
+        const downloadCalls = (await readFile(join(out, 'repair-attempts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        assert.deepEqual(downloadCalls, [{ productId: '1', ids: videoIds }], 'storage failures never reopen the product to redownload files');
+      } finally {
+        finishHealthy.resolve();
+        finishLateResponse.resolve();
+        await activeExecution;
+        process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'false';
+        delete process.env.BUYIN_COLLECTOR_CDP_URL;
+        if (previousTimeout === undefined) delete process.env.BUYIN_COLLECTOR_UPLOAD_TIMEOUT_MS;
+        else process.env.BUYIN_COLLECTOR_UPLOAD_TIMEOUT_MS = previousTimeout;
       }
     });
     await t.test('plugin resume counts existing media and requests only genuinely missing IDs', async (t) => {
@@ -379,7 +696,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.match(result.log_excerpt, /Fixture storage access denied/);
         assert.deepEqual((await query('SELECT * FROM buyin_collection_receipts WHERE run_id=$1', [id]))!.rows, before);
         const attempts = (await readFile(join(out, 'repair-attempts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-        assert.deepEqual(attempts, config.timeRanges.map(() => ({ productId, ids: [missingId] })));
+        assert.deepEqual(attempts, [{ productId, ids: [missingId] }]);
       } finally {
         storage.mock.restore();
         process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'false';

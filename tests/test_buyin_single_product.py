@@ -10,10 +10,77 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("collector", Path(__file__).resolve().parents[1] / "scripts/buyin-single-product-collector.py")
 collector = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(collector)
+
+
+class RankingCheckpointTests(unittest.TestCase):
+    @staticmethod
+    def fixture(plans):
+        calls = []
+
+        def load(path):
+            return json.loads(path.read_text(encoding='utf8')) if path.exists() else None
+
+        def save(path, value):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value), encoding='utf8')
+
+        def collect(page, industry, args, subcategory, *, checkpoint):
+            period = args.time_range
+            calls.append(period)
+            ids, exhausted = plans[period]
+            products, snapshots = [], []
+            for number, identity in enumerate(ids, 1):
+                item = {'product_id': identity, 'promotion_id': f'p-{identity}'}
+                products.append(item)
+                snapshots.append({'page': number, 'has_more': not (exhausted and number == len(ids)),
+                                  'video_ids': [f'v-{identity}'], 'products': [item]})
+            checkpoint(products, {'validated': True, 'status': 'complete' if exhausted else 'incomplete',
+                                  'pages': list(range(1, len(snapshots) + 1)), 'page_snapshots': snapshots,
+                                  'source_exhausted': exhausted, 'incomplete_reason': 'next page timed out' if not exhausted else ''})
+            return products
+
+        return SimpleNamespace(load_json=load, save_json=save, collect_products=collect), calls
+
+    def test_resume_reuses_completed_period_and_rebuilds_changed_ranking(self):
+        for previously_seen in ('old', 'new'):
+            with self.subTest(previously_seen=previously_seen), tempfile.TemporaryDirectory() as temp:
+                out = Path(temp)
+                plans = {'3': (['week'], True), '4': ([previously_seen], False)}
+                source, calls = self.fixture(plans)
+                args = {p: SimpleNamespace(time_range=p, level='3', sort='2', batch_date='2026-12-01', products=2) for p in plans}
+
+                with self.assertRaisesRegex(RuntimeError, 'period=4;.*next page timed out'):
+                    collector.collect_ranking_index(source, None, out, 20, 1000007741, args)
+                self.assertFalse((out / 'index.json').exists())
+                self.assertEqual(source.load_json(out / 'ranking/3.json')['collection']['status'], 'complete')
+                partial = source.load_json(out / 'ranking/4.json')
+                self.assertEqual(partial['collection']['status'], 'incomplete')
+                self.assertEqual(partial['products'][0]['product_id'], previously_seen)
+
+                plans.update({'3': (['changed-week'], True), '4': (['new', 'month-next'], True)})
+                with patch('sys.stderr', new=io.StringIO()) as stderr:
+                    index = collector.collect_ranking_index(source, None, out, 20, 1000007741, args)
+                self.assertIn('ranking changed' if previously_seen == 'old' else 'verified 1 saved pages', stderr.getvalue())
+                self.assertEqual(calls, ['3', '4', '4'])
+                self.assertEqual([p['product_id'] for p in index['3']], ['week'])
+                self.assertEqual([p['product_id'] for p in index['4']], ['new', 'month-next'])
+                self.assertEqual(source.load_json(out / 'index.json'), index)
+
+    def test_legacy_complete_index_is_reused_as_is(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            source, calls = self.fixture({})
+            frozen = {'3': [{'product_id': 'legacy', 'promotion_id': 'p'}], '4': []}
+            source.save_json(out / 'index.json', frozen)
+            self.assertEqual(collector.collect_ranking_index(source, None, out, 20, 1000007741,
+                                                            {'3': None, '4': None}), frozen)
+            self.assertEqual(calls, [])
 
 
 class CollectorProtocolTests(unittest.TestCase):

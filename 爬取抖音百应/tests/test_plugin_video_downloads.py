@@ -44,6 +44,21 @@ class PluginSelectionTests(unittest.TestCase):
         self.assertEqual(page.goto.call_count, 2)
         self.assertEqual(page.remove_listener.call_args_list, page.on.call_args_list)
 
+    def test_snapshot_exposes_only_the_current_first_video_page(self):
+        context, page = MagicMock(), MagicMock()
+        response = MagicMock(url=app.DETAIL_API)
+        response.request.post_data_json = {"biz_id": PRODUCT["promotion_id"], "dynamic_params": {
+            "sale_content_data_params": {"content_type": "video", "page_no": 1}}}
+        response.json.return_value = payload([item(FIRST), item(SECOND)])
+        page.on.side_effect = lambda _event, callback: callback(response)
+        snapshot = {}
+        args = SimpleNamespace(videos=2, video_page_snapshot=snapshot, level="3", time_range="4", sort="2")
+        with patch.object(app, 'check_risk'), patch.object(app, 'wait_for_text'), patch.object(
+                app, 'click_tab_with_retry', return_value=False), patch.object(app, 'read_detail_header', return_value={}):
+            app.fetch_product(context, PRODUCT, args, page=page)
+        self.assertEqual(snapshot, {"product": PRODUCT, "items": [item(FIRST), item(SECOND)]})
+        self.assertEqual(page.goto.call_count, 1)
+
     def test_cross_frame_id_download_continues_after_timeout_and_rejects_late_guid(self):
         with tempfile.TemporaryDirectory() as tmp:
             downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=0.01)

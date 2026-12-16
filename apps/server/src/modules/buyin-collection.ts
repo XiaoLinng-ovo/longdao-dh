@@ -17,6 +17,8 @@ const ACTIVE_STATUSES = ['queued', 'running', 'importing', 'paused'] as const;
 const INTERRUPTED_STATUSES = ['queued', 'running', 'importing'] as const;
 const MAX_LOG_LENGTH = 16_000;
 const DEFAULT_TIMEOUT_MS = 90 * 60_000;
+const PLUGIN_UPLOAD_CONCURRENCY = 2;
+const MAX_PENDING_PLUGIN_UPLOADS = 8;
 const activeCollectorChildren = new Map<string, ChildProcess>();
 const activeCollectionExecutions = new Map<string, Promise<void>>();
 const pausedCollectionRuns = new Set<string>();
@@ -164,6 +166,10 @@ function collectorTimeoutMs() {
   return Number.isFinite(value) && value >= 60_000 && value <= 12 * 60 * 60_000 ? value : DEFAULT_TIMEOUT_MS;
 }
 
+function pluginUploadTimeoutMs() {
+  const value = Number(process.env.BUYIN_COLLECTOR_UPLOAD_TIMEOUT_MS);
+  return Number.isInteger(value) && value >= 1_000 && value <= 600_000 ? value : 120_000;
+}
 
 export function readBuyinVideoArchiveConfig(environment: NodeJS.ProcessEnv = process.env): BuyinVideoArchiveConfig {
   return {
@@ -287,16 +293,30 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
   let done = false;
   let doneCount = -1;
   let doneSkipped = 0;
-  let uploadTail = Promise.resolve();
+  const activeUploads = new Set<Promise<void>>();
+  const queuedUploads: Array<() => Promise<void>> = [];
   let uploadsStopped = false;
-  let uploadBacklog = 0;
   const notifiedVideos = new Set<string>();
-  let liveReady = 0;
+  const storageTimeoutMs = pluginUploadTimeoutMs();
   const appendLog = (line: string) => { log = (log + line).slice(-MAX_LOG_LENGTH); };
-  const reportPluginReady = () => query(`UPDATE buyin_collection_runs SET import_summary=COALESCE(import_summary,'{}'::jsonb) ||
-    jsonb_build_object('pluginReady',$2::int),updated_at=now() WHERE id=$1 AND status='running'`, [run.id, liveReady]);
+  const reportPluginReady = (ready?: number) => query(`UPDATE buyin_collection_runs SET import_summary=COALESCE(import_summary,'{}'::jsonb) ||
+    jsonb_build_object('pluginReady',COALESCE($2::int,COALESCE((import_summary->>'pluginReady')::int,0)+1)),
+    updated_at=now() WHERE id=$1 AND (status='running' OR ($2::int IS NULL AND status='paused'))`, [run.id, ready ?? null]);
+  const startUploads = () => {
+    while (!uploadsStopped && !protocolError && !pausedCollectionRuns.has(run.id) && activeUploads.size < PLUGIN_UPLOAD_CONCURRENCY && queuedUploads.length) {
+      const task = queuedUploads.shift()!().finally(() => {
+        activeUploads.delete(task);
+        startUploads();
+      });
+      activeUploads.add(task);
+    }
+  };
+  const drainUploads = async () => {
+    while (activeUploads.size) await Promise.all(activeUploads);
+  };
   const reconcile = () => reconcileCollectedPluginVideos({ ...pluginArchive!, runId: run.id, workspaceId: run.workspaceId,
-    isPaused: () => isCollectionRunPaused(run.id),
+    concurrency: PLUGIN_UPLOAD_CONCURRENCY, storageTimeoutMs,
+    isPaused: async () => Boolean(protocolError) || await isCollectionRunPaused(run.id),
     onFailure: (productId, videoId, reason) => appendLog(`[插件入库] ${productId}/${videoId}: ${reason}\n`) });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const closed = new Promise<number | null>((resolveClose) => {
@@ -323,10 +343,10 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
         doneSkipped = message.skipped ?? 0;
         if (!Number.isInteger(doneSkipped) || doneSkipped < 0) throw new Error('BUYIN_INVALID_SKIP_COUNT');
       } else if (message.type === 'plugin-repair-plan' && pluginArchive) {
-        await uploadTail;
+        await drainUploads();
         const { products, ready } = await reconcile();
-        liveReady = ready;
-        await reportPluginReady();
+        if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
+        await reportPluginReady(ready);
         if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
         child.stdin.write(JSON.stringify({ type: 'plugin-repair-plan', products }) + '\n');
       } else if (message.type === 'plugin-video-ready' && pluginArchive) {
@@ -339,24 +359,19 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
           throw new Error('BUYIN_PLUGIN_VIDEO_LIMIT_EXCEEDED');
         }
         notifiedVideos.add(key);
-        uploadBacklog++;
-        uploadTail = uploadTail.then(async () => {
+        queuedUploads.push(async () => {
           try {
             if (uploadsStopped || protocolError || await isCollectionRunPaused(run.id)) return;
             const pending = await archiveCollectedPluginVideos({ ...pluginArchive, runId: run.id, workspaceId: run.workspaceId,
-              productId, videoIds: [videoId],
+              productId, videoIds: [videoId], storageTimeoutMs,
               onFailure: (id, reason) => appendLog(`[插件入库] ${productId}/${id}: ${reason}\n`) });
-            if (!pending) {
-              liveReady++;
-              await reportPluginReady();
-            }
+            if (!pending) await reportPluginReady();
           } catch (error) {
             appendLog(`[插件入库] ${key}: ${error instanceof Error ? error.message : '归档失败'}\n`);
-          } finally {
-            uploadBacklog--;
           }
         });
-        if (uploadBacklog >= 8) await uploadTail;
+        startUploads();
+        if (activeUploads.size && activeUploads.size + queuedUploads.length >= MAX_PENDING_PLUGIN_UPLOADS) await Promise.race(activeUploads);
       } else {
         const receipt = message.type === 'skipped'
           ? await recordSkippedBuyinProduct(run.id, run.workspaceId, run.config, message)
@@ -368,7 +383,7 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
     const exitCode = await closed;
     if (protocolError) throw protocolError;
     if (exitCode !== 0 || !done) throw new Error('BUYIN_COLLECTOR_INCOMPLETE: ' + log);
-    await uploadTail;
+    await drainUploads();
     const count = await query<{ count: number }>('SELECT count(*)::int AS count FROM buyin_collection_receipts WHERE run_id=$1', [run.id]);
     if (count?.rows[0]?.count !== doneCount) throw new Error('BUYIN_RECEIPT_COUNT_MISMATCH');
     const finalRun = await getRun(run.id);
@@ -380,7 +395,7 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
   } catch (error) {
     uploadsStopped = true;
     child.kill();
-    await Promise.all([closed, uploadTail]);
+    await Promise.all([closed, drainUploads()]);
     throw error;
   } finally {
     clearTimeout(timer);

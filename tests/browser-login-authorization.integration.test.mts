@@ -3,15 +3,18 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import Fastify from 'fastify';
 import { HttpError } from '../apps/server/src/infrastructure/http.ts';
-import { query } from '../apps/server/src/infrastructure/postgres.ts';
+import { closeDatabase, query } from '../apps/server/src/infrastructure/postgres.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { BuyinBrowserLogins, registerBuyinBrowserLoginRoutes } from '../apps/server/src/modules/buyin-browser-login.ts';
+import { postgresBuyinBrowserBindings } from '../apps/server/src/modules/buyin-browser-binding.ts';
 import { billingTestDatabase } from './billing-test-database.mts';
 
 test('both browser logins require platform authority and a valid enterprise', {skip:!process.env.DATABASE_URL,timeout:120000}, async t=>{
   const dispose=await billingTestDatabase();
   const previousBuyin=process.env.BUYIN_COLLECTOR_ENABLED,previousVideo=process.env.ENABLE_VIDEO_DOWNLOADS;
+  const previousPlugin=process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS;
   process.env.BUYIN_COLLECTOR_ENABLED='true'; process.env.ENABLE_VIDEO_DOWNLOADS='true';
+  process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS='false';
   const app=Fastify();
   let starts=0,sends=0;
   app.setErrorHandler((error,_request,reply)=>{
@@ -108,6 +111,125 @@ test('both browser logins require platform authority and a valid enterprise', {s
     await app.close();
     if(previousBuyin===undefined)delete process.env.BUYIN_COLLECTOR_ENABLED;else process.env.BUYIN_COLLECTOR_ENABLED=previousBuyin;
     if(previousVideo===undefined)delete process.env.ENABLE_VIDEO_DOWNLOADS;else process.env.ENABLE_VIDEO_DOWNLOADS=previousVideo;
+    if(previousPlugin===undefined)delete process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS;else process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS=previousPlugin;
+    await dispose();
+  }
+});
+
+test('dedicated Buyin Chrome restores only a verified binding after API restart', {skip:!process.env.DATABASE_URL,timeout:120000}, async () => {
+  const dispose = await billingTestDatabase();
+  const config = { BUYIN_COLLECTOR_ENABLED: 'true', BUYIN_COLLECTOR_PLUGIN_DOWNLOADS: 'true',
+    BUYIN_COLLECTOR_CDP_URL: 'http://localhost:9222', BUYIN_COLLECTOR_HEADLESS: 'false' };
+  const previous = Object.keys(config).map(key => [key, process.env[key]] as const);
+  Object.assign(process.env, config);
+  type Factory = NonNullable<ConstructorParameters<typeof BuyinBrowserLogins>[0]>;
+  type Emit = Parameters<Factory>[0];
+  const drivers: { emit: Emit; closed: boolean }[] = [];
+  const factory: Factory = async emit => {
+    const driver = { emit, closed: false };
+    drivers.push(driver);
+    return { send() {}, async close() { driver.closed = true; } };
+  };
+  let now = Date.now();
+  const managers: BuyinBrowserLogins[] = [];
+  function newApi() {
+    const manager = new BuyinBrowserLogins(factory, () => now);
+    managers.push(manager);
+    return manager;
+  }
+  const ready = (driver: typeof drivers[number]) => {
+    driver.emit({ type: 'endpoint', endpoint: config.BUYIN_COLLECTOR_CDP_URL });
+    driver.emit({ type: 'state', status: 'ready' });
+  };
+  try {
+    const organizationId = randomUUID(), workspaceId = randomUUID(), actorId = randomUUID();
+    await query('INSERT INTO organizations(id,name) VALUES($1,$2)', [organizationId,'Buyin test']);
+    await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspaceId,organizationId,'Buyin test']);
+    await query('INSERT INTO users(id,email,display_name) VALUES($1,$2,$3)', [actorId,`${actorId}@login.invalid`,'Buyin test']);
+    const first = newApi();
+    const unverified = await first.start(workspaceId, actorId);
+    drivers[0].emit({ type: 'state', status: 'waiting', image: 'aGVsbG8=' });
+    assert.equal((await first.get(workspaceId, actorId)).status, 'waiting');
+    assert.equal(await postgresBuyinBrowserBindings.get(), undefined);
+    await first.cancel(workspaceId, actorId, unverified.id);
+    ready(drivers[0]);
+    assert.equal((await first.get(workspaceId, actorId)).status, 'disconnected');
+    assert.equal(await postgresBuyinBrowserBindings.get(), undefined);
+
+    await first.start(workspaceId, actorId);
+    ready(drivers[1]);
+    assert.equal((await first.get(workspaceId, actorId)).status, 'ready');
+    const binding = await postgresBuyinBrowserBindings.get();
+    assert.deepEqual(Object.keys(binding!).sort(), ['actorId','browserKey','id','workspaceId']);
+    assert.equal(binding?.workspaceId, workspaceId);
+    assert.equal(binding?.actorId, actorId);
+    await first.close();
+    await closeDatabase();
+    assert.ok(drivers[1].closed);
+
+    const restarted = newApi();
+    for (const scope of [[workspaceId, randomUUID()], [randomUUID(), actorId]] as const) {
+      assert.equal((await restarted.get(...scope)).status, 'disconnected');
+      await assert.rejects(restarted.start(...scope), { code: 'BUYIN_LOGIN_ALREADY_BOUND' });
+    }
+    assert.equal(drivers.length, 2);
+    const polls = await Promise.all(Array.from({length: 8}, () => restarted.get(workspaceId, actorId)));
+    assert.ok(polls.every(result => result.status === 'starting' && result.id === polls[0].id));
+    assert.equal(drivers.length, 3);
+    drivers[2].emit({ type: 'error', code: 'BUYIN_LOGIN_CHROME_DISCONNECTED' });
+    now += 10 * 60_000;
+    for (let i = 0; i < 3; i++) {
+      const failed = await restarted.get(workspaceId, actorId);
+      assert.equal(failed.status, 'failed');
+      assert.match(failed.error!, /未连接到本机专用 Chrome/);
+    }
+    assert.equal(drivers.length, 3, 'failed automatic checks do not loop, even after expiration');
+
+    const retry = await restarted.start(workspaceId, actorId);
+    drivers[3].emit({ type: 'state', status: 'waiting', image: 'aGVsbG8=' });
+    assert.equal((await restarted.get(workspaceId, actorId)).status, 'waiting');
+    ready(drivers[3]);
+    const restored = await restarted.get(workspaceId, actorId);
+    assert.equal(restored.status, 'ready');
+    assert.equal(restored.id, retry.id);
+    assert.equal(restored.image, undefined);
+    assert.deepEqual(await postgresBuyinBrowserBindings.get(), binding);
+
+    process.env.BUYIN_COLLECTOR_CDP_URL = 'http://localhost:9223';
+    const changed = await restarted.get(workspaceId, actorId);
+    assert.equal(changed.status, 'failed');
+    assert.match(changed.error!, /配置已变更/);
+    assert.equal(drivers.length, 4);
+    await restarted.cancel(workspaceId, actorId, changed.id);
+    ready(drivers[3]);
+    assert.equal(await postgresBuyinBrowserBindings.get(), undefined);
+    await restarted.close();
+    assert.equal((await newApi().get(workspaceId, actorId)).status, 'disconnected');
+    assert.equal(drivers.length, 4);
+
+    process.env.BUYIN_COLLECTOR_CDP_URL = config.BUYIN_COLLECTOR_CDP_URL;
+    let resumeSave!: () => void;
+    const gate = new Promise<void>(resolve => { resumeSave = resolve; });
+    let beganSave!: () => void;
+    const saving = new Promise<void>(resolve => { beganSave = resolve; });
+    const racing = new BuyinBrowserLogins(factory, () => now, 'buyin', {
+      ...postgresBuyinBrowserBindings,
+      async insert(value) { beganSave(); await gate; return postgresBuyinBrowserBindings.insert(value); },
+    });
+    managers.push(racing);
+    const pending = await racing.start(workspaceId, actorId);
+    ready(drivers[4]);
+    await saving;
+    const disconnect = racing.cancel(workspaceId, actorId, pending.id);
+    resumeSave();
+    await disconnect;
+    assert.equal(await postgresBuyinBrowserBindings.get(), undefined, 'disconnect wins over an in-flight verified save');
+    assert.equal((await racing.get(workspaceId, actorId)).status, 'disconnected');
+  } finally {
+    await Promise.all(managers.map(manager => manager.close()));
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
     await dispose();
   }
 });

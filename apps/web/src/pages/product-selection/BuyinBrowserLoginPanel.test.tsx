@@ -10,6 +10,72 @@ function api(): BrowserLoginApi {
     command: vi.fn().mockResolvedValue({ accepted: true }), cancel: vi.fn().mockResolvedValue(disconnected) };
 }
 
+it('shows checking on reload and restores the verified badge without opening login', async () => {
+  const client = api();
+  let resolveStatus!: (value: BuyinBrowserLogin) => void;
+  client.get = vi.fn(() => new Promise<BuyinBrowserLogin>(resolve => { resolveStatus = resolve; }));
+  const { unmount } = render(<BuyinBrowserLoginPanel role="platform_admin" api={client} />);
+  expect(screen.getByText('正在检查百应登录')).toBeInTheDocument();
+  expect(screen.queryByText('百应登录未连接')).not.toBeInTheDocument();
+  const ready: BuyinBrowserLogin = { id: 'session-1', status: 'ready', busy: false };
+  await act(async () => resolveStatus(ready));
+  expect(screen.getByText('采集账号已登录')).toBeInTheDocument();
+  unmount();
+  render(<BuyinBrowserLoginPanel role="platform_admin" api={client} />);
+  expect(screen.getByText('正在检查百应登录')).toBeInTheDocument();
+  await act(async () => resolveStatus(ready));
+  expect(screen.getByText('采集账号已登录')).toBeInTheDocument();
+  expect(client.start).not.toHaveBeenCalled();
+});
+
+it('polls a reconnecting Buyin session without asking the user to log in again', async () => {
+  const client = api();
+  vi.mocked(client.get)
+    .mockResolvedValueOnce({ id: 'replacement', status: 'starting', busy: false })
+    .mockResolvedValue({ id: 'replacement', status: 'ready', busy: false });
+  render(<BuyinBrowserLoginPanel role="platform_admin" api={client} />);
+  expect(await screen.findByText('采集账号已登录')).toBeInTheDocument();
+  expect(client.start).not.toHaveBeenCalled();
+});
+
+it('does not display a stale dedicated login as verified when the status read fails', async () => {
+  vi.useFakeTimers();
+  try {
+    const client = api();
+    const ready = { id: 'bound', status: 'ready', busy: false, dedicated: true } as const;
+    vi.mocked(client.get).mockResolvedValueOnce(ready).mockRejectedValueOnce(new Error('Database unavailable')).mockResolvedValue(ready);
+    render(<BuyinBrowserLoginPanel role="platform_admin" api={client} />);
+    await act(async () => {});
+    expect(screen.getByText('采集账号已登录')).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+    expect(screen.getByText('百应状态不可用')).toBeInTheDocument();
+    expect(screen.queryByText('采集账号已登录')).not.toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+    expect(screen.getByText('采集账号已登录')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '断开百应连接' }));
+    await act(async () => {});
+    expect(client.cancel).toHaveBeenCalledWith('bound');
+    expect(screen.getByText('百应登录未连接')).toBeInTheDocument();
+  } finally { vi.useRealTimers(); }
+});
+
+it('retries the dedicated Chrome without calling the detach endpoint', async () => {
+  const client = api();
+  const failed = { id: 'bound', status: 'failed', busy: false, dedicated: true, error: '未连接到本机专用 Chrome' } as const;
+  const checking = { ...failed, status: 'starting' as const, error: undefined };
+  vi.mocked(client.get).mockResolvedValue(failed);
+  vi.mocked(client.start).mockResolvedValue(failed);
+  render(<BuyinBrowserLoginPanel role="platform_admin" api={client} />);
+  expect(await screen.findByText('未连接到本机专用 Chrome')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '登录百应' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: '重新连接' })).toBeEnabled());
+  vi.mocked(client.get).mockResolvedValue(checking);
+  vi.mocked(client.start).mockResolvedValue(checking);
+  fireEvent.click(screen.getByRole('button', { name: '重新连接' }));
+  expect(await screen.findByText('正在检查百应登录')).toBeInTheDocument();
+  expect(client.cancel).not.toHaveBeenCalled();
+});
+
 it('reconnects a failed session inside the open dialog', async () => {
   const client = api();
   client.get = vi.fn().mockResolvedValue(waiting);

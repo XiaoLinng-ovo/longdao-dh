@@ -62,9 +62,9 @@ function LoginDialog({ login, busy, error, blocked, onClose, onRetry, command, k
   useEffect(() => {
     setStalled(false);
     if (hasImage || login?.status === 'ready' || login?.status === 'failed' || login?.status === 'disconnected') return;
-    const timer = setTimeout(() => setStalled(true), 30000);
+    const timer = setTimeout(() => setStalled(true), login?.dedicated ? 110000 : 30000);
     return () => clearTimeout(timer);
-  }, [hasImage, login?.status, busy]);
+  }, [hasImage, login?.status, login?.dedicated, busy]);
   const unavailable = Boolean(error || login?.error || stalled || login?.status === 'failed' || login?.status === 'disconnected');
   useEffect(() => {
     const element = screen.current;
@@ -125,12 +125,14 @@ function LoginDialog({ login, busy, error, blocked, onClose, onRetry, command, k
 export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' }: { role?: string | null; api?: BrowserLoginApi; kind?: 'buyin' | 'video' }) {
   const allowed = role === 'platform_admin';
   const label = kind === 'video' ? '原视频' : '百应';
+  const statusReadError = `${label}登录状态读取失败，请重试`;
   const clients = apiClient as typeof apiClient & { buyinBrowserLogin?: BrowserLoginApi; videoBrowserLogin?: BrowserLoginApi };
   const api = injectedApi ?? (kind === 'video' ? clients.videoBrowserLogin : clients.buyinBrowserLogin);
   const [login, setLogin] = useState<BuyinBrowserLogin>();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const checkingBuyin = kind === 'buyin' && login?.status === 'starting';
   const alive = useRef(false);
   const actionPending = useRef(false);
   const sequence = useRef(0);
@@ -152,19 +154,19 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
       const attempt = sequence.current;
       try { const value = await loginRequest(api.get()); if (alive.current && !blocked.current && attempt === sequence.current) {
         setLogin(value);
-        setError(current => current === `${label}登录状态读取失败，请重试` ? '' : current);
+        setError(current => current === statusReadError ? '' : current);
       } }
       catch (cause) { if (alive.current && attempt === sequence.current && (!blocked.current || accessFailure(cause))) {
         blocked.current=accessFailure(cause);
         if(blocked.current)setLogin(undefined);
-        setError(blocked.current?accessMessage(cause):`${label}登录状态读取失败，请重试`);
+        setError(blocked.current?accessMessage(cause):statusReadError);
       } }
       finally { pending = false; }
     };
     void load();
-    const timer = setInterval(() => void load(), open ? 400 : 15000);
+    const timer = setInterval(() => void load(), open ? 400 : checkingBuyin ? 1000 : 15000);
     return () => { sequence.current++; clearInterval(timer); };
-  }, [allowed, api, open, label]);
+  }, [allowed, api, open, statusReadError, checkingBuyin]);
   if (!allowed || !api) return null;
   const perform = async (action: () => Promise<BuyinBrowserLogin | void>) => {
     if (actionPending.current || blocked.current) return;
@@ -182,7 +184,8 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
     // A failed poll does not mean the browser session was lost. Preserve live verification.
     const current = await loginRequest(api.get());
     if (current.status === 'ready' || current.status === 'waiting' && current.image) return current;
-    if (current.id && current.status !== 'failed' && current.status !== 'disconnected') await loginRequest(api.cancel(current.id));
+    // Retrying a dedicated Chrome probe is not an explicit detach.
+    if (!current.dedicated && current.id && current.status !== 'failed' && current.status !== 'disconnected') await loginRequest(api.cancel(current.id));
     return loginRequest(api.start());
   });
   const command = async (value: BuyinBrowserLoginCommand) => {
@@ -205,15 +208,25 @@ export function BuyinBrowserLoginPanel({ role, api: injectedApi, kind = 'buyin' 
     }
     await perform(async () => { await api.command(login.id, value); });
   };
-  const ready = login?.status === 'ready';
+  const dedicatedUnavailable = login?.dedicated && error === statusReadError;
+  const ready = login?.status === 'ready' && !dedicatedUnavailable;
+  const buyinStatus = blocked.current || dedicatedUnavailable ? '百应状态不可用'
+    : ready ? '采集账号已登录'
+    : login?.status === 'waiting' ? '百应待登录或验证'
+    : login?.status === 'failed' ? '百应连接异常'
+    : error && !login ? '百应状态不可用'
+    : !login || login.status === 'starting' ? '正在检查百应登录'
+    : '百应登录未连接';
+  const disconnectLabel = login?.dedicated ? '断开百应连接' : `退出${label}登录`;
+  const panelError = error || (login?.dedicated && login.status === 'failed' ? login.error : undefined);
   return <section className="buyin-browser-login" aria-label={kind === 'video' ? '原视频登录' : '采集器百应登录'}>
-    <span className={`status ${ready ? 'green' : ''}`}>{kind === 'video' ? ready ? '原视频已连接' : login?.status === 'waiting' ? '原视频待登录或验证' : '原视频未连接' : ready ? '采集账号已登录' : login?.status === 'waiting' ? '等待百应扫码' : '采集账号未登录'}</span>
+    <span className={`status ${ready ? 'green' : ''}`} aria-live={kind === 'buyin' ? 'polite' : undefined}>{kind === 'video' ? ready ? '原视频已连接' : login?.status === 'waiting' ? '原视频待登录或验证' : '原视频未连接' : buyinStatus}</span>
     <button className="btn outline" type="button" disabled={busy || login?.busy} onClick={() => {
       setOpen(true);
       if (!login || ['disconnected', 'failed'].includes(login.status)) void perform(() => api.start());
     }}><LogIn size={16} />{ready ? `查看${kind === 'video' ? '原视频' : ''}登录` : `登录${label}`}</button>
-    {login?.id && <button className="icon-btn" type="button" title={`退出${label}登录`} aria-label={`退出${label}登录`} disabled={busy || login.busy} onClick={() => void perform(() => api.cancel(login.id))}><LogOut size={16} /></button>}
-    {error && !open && <span className="error" role="alert">{error}</span>}
-    {open && <LoginDialog key={login?.id || 'starting'} kind={kind} login={login} busy={busy} blocked={blocked.current} error={error} command={command} onClose={() => setOpen(false)} onRetry={() => void reconnect()} />}
+    {login?.id && <button className="icon-btn" type="button" title={disconnectLabel} aria-label={disconnectLabel} disabled={busy || login.busy} onClick={() => void perform(() => api.cancel(login.id))}><LogOut size={16} /></button>}
+    {panelError && !open && <span className="error" role="alert">{panelError}</span>}
+    {open && <LoginDialog key={login?.id || 'starting'} kind={kind} login={dedicatedUnavailable ? undefined : login} busy={busy} blocked={blocked.current} error={error} command={command} onClose={() => setOpen(false)} onRetry={() => void reconnect()} />}
   </section>;
 }
