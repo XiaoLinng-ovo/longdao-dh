@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { query, withTransaction } from './postgres.js';
-import { HttpError, workspaceUser } from './http.js';
+import { HttpError, platformWorkspaceUser, workspaceUser } from './http.js';
 import { getSessionUser } from './session.js';
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -38,7 +38,7 @@ function normalizePath(url: string) {
 export async function idempotencyPreHandler(request: FastifyRequest, reply: FastifyReply) {
   // Interactive login sessions must reauthenticate and must never persist screenshots.
   if (/^\/api\/v1\/(?:(?:buyin|video)-browser-login|buyin-plugin-desktop)(?:\/|$)/.test(normalizePath(request.url))) return;
-  if (/^\/api\/v1\/buyin-collections(?:\/|$)/.test(request.url.split('?')[0])) await workspaceUser(request, ['platform_admin']);
+  if (/^\/api\/v1\/buyin-collections(?:\/|$)/.test(normalizePath(request.url))) await platformWorkspaceUser(request);
   // Private binary reads must authenticate afresh, never replay a stored JSON response after revocation.
   if (request.method==='POST' && request.routeOptions.url==='/api/v1/fission-pipeline/output-candidates/:id/preview') return;
   const key = request.headers['idempotency-key'];

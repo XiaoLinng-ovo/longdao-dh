@@ -14,7 +14,7 @@ export async function subscriptionAccessGuard(request:FastifyRequest) {
   // Global SMTP is authenticated as platform governance, not a tenant subscription.
   if(/^\/api\/v1\/settings\/smtp(?:\/(?:verify|test))?$/.test(path))return;
   const user=await workspaceUser(request);
-  if(user.isPlatformAdmin && user.role==='platform_admin')return;
+  if(user.isPlatformAdmin && (user.role==='platform_admin' || /^\/api\/v1\/buyin-(?:browser-login|collections)(?:\/|$)/.test(path)))return;
   // Stopping work must remain available after expiry.
   if(/\/generation-tasks\/[^/]+\/cancel$/.test(path))return;
   if(/\/fission-batches\/[^/]+\/control$/.test(path) && ['pause','stop'].includes((request.body as {action?:string})?.action??''))return;

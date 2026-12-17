@@ -9,6 +9,7 @@ import { billingTestDatabase } from './billing-test-database.mts';
 import { query, withTransaction } from '../apps/server/src/infrastructure/postgres.ts';
 import { getObjectStorage } from '../apps/server/src/infrastructure/storage.ts';
 import { renderProductVideo } from '../apps/server/src/infrastructure/media-renderer.ts';
+import { idempotencyPreHandler } from '../apps/server/src/infrastructure/idempotency.ts';
 import { createSession } from '../apps/server/src/infrastructure/session.ts';
 import { commitBuyinProduct, recordSkippedBuyinProduct } from '../apps/server/src/modules/buyin-product-delivery.ts';
 import { archiveCollectedPluginVideos } from '../apps/server/src/modules/product-video-archive.ts';
@@ -722,6 +723,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       assert.equal((await query('SELECT enabled FROM buyin_collection_schedules WHERE workspace_id=$1', [workspace]))!.rows[0].enabled, false);
     });
     await t.test('only platform administrators can read or control collector state', async () => {
+      app.addHook('preHandler', idempotencyPreHandler);
       await registerBuyinCollectionRoutes(app);
       await registerBuyinBrowserLoginRoutes(app);
       const userId = randomUUID();
@@ -752,10 +754,14 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         }
       }
       await query('INSERT INTO platform_administrators(user_id) VALUES($1)', [userId]);
-      await query("UPDATE memberships SET role='platform_admin' WHERE user_id=$1 AND workspace_id=$2", [userId, workspace]);
+      // Production platform administrators can retain their tenant_admin membership.
+      const beforeStatus = await query('SELECT count(*)::int AS count FROM buyin_collection_runs WHERE workspace_id=$1', [workspace]);
       const status = await app.inject({ method: 'GET', url: '/api/v1/buyin-collections/status', headers });
       assert.equal(status.statusCode, 200, status.body);
+      assert.equal(status.json().data.enabled, true);
       assert.equal(status.json().data.canManage, true);
+      const afterStatus = await query('SELECT count(*)::int AS count FROM buyin_collection_runs WHERE workspace_id=$1', [workspace]);
+      assert.deepEqual(afterStatus?.rows, beforeStatus?.rows);
       const login = await app.inject({ method: 'GET', url: '/api/v1/buyin-browser-login', headers });
       assert.equal(login.statusCode, 200, login.body);
       assert.equal(login.json().data.status, 'disconnected');

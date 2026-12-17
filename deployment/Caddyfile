@@ -1,0 +1,24 @@
+dh.longdaoec.com {
+    @objects {
+        path /longdao-assets/*
+        method GET HEAD PUT
+        query X-Amz-Signature=*
+    }
+    handle @objects {
+        reverse_proxy storage:8333
+    }
+
+    @bucket path /longdao-assets /longdao-assets/*
+    handle @bucket {
+        respond 404
+    }
+
+    @api path /api /api/*
+    handle @api {
+        reverse_proxy api:4000
+    }
+
+    handle {
+        reverse_proxy web:80
+    }
+}

@@ -49,6 +49,7 @@ export class S3CompatibleStorage implements ObjectStorage {
   private readonly provider = process.env.STORAGE_PROVIDER === 'minio' ? 'minio' : 's3' as const;
   private readonly bucket = process.env.STORAGE_BUCKET ?? 'longdao-assets';
   private client?: S3Client;
+  private signingClient?: S3Client;
 
   get defaultBucket(): string {
     return this.bucket;
@@ -64,7 +65,7 @@ export class S3CompatibleStorage implements ObjectStorage {
 
   async createUploadUrl(request: AssetUploadRequest): Promise<SignedAssetUrl> {
     const expiresIn = request.expiresInSeconds ?? 900;
-    const client = this.getClient();
+    const client = this.getSigningClient();
     const url = await getSignedUrl(client, new PutObjectCommand({
       Bucket: this.bucket,
       Key: request.objectKey,
@@ -74,7 +75,7 @@ export class S3CompatibleStorage implements ObjectStorage {
   }
 
   async createDownloadUrl(bucket: string, objectKey: string, expiresInSeconds = 900): Promise<SignedAssetUrl> {
-    const client = this.getClient();
+    const client = this.getSigningClient();
     const url = await getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: objectKey }), { expiresIn: expiresInSeconds });
     return { url, expiresAt: new Date(Date.now() + expiresInSeconds * 1000).toISOString(), provider: this.provider, bucket, objectKey };
   }
@@ -194,17 +195,27 @@ export class S3CompatibleStorage implements ObjectStorage {
   }
 
   private getClient() {
+    return this.client ??= this.createClient(process.env.STORAGE_ENDPOINT || undefined);
+  }
+
+  private getSigningClient() {
+    const endpoint = process.env.STORAGE_PUBLIC_ENDPOINT?.trim() || process.env.STORAGE_ENDPOINT || undefined;
+    return this.signingClient ??= this.createClient(endpoint, true);
+  }
+
+  private createClient(endpoint?: string, presigning = false) {
     if (!process.env.STORAGE_ACCESS_KEY || !process.env.STORAGE_SECRET_KEY) {
       throw new Error('STORAGE_CREDENTIALS_NOT_CONFIGURED');
     }
-    this.client ??= new S3Client({
+    return new S3Client({
       ...(isManagedLocalStorage() ? { maxAttempts: 2, requestHandler: { connectionTimeout: 3000, socketTimeout: 30000 } } : {}),
+      // The caller supplies the bytes after signing, so no payload checksum is available here.
+      ...(presigning ? { requestChecksumCalculation: 'WHEN_REQUIRED' as const } : {}),
       region: process.env.STORAGE_REGION ?? 'us-east-1',
-      endpoint: process.env.STORAGE_ENDPOINT || undefined,
+      endpoint,
       forcePathStyle: this.provider === 'minio',
       credentials: { accessKeyId: process.env.STORAGE_ACCESS_KEY, secretAccessKey: process.env.STORAGE_SECRET_KEY },
     });
-    return this.client;
   }
 }
 

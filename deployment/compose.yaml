@@ -1,0 +1,92 @@
+name: longdao-dh
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 20m
+      max-file: "3"
+
+services:
+  postgres:
+    <<: *service
+    image: ${POSTGRES_IMAGE:?PostgreSQL image required}
+    environment:
+      POSTGRES_DB: longdao_commerce
+      POSTGRES_USER: longdao
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?PostgreSQL password required}
+    volumes:
+      - /data/longdao-dh/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U longdao -d longdao_commerce']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 2g
+    cpus: 1.5
+
+  redis:
+    <<: *service
+    image: ${REDIS_IMAGE:?Redis image required}
+    command: [redis-server, --appendonly, "yes", --maxmemory-policy, noeviction]
+    volumes:
+      - /data/longdao-dh/redis:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 512m
+    cpus: 0.5
+
+  storage:
+    <<: *service
+    image: ${STORAGE_IMAGE:?Storage image required}
+    command: [mini, '-dir=/data', '-s3.config=/etc/seaweedfs/s3.json', '-bucket=longdao-assets', '-admin.ui=false']
+    volumes:
+      - /data/longdao-dh/objects:/data
+      - ./s3.json:/etc/seaweedfs/s3.json:ro
+    mem_limit: 2g
+    cpus: 1.0
+
+  api:
+    <<: *service
+    image: ${API_IMAGE:?API image required}
+    env_file: api.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      storage:
+        condition: service_started
+    volumes:
+      - /data/longdao-dh/runtime:/app/.local
+      - /data/longdao-dh/identity:/identity
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4000/api/health').then(r=>r.json()).then(r=>{if(r.data?.database!=='connected'||!r.data?.schemaReady)process.exitCode=1}).catch(()=>{process.exitCode=1})"]
+      interval: 10s
+      timeout: 6s
+      retries: 8
+    mem_limit: 3g
+    cpus: 2.0
+
+  web:
+    <<: *service
+    image: ${WEB_IMAGE:?Web image required}
+    mem_limit: 128m
+    cpus: 0.5
+
+  caddy:
+    <<: *service
+    image: ${CADDY_IMAGE:?Caddy image required}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /data/longdao-dh/caddy/data:/data
+      - /data/longdao-dh/caddy/config:/config
+    mem_limit: 256m
+    cpus: 0.5

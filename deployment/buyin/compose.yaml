@@ -1,0 +1,28 @@
+name: longdao-dh-buyin
+
+x-buyin: &buyin
+  image: longdao-dh-buyin:1b4a627
+  init: true
+  shm_size: 256mb
+  cpus: 1.0
+  mem_limit: 1536m
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  volumes:
+    - /data/longdao-dh/buyin:/data
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "2"
+
+services:
+  collect:
+    <<: *buyin
+    profiles: [manual]
+  login:
+    <<: *buyin
+    profiles: [manual]
+    entrypoint: [bash, /opt/buyin/login.sh]
+    ports:
+      - "127.0.0.1:16080:6080"

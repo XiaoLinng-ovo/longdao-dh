@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { HttpError, workspaceUser } from '../infrastructure/http.js';
+import { HttpError, platformWorkspaceUser } from '../infrastructure/http.js';
 import { ok } from '../types.js';
 import { BUYIN_CATEGORIES } from './buyin-categories.js';
 import {
@@ -66,21 +66,21 @@ function collectionError(error: unknown): never {
 
 export async function registerBuyinCollectionRoutes(app: FastifyInstance) {
   app.get('/api/v1/buyin-collections/categories', async (request) => {
-    await workspaceUser(request, ['platform_admin']);
+    await platformWorkspaceUser(request);
     return ok(request, { items: BUYIN_CATEGORIES });
   });
   app.post<{ Params: { runId: string } }>('/api/v1/buyin-collections/runs/:runId/cancel', async (request) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     try { return ok(request, await cancelBuyinCollectionRun(user.workspaceId, request.params.runId)); }
     catch (error) { return collectionError(error); }
   });
   app.get('/api/v1/buyin-collections/status', async (request) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     return ok(request, { ...await getBuyinCollectionStatus(user.workspaceId), canManage: true });
   });
 
   app.get<{ Querystring: { limit?: string } }>('/api/v1/buyin-collections/runs', async (request) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     const limit = Number(request.query.limit ?? 20);
     return ok(request, { items: await listBuyinCollectionRuns(user.workspaceId, Number.isInteger(limit) ? limit : 20) });
   });
@@ -88,7 +88,7 @@ export async function registerBuyinCollectionRoutes(app: FastifyInstance) {
   app.post<{ Body: CreateRunBody }>('/api/v1/buyin-collections/runs', {
     schema: { body: { type: 'object', additionalProperties: false, properties: { config: configSchema } } },
   }, async (request, reply) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     try {
       const run = await createBuyinCollectionRun(user.workspaceId, user.id, request.body?.config, 'manual');
       reply.code(202);
@@ -99,7 +99,7 @@ export async function registerBuyinCollectionRoutes(app: FastifyInstance) {
   });
 
   app.post<{ Params: { runId: string } }>('/api/v1/buyin-collections/runs/:runId/pause', async (request) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     try {
       return ok(request, await pauseBuyinCollectionRun(user.workspaceId, request.params.runId));
     } catch (error) {
@@ -108,7 +108,7 @@ export async function registerBuyinCollectionRoutes(app: FastifyInstance) {
   });
 
   app.post<{ Params: { runId: string } }>('/api/v1/buyin-collections/runs/:runId/resume', async (request, reply) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     try {
       const run = await resumeBuyinCollectionRun(user.workspaceId, request.params.runId, user.id);
       reply.code(202);
@@ -121,7 +121,7 @@ export async function registerBuyinCollectionRoutes(app: FastifyInstance) {
   app.put<{ Body: ScheduleBody }>('/api/v1/buyin-collections/schedule', {
     schema: { body: { type: 'object', additionalProperties: false, required: ['enabled'], properties: { enabled: { type: 'boolean' }, dailyHour: { type: 'integer', minimum: 0, maximum: 23 }, config: configSchema } } },
   }, async (request) => {
-    const user = await workspaceUser(request, ['platform_admin']);
+    const user = await platformWorkspaceUser(request);
     try { return ok(request, await saveBuyinCollectionSchedule(user.workspaceId, user.id, request.body)); }
     catch (error) { return collectionError(error); }
   });

@@ -5,6 +5,7 @@ ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / '.local' / 'speech-gateway'
 MODELS = STATE / 'models'
 ASR_REPO = 'dropbox-dash/faster-whisper-large-v3-turbo'
+ASR_ORIGIN = os.environ.get('SPEECH_MODEL_ORIGIN', 'https://huggingface.co').rstrip('/')
 REVISION = '0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf'
 ASR_SHA = 'e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da'
 KOKORO_SHA = 'a1e94694776049035c4f2c6529f003aaece993c76aae9a78995831c3c4dcafc6'
@@ -36,10 +37,10 @@ if __name__ == '__main__':
             package.extractall(MODELS, filter='data')
     model_id = 'faster-whisper-large-v3-turbo'
     for name in ['config.json', 'model.bin', 'tokenizer.json', 'vocabulary.json', 'preprocessor_config.json', 'README.md']:
-        download('https://huggingface.co/' + ASR_REPO + '/resolve/' + REVISION + '/' + name, MODELS / model_id / name, ASR_SHA if name == 'model.bin' else None)
+        download(ASR_ORIGIN + '/' + ASR_REPO + '/resolve/' + REVISION + '/' + name, MODELS / model_id / name, ASR_SHA if name == 'model.bin' else None)
     licenses = STATE / 'licenses'
     for name, url in {
-        'kokoro-model-card.md': 'https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh/raw/main/README.md',
+        'kokoro-model-card.md': ASR_ORIGIN + '/hexgrad/Kokoro-82M-v1.1-zh/raw/main/README.md',
         'sherpa-onnx-LICENSE': 'https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/master/LICENSE',
         'faster-whisper-LICENSE': 'https://raw.githubusercontent.com/SYSTRAN/faster-whisper/master/LICENSE',
     }.items():
