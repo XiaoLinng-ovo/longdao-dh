@@ -21,6 +21,7 @@ import { useGlobalStore } from '../../app/providers/global-store';
 import './snapshot-review.css';
 import { watchSnapshotArchive } from '../../app/useSnapshotArchiveNotifications';
 import { BuyinBrowserLoginPanel } from './BuyinBrowserLoginPanel';
+import { BuyinPluginDesktopPanel } from './BuyinPluginDesktopPanel';
 import { BuyinVideoArchivePanel } from './BuyinVideoArchivePanel';
 import { BuyinCollectionToolbar, BuyinCollectionNotice } from './BuyinCollectionToolbar';
 
@@ -524,6 +525,7 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
       {canManageHistory && <button type="button" className="btn ghost" aria-expanded={historyOpen} aria-controls={historyPanelId}
         onClick={() => setHistoryScope(historyOpen ? null : scope)}>历史视频补录<ChevronDown size={15} aria-hidden="true" /></button>}
       <BuyinBrowserLoginPanel key={`browser-${scope}`} role={auth?.status === 'authenticated' ? auth.session?.role : null} />
+      <BuyinPluginDesktopPanel key={`plugin-desktop-${scope}`} role={auth?.status === 'authenticated' ? auth.session?.role : null} collectionActive={collectionActive} />
       {canViewCollectionState && collectionOverview?.enabled && collectionOverview.canManage && <><button type="button" className="btn outline" onClick={toggleDailyCollection} disabled={collectionLoading || collectionBlocked || (!collectionOverview.schedule?.enabled && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1' && collectionOverview.schedule?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.schedule">{collectionOverview.schedule?.enabled ? '关闭每日采集' : '开启每日采集'}</button><button type="button" className="btn outline" onClick={pauseCollection} disabled={collectionLoading || !collectionPausable} data-testid="buyin.collection.pause">{collectionPaused ? '已暂停' : '暂停采集'}</button>{collectionPaused && <button type="button" className="btn outline" disabled={collectionLoading} onClick={endCollection}>结束任务</button>}<button type="button" className="btn primary" onClick={startCollection} disabled={collectionLoading || collectionActive || (collectionPaused && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.start">{collectionActive ? '采集中' : collectionPaused ? '继续采集' : '立即采集'}</button></>}
     </BuyinCollectionToolbar>}
     {canViewCollectionState && collectionError && <BuyinCollectionNotice title="采集操作未完成" message={collectionError} />}

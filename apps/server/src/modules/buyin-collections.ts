@@ -60,6 +60,7 @@ function collectionError(error: unknown): never {
   if (message === 'BUYIN_COLLECTOR_FILES_UNAVAILABLE') throw new HttpError(503, message, '采集脚本缺失或不可读，请检查原始采集器目录及 scripts 下的采集、登录脚本是否完整部署。');
   if (message === 'BUYIN_COLLECTOR_OUTPUT_NOT_WRITABLE') throw new HttpError(503, message, '采集输出目录不可写，请为服务账号配置可写的数据目录；无需开放代码目录权限。');
   if (message === 'BUYIN_BROWSER_LOGIN_REQUIRED') throw new HttpError(409, message, '请先点击“登录百应”，扫码成功后再开始或继续采集。');
+  if (message === 'BUYIN_DESKTOP_ACTIVE') throw new HttpError(409, message, '请先关闭店透视登录窗口，再开始或继续采集。');
   throw new HttpError(503, 'BUYIN_COLLECTOR_UNAVAILABLE', 'The Buyin collector is not available on this server.');
 }
 

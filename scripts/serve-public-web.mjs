@@ -123,10 +123,46 @@ const server = createServer((req, res) => {
     res.end();
   });
 });
+
+const upgradeSockets = new Set();
+server.on('upgrade', (req, socket, head) => {
+  const allowed = /^\/api\/v1\/buyin-plugin-desktop\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\/socket$/i;
+  if (req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket' || !allowed.test(req.url ?? '')) {
+    socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    return;
+  }
+  const headers = { ...req.headers, host: backend.host, connection: 'Upgrade' };
+  delete headers['proxy-authorization'];
+  const upstream = httpRequest(new URL(req.url, backend), { headers, agent: false });
+  upgradeSockets.add(socket);
+  socket.on('error', () => socket.destroy());
+  socket.on('close', () => { upgradeSockets.delete(socket); upstream.destroy(); });
+  const finish = (status) => socket.end(`HTTP/1.1 ${status} Upgrade Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  upstream.setTimeout(8000, () => upstream.destroy());
+  upstream.on('error', () => finish(502));
+  upstream.on('response', response => { response.resume(); finish(response.statusCode ?? 502); });
+  upstream.on('upgrade', (response, remote, remoteHead) => {
+    remote.setTimeout(0);
+    remote.on('error', () => socket.destroy());
+    remote.on('close', () => socket.destroy());
+    socket.on('close', () => remote.destroy());
+    if (socket.destroyed) { remote.destroy(); return; }
+    let handshake = 'HTTP/1.1 101 Switching Protocols\r\n';
+    for (let index = 0; index < response.rawHeaders.length; index += 2) {
+      handshake += `${response.rawHeaders[index]}: ${response.rawHeaders[index + 1]}\r\n`;
+    }
+    socket.write(handshake + '\r\n');
+    if (remoteHead.length) socket.write(remoteHead);
+    if (head.length) remote.write(head);
+    socket.pipe(remote).pipe(socket);
+  });
+  upstream.end();
+});
 server.listen(port, '127.0.0.1', () => console.log('Public web listening at http://127.0.0.1:' + port));
 
 process.on('message', message => {
   if (message?.type === 'public-test:shutdown') {
+    for (const socket of upgradeSockets) socket.destroy();
     server.close(() => process.exit(0));
     server.closeIdleConnections();
   }

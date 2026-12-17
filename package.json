@@ -152,8 +152,14 @@
     "speech:configure": "node scripts/configure-local-speech.mjs",
     "speech:verify": "node --import tsx scripts/verify-local-speech.mts"
   },
+  "overrides": {
+    "@fastify/websocket": {
+      "ws": "^8.23.3"
+    }
+  },
   "devDependencies": {
     "mysql2": "^3.24.3",
-    "playwright": "^1.55.0"
+    "playwright": "^1.55.0",
+    "ws": "^8.23.3"
   }
 }

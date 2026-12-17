@@ -9,7 +9,7 @@ import { HttpError, platformWorkspaceUser } from '../infrastructure/http.js';
 import { buyinRuntimePath } from '../infrastructure/project-root.js';
 import { ok } from '../types.js';
 import { postgresBuyinBrowserBindings, type BuyinBrowserBinding, type BuyinBrowserBindingStore } from './buyin-browser-binding.js';
-import { pluginBrowserEndpoint, buyinPluginDownloadsEnabled } from './buyin-plugin-browser.js';
+import { pluginBrowserEndpoint, buyinPluginDownloadsEnabled, dedicatedBrowserBusy } from './buyin-plugin-browser.js';
 
 type LoginState = 'starting' | 'waiting' | 'ready' | 'failed';
 type Command = { type: 'pointer'; phase: 'down' | 'move' | 'up' | 'cancel'; x: number; y: number } | { type: 'refresh' } | { type: 'challenge'; videoId: string } | { type: 'click'; x: number; y: number } | { type: 'drag'; x: number; y: number; endX: number; endY: number } | { type: 'text'; text: string };
@@ -172,6 +172,11 @@ export class BuyinBrowserLogins {
   }
   private async pluginLogin(workspaceId: string, actorId: string, explicit: boolean): Promise<BrowserLoginView> {
     return this.serializePlugin(async () => {
+      if (dedicatedBrowserBusy('desktop')) {
+        if (explicit) throw new HttpError(409, 'BUYIN_DESKTOP_ACTIVE', '请先关闭店透视登录窗口');
+        const current = this.pluginSession;
+        return this.view(current?.state === 'ready' && current.workspaceId === workspaceId && current.actorId === actorId ? current : undefined);
+      }
       if (this.closing || !this.collectorEnabled()) {
         if (explicit) throw new HttpError(503, 'BUYIN_LOGIN_UNAVAILABLE', '百应登录服务当前不可用，请稍后重试');
         return this.view();
@@ -309,6 +314,7 @@ export class BuyinBrowserLogins {
   }
   async command(workspaceId: string, actorId: string, id: string, command: Command) {
     await this.sweep();
+    if (this.pluginMode() && dedicatedBrowserBusy('desktop')) throw new HttpError(409, 'BUYIN_DESKTOP_ACTIVE', '请先关闭店透视登录窗口');
     const session = this.sessions.get(this.key(workspaceId, actorId));
     if (!session || session.id !== id) throw new HttpError(409, 'BUYIN_LOGIN_CHANGED', '登录会话已变化，请重新打开');
     if (!session.driver) throw new HttpError(409, 'BUYIN_LOGIN_NOT_WAITING', '登录浏览器尚未就绪');
@@ -361,6 +367,7 @@ export class BuyinBrowserLogins {
   }
   async cancel(workspaceId: string, actorId: string, id: string) {
     if (this.pluginMode()) return this.serializePlugin(async () => {
+      if (dedicatedBrowserBusy('desktop')) throw new HttpError(409, 'BUYIN_DESKTOP_ACTIVE', '请先关闭店透视登录窗口');
       const session = this.pluginSession;
       const current = session?.workspaceId === workspaceId && session.actorId === actorId ? session : undefined;
       const stored = await this.bindings.get();
@@ -379,6 +386,23 @@ export class BuyinBrowserLogins {
     if (session.busy) throw new HttpError(409, 'BUYIN_LOGIN_IN_USE', '请先暂停或结束采集任务，再退出登录');
     await this.remove(session);
     return this.view();
+  }
+  async checkDesktopBinding(workspaceId: string, actorId: string, endpoint: string, expectedId?: string) {
+    const binding = await this.bindings.get();
+    if (!binding || binding.workspaceId !== workspaceId || binding.actorId !== actorId
+      || binding.browserKey !== browserKey(endpoint) || (expectedId && binding.id !== expectedId)) {
+      throw new HttpError(409, 'BUYIN_DESKTOP_BINDING_REQUIRED', '请先用当前账号和工作区连接这台专用浏览器的百应账号');
+    }
+    return binding.id;
+  }
+  prepareDesktop(workspaceId: string, actorId: string, endpoint: string) {
+    return this.serializePlugin(async () => {
+      const id = await this.checkDesktopBinding(workspaceId, actorId, endpoint);
+      // A pending probe may redirect its tab while the administrator is using the desktop.
+      const current = this.pluginSession;
+      if (current && current.state !== 'ready') await this.remove(current);
+      return id;
+    });
   }
   async invalidate(workspaceId: string, actorId: string | null) {
     if (!actorId) return;

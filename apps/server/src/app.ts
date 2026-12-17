@@ -38,6 +38,7 @@ import { registerOpenApiRoutes } from './modules/openapi.js';
 import { registerProductSelectionRoutes } from './modules/product-selection/index.js';
 import { registerBuyinCollectionRoutes } from './modules/buyin-collections.js';
 import { registerBuyinBrowserLoginRoutes, videoBrowserLogins } from './modules/buyin-browser-login.js';
+import { registerBuyinPluginDesktop } from './modules/buyin-plugin-desktop.js';
 import { registerBuyinArchiveRoutes } from './modules/buyin-video-archive.js';
 import { registerBuyinConnectionRoutes } from './modules/buyin-connection.js';
 import { registerSettingsRoutes } from './modules/settings/index.js';
@@ -213,6 +214,8 @@ export function buildApp({ downloadFissionProductImage, paymentService }: { down
   void registerBuyinCollectionRoutes(app);
   void registerBuyinBrowserLoginRoutes(app);
   void registerBuyinBrowserLoginRoutes(app, videoBrowserLogins, '/api/v1/video-browser-login');
+  // Keep the WebSocket plugin scoped to the desktop routes.
+  void app.register(async desktop => { await registerBuyinPluginDesktop(desktop, { originAllowed: isAllowedOrigin }); });
   void registerBuyinArchiveRoutes(app);
   void registerCatalogExtendedRoutes(app);
   void registerPlatformConnectionRoutes(app);

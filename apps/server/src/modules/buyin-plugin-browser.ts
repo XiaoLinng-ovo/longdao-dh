@@ -13,3 +13,19 @@ export function pluginBrowserEndpoint(environment: NodeJS.ProcessEnv = process.e
 export function buyinPluginDownloadsEnabled() {
   return process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS?.trim().toLowerCase() === 'true';
 }
+
+type BrowserOwner = 'collector' | 'desktop';
+let browserOwner: BrowserOwner | undefined;
+
+export function dedicatedBrowserBusy(owner: BrowserOwner) {
+  return browserOwner === owner;
+}
+
+export function acquireDedicatedBrowser(owner: BrowserOwner) {
+  if (browserOwner) return undefined;
+  browserOwner = owner;
+  let released = false;
+  return () => {
+    if (!released) { released = true; browserOwner = undefined; }
+  };
+}

@@ -10,7 +10,7 @@ import { archiveCollectedPluginVideos, reconcileCollectedPluginVideos } from './
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { buyinBrowserLogins } from './buyin-browser-login.js';
-import { pluginBrowserEndpoint, buyinPluginDownloadsEnabled } from './buyin-plugin-browser.js';
+import { acquireDedicatedBrowser, dedicatedBrowserBusy, pluginBrowserEndpoint, buyinPluginDownloadsEnabled } from './buyin-plugin-browser.js';
 export { pluginBrowserEndpoint } from './buyin-plugin-browser.js';
 
 const ACTIVE_STATUSES = ['queued', 'running', 'importing', 'paused'] as const;
@@ -22,8 +22,6 @@ const MAX_PENDING_PLUGIN_UPLOADS = 8;
 const activeCollectorChildren = new Map<string, ChildProcess>();
 const activeCollectionExecutions = new Map<string, Promise<void>>();
 const pausedCollectionRuns = new Set<string>();
-// Chrome's download destination is browser-wide; never run plugin downloads concurrently.
-let activePluginRun: string | undefined;
 
 export type BuyinCollectionStatus = 'queued' | 'running' | 'importing' | 'paused' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
 export type BuyinCollectionSourceMode = 'official_api' | 'browser_legacy';
@@ -433,7 +431,7 @@ async function executeBuyinCollectionRunInternal(runId: string) {
   if (!claimed?.rowCount) return;
   let login: ReturnType<typeof buyinBrowserLogins.acquire> | undefined;
   let loginExpired = false;
-  let ownsPluginBrowser = false;
+  let releasePluginBrowser: (() => void) | undefined;
   try {
     requireBuyinCategory(run.config);
     const pluginDownloads = environmentFlag(process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS);
@@ -451,9 +449,8 @@ async function executeBuyinCollectionRunInternal(runId: string) {
       if (!pluginEndpoint) {
         throw new Error('插件下载需要装有店透视的本机专用 Chrome 调试会话');
       }
-      if (activePluginRun) throw new Error('另一个任务正在使用插件下载，请待其结束后重试');
-      activePluginRun = run.id;
-      ownsPluginBrowser = true;
+      releasePluginBrowser = acquireDedicatedBrowser('collector');
+      if (!releasePluginBrowser) throw new Error(dedicatedBrowserBusy('desktop') ? '店透视登录窗口正在使用专用浏览器，请关闭窗口后继续采集。' : '另一个任务正在使用插件下载，请待其结束后重试');
     }
     const command = runCommand(root, run.config, destination, shanghaiDate(run.createdAt), pluginEndpoint || login?.endpoint, pluginDownloads);
     const { log, pluginPending, pluginReady } = await executeProductProcess(run, command.executable, command.args, root,
@@ -476,7 +473,7 @@ async function executeBuyinCollectionRunInternal(runId: string) {
     // Keep checkpoints and committed records; retry requires an administrator.
     await updateRun(run.id, { status: 'paused', errorMessage: message.slice(0, 4000), logExcerpt: message });
   } finally {
-    if (ownsPluginBrowser) activePluginRun = undefined;
+    releasePluginBrowser?.();
     login?.release();
     if (loginExpired) await buyinBrowserLogins.invalidate(run.workspaceId, run.requestedBy);
   }
@@ -519,6 +516,11 @@ export async function pauseBuyinCollectionRun(workspaceId: string, runId: string
   return (await getRun(runId)) ?? pausedRun;
 }
 
+function requireAvailablePluginBrowser() {
+  if (dedicatedBrowserBusy('desktop')) throw new Error('BUYIN_DESKTOP_ACTIVE');
+  pluginBrowserEndpoint();
+}
+
 export async function resumeBuyinCollectionRun(workspaceId: string, runId: string, actorId?: string) {
   const resumedRun = await withTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`buyin-collection:${workspaceId}`]);
@@ -533,7 +535,7 @@ export async function resumeBuyinCollectionRun(workspaceId: string, runId: strin
     if (current.config.deliveryMode !== 'per-product-v1') throw new Error('BUYIN_LEGACY_RUN_REQUIRES_NEW_SELECTION');
     requireBuyinCategory(current.config);
     await assertCollectorAvailable(current.outputDirectory ? resolve(current.outputDirectory) : undefined);
-    if (buyinPluginDownloadsEnabled()) pluginBrowserEndpoint();
+    if (buyinPluginDownloadsEnabled()) requireAvailablePluginBrowser();
     else if (process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN !== 'false') {
       const login = buyinBrowserLogins.acquire(workspaceId, actorId ?? current.requestedBy);
       login.release();
@@ -557,7 +559,7 @@ export async function createBuyinCollectionRun(workspaceId: string, requestedBy:
   await assertCollectorAvailable();
   const config = normalizeBuyinCollectionConfig(configInput);
   requireBuyinCategory(config);
-  if (buyinPluginDownloadsEnabled()) pluginBrowserEndpoint();
+  if (buyinPluginDownloadsEnabled()) requireAvailablePluginBrowser();
   else if (process.env.BUYIN_COLLECTOR_REQUIRE_WEB_LOGIN !== 'false') {
     const login = buyinBrowserLogins.acquire(workspaceId, requestedBy);
     login.release();
@@ -628,6 +630,7 @@ export async function saveBuyinCollectionSchedule(workspaceId: string, updatedBy
 
 export async function dispatchDueBuyinCollectionSchedules() {
   if (!collectorEnabled()) return { queued: 0 };
+  if (buyinPluginDownloadsEnabled() && dedicatedBrowserBusy('desktop')) return { queued: 0 };
   const runIds = await withTransaction(async (client) => {
     const schedules = await client.query<ScheduleDatabaseRow & { requestedBy: string | null }>(`SELECT workspace_id AS "workspaceId", updated_by AS "requestedBy", enabled, daily_hour AS "dailyHour", config, next_run_at AS "nextRunAt", updated_at AS "updatedAt"
       FROM buyin_collection_schedules WHERE enabled AND next_run_at <= now() ORDER BY next_run_at FOR UPDATE SKIP LOCKED LIMIT 20`);
