@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import sys
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -70,6 +71,8 @@ def fetch_product(context, product, args, page=None):
     if (out / 'repair-attempts-only').exists():
         raise RuntimeError('Already committed product was collected again')
     if product["product_id"] == "2" and (out / "hold-second").exists():
+        print('[plugin-check] stage=preview-error reason=fixture; url=https://example.invalid/?token=not-for-logs',
+              file=sys.stderr, flush=True)
         (out / "second-started").touch()
         limit = time.monotonic() + 10
         while not (out / "allow-second").exists():

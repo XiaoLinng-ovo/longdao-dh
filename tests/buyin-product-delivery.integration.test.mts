@@ -152,7 +152,11 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         await new Promise(done => setTimeout(done, 50));
       }
       assert.equal(reachedSecond, true);
-      assert.equal((await pauseBuyinCollectionRun(workspace, id))?.status, 'paused');
+      const paused = await pauseBuyinCollectionRun(workspace, id);
+      assert.equal(paused?.status, 'paused');
+      assert.match(paused?.logExcerpt ?? '', /stage=preview-error reason=fixture/);
+      assert.doesNotMatch(paused?.logExcerpt ?? '', /not-for-logs/);
+      assert.equal((await readRun(id)).log_excerpt, paused?.logExcerpt);
       assert.equal(await receiptCount(id), 1);
       await writeFile(join(out, 'allow-second'), '');
       await resumeBuyinCollectionRun(workspace, id);

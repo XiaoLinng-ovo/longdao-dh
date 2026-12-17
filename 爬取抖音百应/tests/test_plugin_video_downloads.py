@@ -98,10 +98,13 @@ class PluginSelectionTests(unittest.TestCase):
             target = downloads.verified / f'{SECOND}.mp4'
             old_guid = '00000000-0000-0000-0000-000000000001'
             new_guid = '00000000-0000-0000-0000-000000000002'
-            with patch.object(app, 'check_risk'):
+            with patch.object(app, 'check_risk'), patch.object(app, 'log') as log:
                 with self.assertRaisesRegex(ValueError, '完整 Chrome 下载事件'):
                     downloads.capture_download(page, FIRST, target, lambda: downloads.on_download_start({
                         'guid': old_guid, 'frameId': 'main', 'suggestedFilename': 'download.mp4'}))
+                messages = '\n'.join(call.args[0] for call in log.call_args_list)
+                self.assertIn('stage=cdp-start association=page-frame', messages)
+                self.assertIn('stage=download-timeout associated=1 completed=0 unattributed=0 files=0', messages)
                 downloads.timeout = 1.5
 
                 def activate():
@@ -116,6 +119,69 @@ class PluginSelectionTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b'second video')
             self.assertTrue((downloads.inbox / old_guid).exists())
             self.assertEqual(downloads.session.on.call_count, 2)
+
+    def test_media_launch_error_is_logged_without_exposing_paths(self):
+        with (
+            patch.object(app.subprocess, 'run', side_effect=FileNotFoundError(2, 'missing', '/private/tool')),
+            patch.object(app, 'log') as log,
+        ):
+            with self.assertRaises(FileNotFoundError):
+                app.PluginVideoDownloads.media_command('ffprobe', ['-version'])
+        self.assertEqual(log.call_count, 1)
+        self.assertIn('tool=ffprobe reason=launch-error errno=2', log.call_args.args[0])
+        self.assertNotIn('/private/tool', log.call_args.args[0])
+
+    def test_cross_frame_generic_download_requires_matching_completed_event_and_preview(self):
+        guid = '11000000-0000-0000-0000-000000000001'
+        other_guid = '11000000-0000-0000-0000-000000000002'
+        for outcome, expected in (
+            ('match', None),
+            ('wrong-preview', '归属证据不足'),
+            ('no-preview', '完整 Chrome 下载事件'),
+            ('in-progress', '完整 Chrome 下载事件'),
+            ('wrong-size', '下载文件大小'),
+            ('wrong-guid', '后台下载事件与落盘文件不一致'),
+            ('multiple', '多个下载'),
+            ('late-other', '归属证据不足'),
+        ):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
+                downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=1 if outcome in {
+                    'match', 'wrong-preview', 'late-other'} else 0.04)
+                page = MagicMock(url='https://example.test/detail')
+                page.context.new_cdp_session.return_value.send.return_value = {'frameTree': {'frame': {'id': 'main'}}}
+                page.wait_for_timeout.side_effect = lambda ms: time.sleep(min(ms / 1000, 0.01))
+                target = downloads.verified / f'{FIRST}.mp4'
+                path = downloads.inbox / (other_guid if outcome == 'wrong-guid' else guid)
+                sample = b'fixture'
+
+                def activate():
+                    downloads.on_download_start({'guid': guid, 'frameId': 'extension', 'suggestedFilename': 'download.mp4'})
+                    if outcome == 'multiple':
+                        downloads.on_download_start({'guid': other_guid, 'frameId': 'extension', 'suggestedFilename': 'download.mp4'})
+                    path.write_bytes(sample)
+                    downloads.on_download_progress({'guid': guid, 'state': 'inProgress' if outcome == 'in-progress' else 'completed',
+                                                    'receivedBytes': len(sample) + (outcome == 'wrong-size')})
+
+                def preview(_):
+                    if outcome == 'late-other':
+                        downloads.on_download_start({'guid': other_guid, 'frameId': 'unrelated', 'suggestedFilename': 'other.mp4'})
+                    return outcome != 'wrong-preview'
+
+                verify = MagicMock(side_effect=preview)
+                with patch.object(app, 'check_risk'), patch.object(app, 'log'):
+                    if expected:
+                        with self.assertRaisesRegex(ValueError, expected):
+                            downloads.capture_download(page, FIRST, target, activate, None if outcome == 'no-preview' else verify)
+                        self.assertFalse(target.exists())
+                        self.assertTrue(path.exists())
+                    else:
+                        downloads.capture_download(page, FIRST, target, activate, verify)
+                        self.assertEqual(target.read_bytes(), sample)
+                        self.assertFalse(path.exists())
+                if outcome in {'match', 'wrong-preview', 'late-other'}:
+                    verify.assert_called_once_with(path)
+                else:
+                    verify.assert_not_called()
 
     def test_generic_late_download_requires_preview_after_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -634,20 +700,22 @@ class PluginBrowserTests(unittest.TestCase):
                 "-movflags", "+faststart", str(path)])
         context = browser.contexts[0]
         downloads = app.PluginVideoDownloads(browser, root, timeout=3)
-        first = downloads.inbox / "11111111-0000-0000-0000-000000000001"
-        second = downloads.inbox / "11111111-0000-0000-0000-000000000002"
-        stale = downloads.inbox / "11111111-0000-0000-0000-000000000003"
+        stale = downloads.inbox / "11111111-0000-0000-0000-000000000000"
         stale.write_bytes(right.read_bytes())
         target = downloads.verified / f"{THIRD}.mp4"
         try:
-            for label, candidates, expected in (
-                ("same-duration wrong video", [(first, wrong)], "归属证据不足"),
-                ("ambiguous candidates", [(first, right), (second, right)], "多个下载"),
-                ("matching preview", [(first, right)], None),
-                ("matching preview without seeked notification", [(first, right)], None),
-                ("preview cannot reach target timestamp", [(first, right)], "文件待核对"),
-            ):
+            for attempt, (label, samples, expected) in enumerate((
+                ("same-duration wrong video", [wrong], "归属证据不足"),
+                ("cross-frame wrong preview", [wrong], "归属证据不足"),
+                ("cross-frame matching preview", [right], None),
+                ("ambiguous candidates", [right, right], "多个下载"),
+                ("matching preview", [right], None),
+                ("matching preview without seeked notification", [right], None),
+                ("preview cannot reach target timestamp", [right], "文件待核对"),
+            ), start=1):
                 with self.subTest(label=label):
+                    candidates = [(downloads.inbox / f"11111111-0000-0000-0000-{attempt * 10 + index:012d}", sample)
+                                  for index, sample in enumerate(samples)]
                     page = context.new_page()
                     try:
                         video_data = base64.b64encode(right.read_bytes()).decode("ascii")
@@ -667,6 +735,11 @@ class PluginBrowserTests(unittest.TestCase):
                         def activate():
                             for path, sample in candidates:
                                 path.write_bytes(sample.read_bytes())
+                                if label.startswith("cross-frame"):
+                                    downloads.on_download_start({"guid": path.name, "frameId": "extension",
+                                                                 "suggestedFilename": "download.mp4"})
+                                    downloads.on_download_progress({"guid": path.name, "state": "completed",
+                                                                    "receivedBytes": path.stat().st_size})
 
                         def verify(path):
                             return downloads.match_card_preview(page, card, path)
@@ -679,7 +752,7 @@ class PluginBrowserTests(unittest.TestCase):
                         else:
                             downloads.capture_download(page, THIRD, target, activate, verify)
                             self.assertEqual(target.read_bytes(), right.read_bytes())
-                            self.assertFalse(first.exists())
+                            self.assertFalse(candidates[0][0].exists())
                         self.assertEqual(stale.read_bytes(), right.read_bytes())
                     finally:
                         page.close()
