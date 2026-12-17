@@ -150,6 +150,12 @@ async def main():
 
     import threading
     threading.Thread(target=read_commands, daemon=True).start()
+    browser_channel = "chrome"
+    browser_args = ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--disable-popup-blocking"]
+    extension_dir = Path("/opt/longdao/extensions/diantoushi")
+    if args.site == "buyin" and (extension_dir / "manifest.json").is_file():
+        browser_channel = "chromium"
+        browser_args.extend([f"--disable-extensions-except={extension_dir}", f"--load-extension={extension_dir}"])
     async with async_playwright() as pw:
         if args.cdp_url:
             try:
@@ -160,9 +166,9 @@ async def main():
             context = browser.contexts[0]
         else:
             context = await pw.chromium.launch_persistent_context(
-                args.profile, channel="chrome", headless=True,
+                args.profile, channel=browser_channel, headless=True,
                 viewport={"width": WIDTH, "height": HEIGHT},
-                args=["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--disable-popup-blocking"],
+                args=browser_args,
             )
         try:
             if args.cdp_url:

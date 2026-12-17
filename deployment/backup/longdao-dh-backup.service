@@ -1,0 +1,13 @@
+[Unit]
+Description=Back up longdao-dh database, object storage and recovery configuration
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/longdao-dh
+ExecStart=/bin/bash /opt/longdao-dh/backup/run.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+UMask=0077

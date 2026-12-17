@@ -1,0 +1,60 @@
+services:
+  plugin-browser:
+    image: longdao-dh-buyin-browser:d7b50ae-1
+    init: true
+    entrypoint: [xvfb-run, -a, -s, "-screen 0 1440x900x24"]
+    command:
+      - /opt/chromium/chrome
+      - --no-sandbox
+      - --no-first-run
+      - --no-default-browser-check
+      - --disable-popup-blocking
+      - --password-store=basic
+      - --remote-debugging-address=127.0.0.1
+      - --remote-debugging-port=9222
+      - --user-data-dir=/data/profile
+      - --disable-extensions-except=/opt/longdao/extensions/diantoushi
+      - --load-extension=/opt/longdao/extensions/diantoushi
+      - about:blank
+    user: "1000:1000"
+    environment:
+      HOME: /data
+    network_mode: service:api
+    depends_on:
+      api:
+        condition: service_started
+        restart: true
+    volumes:
+      - type: bind
+        source: /data/longdao-dh/buyin-plugin
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /data/longdao-dh/runtime/buyin-collector/runs
+        target: /app/.local/buyin-collector/runs
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /data/longdao-dh/extensions/diantoushi-5.0.6
+        target: /opt/longdao/extensions/diantoushi
+        read_only: true
+        bind:
+          create_host_path: false
+    shm_size: 512mb
+    cpus: 1.5
+    mem_limit: 2g
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD-SHELL, 'curl -fsS -o /dev/null http://127.0.0.1:9222/json/version']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "2"
