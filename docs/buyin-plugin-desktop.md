@@ -6,6 +6,35 @@
 
 ## 一次性部署
 
+先按现有流程发布新版 API 和 Web。已有专用 Chromium 且内部 VNC 仍在运行的环境，在**现有 Compose 部署目录**执行以下命令。`--api` 写 Compose 的服务名（不是容器名），`--port` 写原始 TCP VNC 端口（不是 noVNC 网页端口）。
+
+```sh
+node /path/to/longdao-dh/scripts/deploy-buyin-plugin-desktop.mjs check --api=api --port=5900
+node /path/to/longdao-dh/scripts/deploy-buyin-plugin-desktop.mjs apply --api=api --port=5900
+```
+
+`check` 只读，不重启服务。检查通过后，维护窗口运行 `apply`：检测未完成的运行中任务、防止覆盖已有的不同端口，将端口写入 PostgreSQL，重启现有 API 容器并复查 API 就绪、Chromium 和 VNC。暂停的任务保留，不会被脚本恢复。运行前确认没有待执行的采集安排、没有人在直接操作 VNC，并已核对该 VNC 与采集 Chromium 是同一个显示；探测无法替代这个核对。脚本不替代原有 API、Web 镜像发布，不改网关，不自动启动或替换浏览器。若当前使用自定义 Compose 参数，传入同样的 `--project-dir` 和一个或多个 `--file`（按原顺序）。
+
+若源码与 Compose 在同一目录，也可执行 `npm run deploy:buyin-plugin-desktop -- apply --api=api --port=5900`；`apply` 自带前置检查，不要求先运行 `check`。
+
+### 没有现成的 VNC
+
+可使用仓库的 [`deploy/buyin-plugin-desktop/compose.yaml`](../deploy/buyin-plugin-desktop/compose.yaml) 和 Dockerfile，作为现有 Compose 的最后一个 `-f` 文件。模板只启动 `buyin-desktop-rfb`，不启动第二套 Chromium。原浏览器容器还没有对外部受信容器共享 X11 socket 和 Xauthority 时，需由运维把同一个专用 Xvfb 的 socket 目录和授权文件挂载到宿主机路径后再使用模板。不得以 `xhost +` 代替 Xauthority。
+
+模板中的部署变量：
+
+| 变量 | 用途 |
+| --- | --- |
+| `BUYIN_DESKTOP_BUILD_CONTEXT` | 此仓库 `deploy/buyin-plugin-desktop` 的绝对路径 |
+| `BUYIN_DESKTOP_API_SERVICE`、`BUYIN_DESKTOP_RFB_PORT` | API 服务名、环回端口；默认 `api`、`5900` |
+| `BUYIN_BROWSER_UID`、`BUYIN_BROWSER_GID` | 原专用浏览器的非 root UID/GID |
+| `BUYIN_XVFB_DISPLAY` | 原专用 Chromium 的 `DISPLAY`，例如 `:99` |
+| `BUYIN_X11_SOCKET_DIR`、`BUYIN_XAUTHORITY_FILE` | 原显示共享的宿主机 socket 目录、Xauthority 文件 |
+
+配置后，对包含模板的 Compose 项目执行 `docker compose ... up -d --no-deps --build buyin-desktop-rfb`，再运行上述 `check` 和 `apply`。若生产 API 容器被**重建**（而不是重启），随 API 共用网络的显示服务也应由运维重新接入并复查。所有模板变量是基础设施参数，应用的 VNC 端口仍由 PostgreSQL 管理。
+
+### 手动接入与网关检查
+
 1. 发布新版 API 和 Web，并保留现有百应绑定和专用 Chromium 的持久化用户资料目录。复用已有有界面 Chromium 和 Xvfb，不创建第二套 Chrome。把 VNC 服务接到此 Chromium 的同一个 `DISPLAY`，例如使用 x11vnc 并设置 `-display`、`-localhost`、`-listen 127.0.0.1`、`-rfbport 5900`、`-forever`、`-nosel`。实际显示编号由运维确认。若现有 noVNC 已有 VNC 上游，直接复用其本机 **TCP RFB 端口**，不是 `vnc.html` 或 websockify 端口。
 2. VNC 必须能从 API 访问 `127.0.0.1:5900`，在容器部署中可让浏览器和 API 共用网络命名空间。服务支持由 API 做身份验证的内部 RFB 连接，不在网页配置 VNC 密码，不直接发布 VNC、websockify、X11 或 CDP 端口。该网络与显示会话只放受信服务，浏览器以专用非 root 账号运行，不混用日常桌面，不挂载账号密钥、其他业务资料或宿主 Docker socket。不要开放桌面终端入口或启动其他应用；远程控制的是整个专用显示，不能依赖网页遮罩限制其能力。
 3. 保留既有 PostgreSQL 插件采集配置 (`BUYIN_COLLECTOR_ENABLED=true`、`BUYIN_COLLECTOR_PLUGIN_DOWNLOADS=true`、`BUYIN_COLLECTOR_HEADLESS=false`、`BUYIN_COLLECTOR_CDP_URL`)，新端口通过运行时配置工具写入生产 PostgreSQL，然后由运维重启 API 载入配置。若端口未配置，接管入口默认不可用。不要改 `.env`，也不要恢复或重复启动暂停的采集任务。

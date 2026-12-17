@@ -37,6 +37,8 @@ npm run config:list
 
 百应工具按其 README 安装依赖并使用部署者自己的账号人工登录；不能依赖原部署者的登录态。平台接入配置中的采集器路径和 Python 路径需指向自己的机器。独立诊断工具支持的进程参数见各工具文档，不代表主服务恢复读取 `.env`。
 
+有现成专用 Chromium 和 Docker Compose 的部署，可通过[店透视部署脚本](./buyin-plugin-desktop.md#一次性部署)接入管理后台登录。仓库附带可选的内部 RFB 容器模板，不包括账号或扩展安装包。
+
 `.chrome-profile*`、cookies、storage state、`output*`、`verification/`、提取输出、日志和数据库备份都不属于源码交付。仓库中的公开测试 fixture 不等同于真实业务数据。
 
 ## 提交前检查

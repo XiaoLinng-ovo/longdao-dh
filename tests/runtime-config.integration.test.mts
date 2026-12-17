@@ -4,7 +4,8 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { loadRuntimeConfig, saveRuntimeConfig, withConfigClient } from '@longdao/runtime-config';
+import { loadRuntimeConfig, saveRuntimeConfig, withConfigClient, encryptValue, decryptValue } from '@longdao/runtime-config';
+import { writeDesktopPort } from '../scripts/deploy-buyin-plugin-desktop.mjs';
 import { billingTestDatabase } from './billing-test-database.mts';
 import { runtimeConfigFixture } from './runtime-config-fixture.mts';
 
@@ -42,6 +43,22 @@ test('PostgreSQL configuration is authoritative, encrypted, repeat-import safe a
         "if(process.env.SMTP_PASS!=='revised-mail'||process.env.ENABLE_WORKERS!=='false')process.exit(2);console.log('postgresql-config-ok')"],
         {cwd:process.cwd(),windowsHide:true,env:{...process.env,APP_BOOTSTRAP_FILE:file,DATABASE_URL:'postgresql://invalid/private',SMTP_PASS:'wrong'}});
       assert.equal(result.stdout.trim(),'postgresql-config-ok');assert.doesNotMatch(result.stdout+result.stderr,/revised-mail|postgresql:\/\//);
+    });
+    await t.test('desktop deployment only enables an unset port and re-enables an explicit rollback', async () => {
+      const key = 'BUYIN_PLUGIN_DESKTOP_VNC_PORT';
+      const setPort = (port: string) => withConfigClient(bootstrap, client => writeDesktopPort(client, bootstrap, port, { encryptValue, decryptValue }));
+      assert.equal(await setPort('5900'), 'POSTGRESQL_CONFIGURATION_SAVED');
+      assert.equal(await setPort('5900'), 'CONFIGURATION_ALREADY_SET');
+      assert.equal(await setPort('5901'), 'DIFFERENT_VNC_PORT_ALREADY_CONFIGURED');
+      const readPort = () => withConfigClient(bootstrap, async client => (await client.query(
+        'SELECT encrypted_value, revision::int FROM commerce.runtime_configuration WHERE key=$1', [key],
+      )).rows[0]);
+      assert.equal((await readPort()).revision, 1);
+      await saveRuntimeConfig(bootstrap, { [key]: '' });
+      assert.equal(await setPort('5901'), 'POSTGRESQL_CONFIGURATION_SAVED');
+      const row = await readPort();
+      assert.equal(row.revision, 3);
+      assert.equal(decryptValue(key, row.encrypted_value, bootstrap.configEncryptionKey), '5901');
     });
     await t.test('missing initialization is an actionable error, never env fallback',async()=>{
       await withConfigClient(bootstrap,client=>client.query('DELETE FROM commerce.runtime_configuration_state'));

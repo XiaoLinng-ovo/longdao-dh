@@ -20,6 +20,7 @@
     "config:list": "node scripts/runtime-settings.mjs list",
     "test:runtime-config": "node --import ./scripts/register-runtime-config.mjs --import tsx --test --test-concurrency=1 tests/runtime-config.test.mjs tests/runtime-config.integration.test.mts tests/managed-api-shutdown.test.mts tests/dev-source-watch.test.mjs",
     "config:set": "node scripts/runtime-settings.mjs set",
+    "deploy:buyin-plugin-desktop": "node scripts/deploy-buyin-plugin-desktop.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:status": "node scripts/dev.mjs status",
     "dev:stop": "node scripts/dev.mjs stop",

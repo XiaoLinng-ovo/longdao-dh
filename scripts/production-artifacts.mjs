@@ -8,6 +8,7 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 export const RUNTIME_CONFIG_FILES = ['index.mjs', 'index.d.mts', 'keys.mjs', 'package.json'];
 export const BUYIN_RUNTIME_FILES = ['scripts/buyin-browser-login.py', 'scripts/buyin-single-product-collector.py',
   'scripts/check-buyin-runtime.py', 'scripts/buyin-video-download.py', 'scripts/buyin-video-requirements.txt', '爬取抖音百应/buyin_hot_video.py'];
+export const BUYIN_DESKTOP_DEPLOY_FILES = ['scripts/deploy-buyin-plugin-desktop.mjs', 'deploy/buyin-plugin-desktop/Dockerfile', 'deploy/buyin-plugin-desktop/compose.yaml'];
 export async function hashFile(path) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path)) hash.update(chunk);
@@ -66,7 +67,7 @@ export async function createRelease({ sourceServerDir, sourceWebDir, destination
   // Keep the configuration reader immutable with the backend, not the mutable workspace link.
   await copyTree(join(projectRoot, 'packages/runtime-config'), join(target, 'node_modules/@longdao/runtime-config'),
     await inventory(join(projectRoot, 'packages/runtime-config')));
-  const extras = ['package-lock.json', 'scripts/serve-public-web.mjs', ...BUYIN_RUNTIME_FILES];
+  const extras = ['package-lock.json', 'scripts/serve-public-web.mjs', ...BUYIN_RUNTIME_FILES, ...BUYIN_DESKTOP_DEPLOY_FILES];
   const migrationDir = join(projectRoot, 'apps/server/migrations/postgres');
   const migrations = await inventory(migrationDir);
   await copyTree(migrationDir, join(target, 'schema'), migrations);

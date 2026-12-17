@@ -1,0 +1,42 @@
+# Optional overlay for an existing deployment, not a standalone stack.
+services:
+  buyin-desktop-rfb:
+    build:
+      context: ${BUYIN_DESKTOP_BUILD_CONTEXT:?Set to the absolute path of deploy/buyin-plugin-desktop in this checkout}
+    network_mode: "service:${BUYIN_DESKTOP_API_SERVICE:-api}"
+    user: "${BUYIN_BROWSER_UID:?Set the existing Chromium UID}:${BUYIN_BROWSER_GID:?Set the existing Chromium GID}"
+    command:
+      - -display
+      - "${BUYIN_XVFB_DISPLAY:?Set the dedicated Chromium DISPLAY}"
+      - -auth
+      - /run/buyin/Xauthority
+      - -localhost
+      - -listen
+      - 127.0.0.1
+      - -no6
+      - -rfbport
+      - "${BUYIN_DESKTOP_RFB_PORT:-5900}"
+      - -forever
+      - -nopw
+      - -nosel
+    volumes:
+      - type: bind
+        source: ${BUYIN_X11_SOCKET_DIR:?Set the shared X11 socket directory on the host}
+        target: /tmp/.X11-unix
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${BUYIN_XAUTHORITY_FILE:?Set the shared authority file for this Xvfb display}
+        target: /run/buyin/Xauthority
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
