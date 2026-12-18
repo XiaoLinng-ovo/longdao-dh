@@ -113,7 +113,7 @@ export interface BuyinCollectionRun {
   status: BuyinCollectionStatus;
   config: BuyinCollectionConfig;
   exitCode: number | null;
-  importSummary: (Record<string, unknown> & { pluginDiagnostics?: BuyinVideoDiagnostic[] }) | null;
+  importSummary: (Record<string, unknown> & { pluginDiagnostics?: BuyinVideoDiagnostic[]; emptyPeriods?: BuyinCollectionConfig['timeRanges'] }) | null;
   errorMessage: string | null;
   startedAt: string | null;
   finishedAt: string | null;

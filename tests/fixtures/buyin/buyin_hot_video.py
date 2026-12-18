@@ -53,7 +53,8 @@ def load_category_catalog(page, args, out, industry_id=4):
 def collection_targets(args): return [(int(args.industries), int(args.subcategories))]
 
 def collect_products(page, industry, args, subcategory, checkpoint=None):
-    products = [{"product_id": str(index), "promotion_id": str(index), "name": "Product " + str(index)} for index in range(1, args.products + 1)]
+    count = 0 if args.time_range in os.environ.get('BUYIN_FIXTURE_EMPTY_PERIODS', '').split(',') else args.products
+    products = [{"product_id": str(index), "promotion_id": str(index), "name": "Product " + str(index)} for index in range(1, count + 1)]
     if checkpoint:
         checkpoint(products, {"validated": True, "status": "complete", "source_exhausted": True, "pages": [1],
                               "page_snapshots": [{"page": 1, "has_more": False, "video_ids": [], "products": products}]})

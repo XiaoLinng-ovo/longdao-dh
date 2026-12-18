@@ -62,6 +62,9 @@ function collectionStatusLabel(overview: BuyinCollectionOverview | undefined) {
   if (run.status === 'cancelled') return '采集任务已结束';
   if (run.status === 'partial') return '数据部分完成';
   if (run.status === 'failed') return '最近采集失败';
+  if (run.status === 'succeeded' && run.config.timeRanges.every(period => run.importSummary?.emptyPeriods?.includes(period))) {
+    return '当前筛选条件下，该类目确无商品';
+  }
   return run.finishedAt ? `数据已更新 ${new Date(run.finishedAt).toLocaleString('zh-CN', { hour12: false })}` : '数据已更新';
 }
 
@@ -70,7 +73,11 @@ function collectionProgressLabel(overview: BuyinCollectionOverview | undefined) 
   if (!run || run.config.deliveryMode !== 'per-product-v1') return '';
   const skipped = Number(run.importSummary?.skippedCount ?? 0);
   const playable = run.importSummary?.pluginReady;
-  return `已入库 ${Number(run.importSummary?.committedProducts ?? 0)}/${run.config.productsPerTarget} 条商品 · ${Number(run.importSummary?.committedVideos ?? 0)} 条视频资料${typeof playable === 'number' ? ` · ${playable} 条原视频已入库` : ''}${skipped ? ` · 已跳过 ${skipped} 条商品` : ''}`;
+  const finished = run.status === 'succeeded' || run.status === 'partial';
+  const emptyPeriods = finished ? run.config.timeRanges.filter(period => run.importSummary?.emptyPeriods?.includes(period)) : [];
+  if (run.status === 'succeeded' && emptyPeriods.length > 0 && emptyPeriods.length === run.config.timeRanges.length) return '';
+  const emptyLabel = emptyPeriods.length ? ` · ${emptyPeriods.map(period => period === '3' ? '近7天' : '近30天').join('、')}：当前类目确无商品` : '';
+  return `已入库 ${Number(run.importSummary?.committedProducts ?? 0)}${finished ? '' : `/${run.config.productsPerTarget}`} 条商品 · ${Number(run.importSummary?.committedVideos ?? 0)} 条视频资料${typeof playable === 'number' ? ` · ${playable} 条原视频已入库` : ''}${skipped ? ` · 已跳过 ${skipped} 条商品` : ''}${emptyLabel}`;
 }
 
 export interface ProductSelectionPageProps {

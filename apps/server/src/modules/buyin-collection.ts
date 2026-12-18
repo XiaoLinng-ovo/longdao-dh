@@ -294,6 +294,7 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
   let done = false;
   let doneCount = -1;
   let doneSkipped = 0;
+  let emptyPeriods: BuyinCollectionConfig['timeRanges'] = [];
   const notifiedVideos = new Map<string, boolean>();
   const videoLimit = run.config.productsPerTarget * run.config.videosPerProduct * run.config.timeRanges.length;
   const diagnosticKey = (productId: string, videoId: string) => `${productId}/${videoId}`;
@@ -353,6 +354,15 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
         doneCount = message.products;
         doneSkipped = message.skipped ?? 0;
         if (!Number.isInteger(doneSkipped) || doneSkipped < 0) throw new Error('BUYIN_INVALID_SKIP_COUNT');
+        if (message.emptyPeriods !== undefined) {
+          const values: unknown = message.emptyPeriods;
+          if (!Array.isArray(values) || values.length > run.config.timeRanges.length ||
+              values.some(period => !run.config.timeRanges.includes(period)) || new Set(values).size !== values.length ||
+              (values.length === run.config.timeRanges.length && (doneCount !== 0 || doneSkipped !== 0))) {
+            throw new Error('BUYIN_INVALID_EMPTY_PERIODS');
+          }
+          emptyPeriods = values;
+        }
       } else if (message.type === 'plugin-repair-plan' && pluginArchive) {
         const { products, ready } = await reconcile();
         if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
@@ -419,7 +429,7 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
     const pluginReady = pluginArchive ? (await reconcile()).ready : undefined;
     if (protocolError) throw protocolError;
     const pluginPending = pluginReady === undefined ? 0 : Math.max(0, Number(finalRun?.importSummary?.committedVideos ?? 0) - pluginReady);
-    return { pluginPending, pluginReady };
+    return { pluginPending, pluginReady, emptyPeriods };
   } catch (error) {
     child.kill();
     await closed;
@@ -487,7 +497,7 @@ async function executeBuyinCollectionRunInternal(runId: string) {
       if (!releasePluginBrowser) throw new Error(dedicatedBrowserBusy('desktop') ? '店透视登录窗口正在使用专用浏览器，请关闭窗口后继续采集。' : '另一个任务正在使用插件下载，请待其结束后重试');
     }
     const command = runCommand(root, run.config, destination, shanghaiDate(run.createdAt), pluginEndpoint || login?.endpoint, pluginDownloads);
-    const { pluginPending, pluginReady } = await executeProductProcess(run, command.executable, command.args, root,
+    const { pluginPending, pluginReady, emptyPeriods } = await executeProductProcess(run, command.executable, command.args, root,
       snapshot => { collectorLog = snapshot; },
       archiveUserId ? { runDirectory: destination, userId: archiveUserId, diagnostics: pluginDiagnostics } : undefined);
     if (await isCollectionRunPaused(run.id)) return;
@@ -499,8 +509,9 @@ async function executeBuyinCollectionRunInternal(runId: string) {
     if (!pluginDownloads && Number(finalRun?.importSummary?.committedVideos ?? 0) > 0) warnings.unshift('本次仅采集商品和视频资料：未开启 BUYIN_COLLECTOR_PLUGIN_DOWNLOADS，原视频未下载，也未上传入库。');
     if (pluginPending) warnings.unshift(`${pluginPending} 条商品视频的原视频未入库，视频资料已保留。请查看各视频的失败阶段和排查建议。`);
     await updateRun(run.id, { status: warnings.length ? 'partial' : 'succeeded', exitCode: 0, logExcerpt: collectorLog, finished: true,
-      ...(pluginReady !== undefined ? { importSummary: { ...finalRun?.importSummary, pluginReady,
-        pluginDiagnostics: [...pluginDiagnostics.values()] } } : {}),
+      ...(pluginReady !== undefined || emptyPeriods.length ? { importSummary: { ...finalRun?.importSummary,
+        ...(pluginReady !== undefined ? { pluginReady, pluginDiagnostics: [...pluginDiagnostics.values()] } : {}),
+        ...(emptyPeriods.length ? { emptyPeriods } : {}) } } : {}),
       ...(warnings.length ? { errorMessage: warnings.join('\n').slice(0, 4000) } : {}) });
     buyinMonitor(run.id,{category:'business',stage:'run',code:warnings.length?'COLLECTION_PARTIAL':'COLLECTION_SUCCEEDED',severity:warnings.length?'warning':'info',details:{count:pluginPending}});
   } catch (error) {

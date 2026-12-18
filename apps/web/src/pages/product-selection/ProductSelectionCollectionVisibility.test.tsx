@@ -211,3 +211,27 @@ it('shows skipped products and a partial result without presenting it as paused'
   expect(screen.getByRole('alert')).toHaveTextContent('尝试三次');
   expect(screen.getByTestId('buyin.collection.start')).toHaveTextContent('立即采集');
 });
+
+it('shows a confirmed empty ranking as a normal result', async () => {
+  authState.role = 'platform_admin';
+  const result: BuyinCollectionOverview = { ...overview, latestRun: { ...overview.latestRun!, status: 'succeeded',
+    importSummary: { emptyPeriods: ['3'] } } };
+  render(<ProductSelectionPage selectedProductIds={[]} listProducts={vi.fn().mockResolvedValue([])}
+    buyinCollections={{ status: vi.fn().mockResolvedValue(result) }}
+    onSelectedProductIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+  expect(await screen.findByText('当前筛选条件下，该类目确无商品')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByText(/0\/20/)).not.toBeInTheDocument();
+});
+
+it('shows the actual product count and identifies only the empty period', async () => {
+  authState.role = 'platform_admin';
+  const result: BuyinCollectionOverview = { ...overview, latestRun: { ...overview.latestRun!, status: 'succeeded',
+    config: { ...overview.latestRun!.config, timeRanges: ['3', '4'] },
+    importSummary: { committedProducts: 1, committedVideos: 12, emptyPeriods: ['4'] } } };
+  render(<ProductSelectionPage selectedProductIds={[]} listProducts={vi.fn().mockResolvedValue([])}
+    buyinCollections={{ status: vi.fn().mockResolvedValue(result) }}
+    onSelectedProductIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+  expect(await screen.findByText('已入库 1 条商品 · 12 条视频资料 · 近30天：当前类目确无商品')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});

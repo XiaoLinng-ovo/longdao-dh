@@ -153,6 +153,15 @@ runpy.run_path(script, run_name='__main__')
             self.assertFalse((out / "pending.json").exists())
             self.assertEqual(json.loads((out / "committed.json").read_text(encoding="utf8")), ["1"])
 
+    def test_confirmed_empty_ranking_finishes_without_product_delivery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, out = self.fixture_paths(directory)
+            result = self.run_fixture(root, out, "http://127.0.0.1:9876", env={"BUYIN_FIXTURE_EMPTY_PERIODS": "3"}, reply="")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([json.loads(line) for line in result.stdout.splitlines()],
+                             [{"type": "done", "products": 0, "skipped": 0, "emptyPeriods": ["3"]}])
+            self.assertFalse((out / "committed.json").exists())
+
     def test_unwritable_output_fails_before_collection(self):
         with tempfile.TemporaryDirectory() as directory:
             root, out = self.fixture_paths(directory)

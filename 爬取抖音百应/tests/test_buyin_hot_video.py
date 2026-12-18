@@ -591,8 +591,11 @@ class RankingPaginationBrowserTests(unittest.TestCase):
             if number == 1:
                 video_list = [{"video_basic": {"id": "video-a", "product_list": [
                     {"product_id": "product-a", "promotion_id": "promotion-a"}]}}]
-                route.fulfill(json={"code": 0, "data": {"has_more": behavior != "first-is-last", "video_list": video_list}})
-            elif behavior in ("slow-second-page", "retry-second-page", "nested", "short-auto", "wrong-filter") and number == 2:
+                if behavior.startswith("empty-") and not (behavior == "empty-recovers" and counters["pages"].count(1) >= 3):
+                    video_list = []
+                has_more = behavior not in ("first-is-last", "empty-last", "empty-recovers", "empty-refresh-missing")
+                route.fulfill(json={"code": 0, "data": {"has_more": has_more, "video_list": video_list}})
+            elif behavior in ("slow-second-page", "retry-second-page", "nested", "short-auto", "wrong-filter", "empty-autoload") and number == 2:
                 if behavior == "slow-second-page":
                     time.sleep(0.6)
                 video_list = [
@@ -616,19 +619,34 @@ class RankingPaginationBrowserTests(unittest.TestCase):
 
         args = app.parse_args(["--time-range", "3", "--products", str(target), "--max-scroll", "8",
                                "--video-page-timeout", "2" if behavior == "page-gap" else "1"])
+        if behavior not in ("slow-second-page", "page-gap"):
+            args.video_page_timeout = 0.4
         with app.sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ["BUYIN_PLUGIN_TEST_CHROME"])
             try:
                 page = browser.new_page(viewport={"width": 900, "height": 700})
                 page.route("**/*", route_request)
                 def select(*_):
+                    if behavior == "empty-refresh-missing" and counters["visits"] == 2:
+                        return
                     page.evaluate(f"""async () => {{
+                        const behavior = {json.dumps(behavior)};
+                        if (behavior.startsWith('empty-')) {{
+                            const list = document.querySelector('#ranking-list');
+                            list.replaceChildren();
+                            list.style.height = '0px';
+                            if (behavior === 'empty-missing-container') list.className = '';
+                        }}
+                        if (behavior === 'short-confirmed') document.querySelector('.video-card').classList.add('firstCard');
                         await fetch('/api/anchor/creative/search_videos?{query}&page=1');
+                        if (behavior === 'empty-autoload') setTimeout(next, 150);
+                        if (behavior === 'empty-recovers' && {counters['visits']} === 2)
+                            setTimeout(() => fetch('/api/anchor/creative/search_videos?{query}&page=1'), 150);
                         if ({json.dumps(behavior)} === 'short-auto') observeShortFirstPage();
                         if ({json.dumps(behavior)} === 'page-gap')
                             fetch('/api/anchor/creative/search_videos?{query}&page=3');
                     }}""")
-                with patch.object(app, "select_list_filters", side_effect=select):
+                with patch.object(app, "select_list_filters", side_effect=select), patch.object(app, "RANKING_RECHECK_WAIT_MS", 300):
                     products = app.collect_products(page, 7, args, 1000004471)
                 scroll_state = page.locator("#ranking-list").evaluate("""el => ({
                     inner: el.scrollTop, document: document.scrollingElement.scrollTop,
@@ -639,6 +657,60 @@ class RankingPaginationBrowserTests(unittest.TestCase):
                 for route in held:
                     route.abort()
                 browser.close()
+
+    def test_empty_first_page_with_has_more_and_rendered_empty_list_completes(self):
+        products, counters, scroll = self.run_collection("empty-container")
+        self.assertEqual(products, [])
+        self.assertEqual(counters, {"pages": [1, 1], "visits": 2})
+        self.assertFalse(any(scroll.values()))
+        self.assertTrue(products.collection["empty_first_page_confirmed"])
+        self.assertTrue(products.collection["source_exhausted"])
+        self.assertTrue(products.collection["page_snapshots"][0]["has_more"])
+        self.assertEqual(products.collection["status"], "complete")
+
+    def test_empty_first_page_without_matching_container_is_incomplete(self):
+        products, counters, _ = self.run_collection("empty-missing-container")
+        self.assertEqual(products, [])
+        self.assertEqual(counters, {"pages": [1, 1], "visits": 2})
+        self.assertFalse(products.collection["source_exhausted"])
+        self.assertEqual(products.collection["status"], "incomplete")
+
+    def test_empty_first_page_with_automatic_next_request_does_not_end_early(self):
+        products, counters, _ = self.run_collection("empty-autoload")
+        self.assertEqual([p["product_id"] for p in products], ["product-a", "product-b"])
+        self.assertEqual(counters, {"pages": [1, 1, 2], "visits": 2})
+        self.assertFalse(products.collection["empty_first_page_confirmed"])
+
+    def test_explicit_empty_first_page_still_refreshes_once(self):
+        products, counters, _ = self.run_collection("empty-last", target=20)
+        self.assertEqual(products, [])
+        self.assertEqual(counters, {"pages": [1, 1], "visits": 2})
+        self.assertTrue(products.collection["empty_first_page_confirmed"])
+        self.assertEqual(products.collection["status"], "complete")
+
+    def test_empty_first_page_recovers_during_refresh_wait(self):
+        products, counters, _ = self.run_collection("empty-recovers", target=20)
+        self.assertEqual([p["product_id"] for p in products], ["product-a"])
+        self.assertEqual(counters, {"pages": [1, 1, 1], "visits": 2})
+        self.assertFalse(products.collection["empty_first_page_confirmed"])
+        self.assertEqual(products.collection["status"], "complete")
+
+    def test_missing_first_page_after_refresh_does_not_reuse_old_empty_response(self):
+        with self.assertRaisesRegex(RuntimeError, "刷新后未取得匹配首页响应"):
+            self.run_collection("empty-refresh-missing", target=20)
+
+    def test_same_fully_visible_short_ranking_completes_after_refresh(self):
+        products, counters, _ = self.run_collection("short-confirmed", target=20)
+        self.assertEqual([p["product_id"] for p in products], ["product-a"])
+        self.assertEqual(counters, {"pages": [1, 1], "visits": 2})
+        self.assertTrue(products.collection["short_ranking_confirmed"])
+        self.assertEqual(products.collection["status"], "complete")
+
+    def test_network_failed_second_page_is_not_a_short_ranking(self):
+        products, counters, _ = self.run_collection("failed-second-page", target=20)
+        self.assertEqual(counters, {"pages": [1, 2], "visits": 1})
+        self.assertEqual(products.collection["status"], "incomplete")
+        self.assertIn("榜单请求网络失败", products.collection["incomplete_reason"])
 
     def test_one_product_first_page_waits_for_slow_next_page_and_deduplicates_by_product(self):
         products, counters, scroll_state = self.run_collection("slow-second-page", target=20)

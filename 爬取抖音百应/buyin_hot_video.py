@@ -88,6 +88,7 @@ CATEGORY_API = "/api/anchor/creative/get_video_search_option"
 PERIOD_NAMES = {"3": "上1周", "4": "近1个月"}
 PERIOD_SELECTOR = "button[class*='timeSelect_item'][aria-pressed]:visible"
 LIST_FILTER_TIMEOUT_MS = 15000
+RANKING_RECHECK_WAIT_MS = 5000
 DETAIL_API = "/pc/selection/decision/pack_detail"
 
 INDUSTRIES: Dict[int, str] = {
@@ -464,9 +465,24 @@ def scroll_hot_video_list(page, *, rearm=False) -> Dict[str, Any]:
             const r = el.getBoundingClientRect();
             return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === 'visible';
         };
-        const lists = [...document.querySelectorAll("[class*='hotCardList'] [class*='infinit']")].filter(visible);
-        if (lists.length !== 1) return { found: false, reason: '榜单容器缺失或不唯一' };
+        const candidates = [...document.querySelectorAll("[class*='hotCardList'] [class*='infinit']")];
+        const lists = candidates.filter(visible);
+        if (lists.length !== 1) {
+            const el = candidates[0];
+            // An empty ranking can render a zero-height scroller rather than an empty-state label.
+            if (candidates.length === 1 && el.childElementCount === 0 &&
+                el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height === 0 &&
+                getComputedStyle(el).visibility === 'visible') {
+                return { found: false, empty_container: true, reason: '榜单容器已渲染，无视频卡片' };
+            }
+            return { found: false, reason: '榜单容器缺失或不唯一' };
+        }
         const list = lists[0];
+        if ([...list.querySelectorAll("[class*='noMore']")].some(el =>
+            visible(el) && el.textContent.trim().startsWith('暂无更多视频创意'))) {
+            return { found: true, moved: false, tail_visible: true, end_marker: true,
+                reason: '百应榜单显示暂无更多视频创意' };
+        }
         const epsilon = 2;
         const root = document.scrollingElement;
         const viewport = document.documentElement.clientHeight;
@@ -529,7 +545,12 @@ def scroll_hot_video_list(page, *, rearm=False) -> Dict[str, Any]:
             return { ...move(bottomScroller, -Math.min(64, bottomScroller.scrollTop)), rearmed: true };
         }
         const atTail = tailVisible();
+        const top = list.getBoundingClientRect().top;
+        const allCardsVisible = atTail && top >= 0 && clips.every(({el}) => top >= bounds(el).top - epsilon)
+            && list.children.length > 0 && [...list.children].every(el =>
+                el.className.includes('firstCard') && visible(el));
         return { found: true, moved: false, tail_visible: atTail,
+            visible_cards: allCardsVisible ? list.children.length : 0,
             reason: atTail ? '榜单末尾已可见，没有进一步的滚动位移' : '未找到能让榜单末尾进入可视区的滚动容器' };
     }""", rearm)
 
@@ -850,6 +871,10 @@ def collect_products(page, industry_id: int, args,
     request_parameters: Dict[int, Dict[str, str]] = {}
     scrolls = []
     reason = ""
+    short_ranking_confirmed = False
+    refreshed = False
+    settling_after_refresh = False
+    initial_tail = None
     label = INDUSTRIES[industry_id] + (" > " + SUBCATEGORIES[industry_id][subcategory_id]
                                       if subcategory_id is not None else "")
     period = str(args.time_range)
@@ -877,7 +902,7 @@ def collect_products(page, industry_id: int, args,
         if number is None:
             return
         pending[number].discard(request)
-        if number in pages:
+        if number in pages and not (settling_after_refresh and number == 1 and not pages[1]["video_list"]):
             return
         try:
             response = request.response()
@@ -903,8 +928,8 @@ def collect_products(page, industry_id: int, args,
                         for p in products):
                     failures[number] = "榜单商品字段变化，缺少 product_id 或 promotion_id"
                     return
-            # Keep the first validated response for each page. Duplicate callbacks cannot overwrite it.
-            if number not in pages:
+            # On refresh, allow a hydrated homepage to replace the empty initial result.
+            if number not in pages or (settling_after_refresh and number == 1 and data["video_list"]):
                 pages[number] = data
                 log(f"[列表] {label} · {PERIOD_NAMES[period]}：第 {number} 页返回 {len(data['video_list'])} 条视频")
             failures.pop(number, None)
@@ -915,7 +940,7 @@ def collect_products(page, industry_id: int, args,
         number = requests.pop(request, None)
         if number is not None:
             pending[number].discard(request)
-            if number not in pages:
+            if number not in pages or (settling_after_refresh and number == 1 and not pages[1]["video_list"]):
                 failures[number] = "榜单请求网络失败"
 
     def page_failed(number):
@@ -927,7 +952,10 @@ def collect_products(page, industry_id: int, args,
     def wait_for_page(number, seconds, *, request_only=False):
         deadline = time.monotonic() + seconds
         next_page_check = time.monotonic() + 1
-        while (number not in pages and not page_failed(number)
+        def needs_response():
+            return number not in pages or (settling_after_refresh and number == 1
+                and not pages[1]["video_list"] and bool(pending.get(1)))
+        while (needs_response() and not page_failed(number)
                and not (request_only and pending.get(number)) and time.monotonic() < deadline):
             page.wait_for_timeout(min(100, max(1, int((deadline - time.monotonic()) * 1000))))
             if time.monotonic() >= next_page_check:
@@ -961,11 +989,13 @@ def collect_products(page, industry_id: int, args,
             if data["has_more"] is False:
                 break
             number += 1
-        exhausted = bool(page_snapshots and page_snapshots[-1]["has_more"] is False)
+        exhausted = short_ranking_confirmed or bool(page_snapshots and page_snapshots[-1]["has_more"] is False)
         complete = len(products) >= args.products or exhausted
         meta = {"validated": bool(page_snapshots), "source_exhausted": exhausted,
             "status": "complete" if complete else "in_progress", "pages": [p["page"] for p in page_snapshots],
             "page_snapshots": page_snapshots, "collected_products": len(products),
+            "ranking_refreshed": refreshed, "short_ranking_confirmed": short_ranking_confirmed,
+            "empty_first_page_confirmed": bool(exhausted and not products and page_snapshots and not page_snapshots[0]["video_ids"]),
             "query": {**query_signature(args, subcategory_id), "industry_id": str(industry_id)},
             "requests": [request_parameters[n] for n in sorted(request_parameters)],
             "request_counts": {str(n): count for n, count in request_counts.items()},
@@ -973,6 +1003,62 @@ def collect_products(page, industry_id: int, args,
             "scrolls": list(scrolls), "api_errors": [failures[n] for n in sorted(failures) if n not in pages],
             "incomplete_reason": "" if complete else reason}
         return products, meta
+
+    def require_first_page(stage):
+        wait_for_page(1, args.video_page_timeout)
+        failed = page_failed(1)
+        if 1 not in pages or (not pages[1]["video_list"] and (failed or pending.get(1))):
+            raise RuntimeError(f"{label} · {PERIOD_NAMES[period]} {stage}未取得匹配首页响应：" +
+                               (f"请求已发出，等待 {args.video_page_timeout:g} 秒仍未完成" if pending.get(1)
+                                else failures.get(1, "筛选后未发出匹配的首页请求")))
+
+    def refresh_ranking(count, tail=None):
+        nonlocal refreshed, initial_tail, settling_after_refresh
+        require_hot_video_page(page, "复核榜单前")
+        refreshed, initial_tail = True, tail
+        log(f"[列表] {label} · {PERIOD_NAMES[period]}：目前取得 {count} 个商品，刷新一次后等待 5 秒复核")
+        # Ignore the old document's requests and callbacks during navigation.
+        page.remove_listener("request", capture_request)
+
+        def on_navigation(frame):
+            if frame == page.main_frame:
+                page.on("request", capture_request)
+                page.remove_listener("framenavigated", on_navigation)
+
+        for records in (pages, requests, request_counts, pending, failures, request_parameters, scrolls):
+            records.clear()
+        page.on("framenavigated", on_navigation)
+        try:
+            settling_after_refresh = True
+            try:
+                page.reload(wait_until="domcontentloaded", timeout=60000)
+            finally:
+                page.remove_listener("framenavigated", on_navigation)
+            require_hot_video_page(page, "刷新榜单")
+            select_list_filters(page, industry_id, subcategory_id, args)
+            page.wait_for_timeout(RANKING_RECHECK_WAIT_MS)
+            require_first_page("刷新后")
+        finally:
+            settling_after_refresh = False
+
+    def tail_evidence(meta, target_page):
+        recent = scrolls[-3:]
+        if (len(recent) != 3 or any(n >= target_page for n in request_counts)
+                or any(s["page"] != target_page for s in recent)):
+            return None
+        if all(s.get("end_marker") for s in recent):
+            return ("end_marker",)
+        if (target_page == 2 and not pages[1]["video_list"]
+                and all(s.get("empty_container") for s in recent)):
+            return ("empty",)
+        # has_more can be true on a short first page. Only infer an end if every API
+        # card is visible without scrolling and the same result survives a reload.
+        if target_page == 2 and meta["collected_products"] and all(
+                s.get("visible_cards") == len(pages[1]["video_list"]) for s in recent) and not any(
+                s.get("moved") for s in scrolls):
+            first = meta["page_snapshots"][0]
+            return (tuple(first["video_ids"]), tuple((p["product_id"], p["promotion_id"]) for p in first["products"]))
+        return None
 
     page.on("request", capture_request)
     page.on("requestfinished", capture_finished)
@@ -985,18 +1071,17 @@ def collect_products(page, industry_id: int, args,
         else:
             open_hot_video_page(page, industry_id, args)
         select_list_filters(page, industry_id, subcategory_id, args)
-        wait_for_page(1, args.video_page_timeout)
-        if 1 not in pages:
-            page_failed(1)
-            raise RuntimeError(f"{label} · {PERIOD_NAMES[period]} 未取得匹配首页响应：" +
-                               (f"请求已发出，等待 {args.video_page_timeout:g} 秒仍未完成" if pending.get(1)
-                                else failures.get(1, "筛选后未发出匹配的首页请求")))
+        require_first_page("")
 
         idle_checks = 0
         rearm_attempted = False
         last_saved = 0
         while True:
             products, meta = snapshot()
+            if not products and not refreshed:
+                refresh_ranking(0, ("empty",) if not pages[1]["video_list"] else None)
+                idle_checks, rearm_attempted, last_saved = 0, False, 0
+                continue
             if len(meta["pages"]) != last_saved:
                 if checkpoint is not None and meta["status"] != "complete":
                     checkpoint(products, meta)
@@ -1034,6 +1119,14 @@ def collect_products(page, industry_id: int, args,
                     break
             if target_page not in pages and not page_failed(target_page):
                 if idle_checks >= 3:
+                    evidence = tail_evidence(meta, target_page)
+                    if evidence == ("end_marker",) or (refreshed and evidence is not None and evidence == initial_tail):
+                        short_ranking_confirmed = True
+                        break
+                    if not refreshed and evidence is not None:
+                        refresh_ranking(len(products), evidence)
+                        idle_checks, rearm_attempted, last_saved = 0, False, 0
+                        continue
                     reason = f"第 {target_page} 页未捕获到匹配请求：{status or '榜单末尾已可见，但未触发续页'}"
                     break
                 if idle_checks and not movement.get("rearmed"):
@@ -1043,8 +1136,11 @@ def collect_products(page, industry_id: int, args,
             meta.update(status="incomplete", incomplete_reason=reason or "榜单续页未完成")
         if checkpoint is not None:
             checkpoint(products, meta)
-        log(f"[列表] {label}：取得 {min(args.products, len(products))} 个商品" +
-            ("，平台列表已结束" if meta["source_exhausted"] else ""))
+        if not products and meta["source_exhausted"]:
+            log(f"[列表] {label} · {PERIOD_NAMES[period]}：当前筛选条件下，该类目确无商品")
+        else:
+            log(f"[列表] {label}：取得 {min(args.products, len(products))} 个商品" +
+                ("，榜单已结束，按实际数量采集" if meta["source_exhausted"] else ""))
         return CollectedProducts(products[:args.products], meta)
     except Exception as exc:
         reason = str(exc)[:500]

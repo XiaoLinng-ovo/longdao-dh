@@ -50,6 +50,18 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       assert.match(run.error_message, /BUYIN_COLLECTOR_PLUGIN_DOWNLOADS/);
     };
     const receiptCount = async (id: string) => Number((await query('SELECT count(*) FROM buyin_collection_receipts WHERE run_id=$1', [id]))!.rows[0].count);
+    await t.test('confirmed empty periods complete successfully without product receipts', async () => {
+      const id = await makeRun('queued', { ...config, productsPerTarget: 20 });
+      process.env.BUYIN_FIXTURE_EMPTY_PERIODS = '3,4';
+      try {
+        await executeBuyinCollectionRun(id);
+        const run = await readRun(id);
+        assert.equal(run.status, 'succeeded', JSON.stringify(run));
+        assert.equal(run.error_message, null);
+        assert.deepEqual(run.import_summary.emptyPeriods, ['3', '4']);
+        assert.equal(await receiptCount(id), 0);
+      } finally { delete process.env.BUYIN_FIXTURE_EMPTY_PERIODS; }
+    });
     await t.test('both periods roll back together and replay does not duplicate progress', async () => {
       const id = await makeRun();
       const broken = bundle(); broken.periods[1].videos[0]['视频链接'] = 'https://invalid.invalid';

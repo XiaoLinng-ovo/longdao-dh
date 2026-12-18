@@ -366,7 +366,11 @@ def main():
                 context.close()
             else:
                 page.close()
-    print(json.dumps({"type": "done", "products": len(completed), "skipped": len(skipped)}), flush=True)
+    done = {"type": "done", "products": len(completed), "skipped": len(skipped)}
+    empty_periods = [period for period, products in index.items() if not products]
+    if empty_periods:
+        done["emptyPeriods"] = empty_periods
+    print(json.dumps(done), flush=True)
     return 0
 
 
