@@ -5,6 +5,9 @@ services:
     entrypoint: [xvfb-run, -a, -s, "-screen 0 1440x900x24"]
     command:
       - /opt/chromium/chrome
+      # Xvfb runs without a window manager; set the initial bounds explicitly.
+      - --window-position=0,0
+      - --window-size=1440,900
       - --no-sandbox
       - --no-first-run
       - --no-default-browser-check
