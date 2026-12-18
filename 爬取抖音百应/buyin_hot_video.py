@@ -52,14 +52,17 @@ import math
 import os
 import random
 import re
+import stat
 import subprocess
 import sys
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
+from uuid import uuid4
 
 from playwright.sync_api import TimeoutError as PWTimeoutError
 from playwright.sync_api import Error as PWError
@@ -1105,6 +1108,22 @@ def video_next_button(page):
     return video_page_button(page, "next")
 
 
+@dataclass(frozen=True)
+class PreviewEvidence:
+    video_id: str
+    source: str = field(repr=False)
+    duration: float
+    positions: tuple[float, ...]
+    frames: tuple[bytes, ...] = field(repr=False)
+
+
+class PluginDownloadError(ValueError):
+    def __init__(self, reason, **status):
+        self.reason = reason
+        self.status = status
+        super().__init__(reason)
+
+
 class PluginVideoDownloads:
     """Bind a card's download to the current page and Chrome's download GUID."""
 
@@ -1115,6 +1134,12 @@ class PluginVideoDownloads:
     maximum_bytes = 250 * 1024 * 1024
     preview_samples = (0.16, 0.47, 0.78)
     preview_frame_bytes = 48 * 48 * 3
+    preview_ready_seconds = 8
+    preview_seek_seconds = 6
+    preview_poll_ms = 125
+    download_stable_seconds = 0.75
+    frame_options = ("-vf", "scale=48:48:flags=area,format=rgb24", "-an", "-c:v", "rawvideo",
+                     "-threads", "1", "-f", "rawvideo", "pipe:1")
     interaction_grace_ms = 5000
     download_interval_seconds = 10
     final_check_delay_seconds = 30
@@ -1125,7 +1150,6 @@ class PluginVideoDownloads:
         self.timeout = timeout
         self.observed_guids = set()
         self.capture = None
-        self.requires_preview = False
         self.on_verified = None
         for directory in (self.inbox, self.verified):
             directory.mkdir(exist_ok=True)
@@ -1240,7 +1264,8 @@ class PluginVideoDownloads:
                     self.download(page, video_id, title, target)
             except (OSError, ValueError, PWTimeoutError) as exc:
                 check_risk(page)
-                log(f"      [插件下载] {product_id}/{video_id} 未取得可归档文件：{exc}")
+                reason = exc.reason if isinstance(exc, PluginDownloadError) else type(exc).__name__
+                log(f"      [插件下载] {product_id}/{video_id} 未取得可归档文件 reason={reason}")
             else:
                 log(f"      [插件下载] {product_id}/{video_id} 已按卡片和下载事件核对")
                 if self.on_verified is not None:
@@ -1264,7 +1289,9 @@ class PluginVideoDownloads:
         card = cards.and_(page.locator(identity)).or_(cards.filter(has=page.locator(identity)))
         if card.count() == 0 and title:
             exact_title = page.get_by_title(title, exact=True).or_(page.get_by_text(title, exact=True))
-            card = cards.filter(has=exact_title)
+            explicit_id = page.locator("[data-video-id]:not([data-video-id='']), [data-content-id]:not([data-content-id=''])")
+            card = cards.filter(has=exact_title, has_not=explicit_id).and_(page.locator(
+                ":not([data-video-id]:not([data-video-id=''])):not([data-content-id]:not([data-content-id='']))"))
             if evidence is not None:
                 date = datetime.fromtimestamp(int(evidence["publish_time"])).strftime("%m/%d")
                 for value in (evidence["author_name"], date, evidence["format_sales"], evidence["format_sales_amount"]):
@@ -1292,6 +1319,8 @@ class PluginVideoDownloads:
                 f"idMatches={page.locator(identity).count()}, titleMatches={title_count}, cardMatches={card.count()}）")
 
     def download(self, page, video_id, title, target, evidence=None):
+        check_risk(page)
+        origin = page.url
         card = self.card_for_video(page, video_id, title, evidence)
         if card.count() != 1:
             raise ValueError(self.card_match_diagnostic(page, card, video_id, title))
@@ -1309,29 +1338,81 @@ class PluginVideoDownloads:
                 }
             }
         }""", timeout=2500 + self.interaction_grace_ms)
-        button, preview = self.wait_for_download_button(page, card, video_id, title, evidence)
+        card_node = card.element_handle(timeout=2500)
+        button = popup = player = None
         try:
-            self.capture_download(page, video_id, target,
-                                  lambda: self.activate_button(page, button, card if preview is None else None),
-                                  lambda path: self.match_card_preview(page, card, path, preview))
-        finally:
-            button.dispose()
-            if preview is not None:
-                preview.dispose()
+            log(f"      [插件核对] video={video_id} stage=preview-start phase=pre-click")
+            button, popup = self.wait_for_download_button(page, card, video_id, title, evidence)
+            player = popup if popup is not None else self.wait_for_inline_player(page, card, card_node, origin)
+            sample = self.capture_preview_evidence(page, player, video_id, origin)
+            log(f"      [插件核对] video={video_id} stage=preview-ready samples={len(sample.frames)}")
 
-    def wait_for_download_button(self, page, card, video_id, title, evidence):
+            def confirm_binding():
+                check_risk(page)
+                current_card = self.card_for_video(page, video_id, title, evidence)
+                if (page.url != origin or current_card.count() != 1 or
+                        not current_card.evaluate("(el, original) => el === original", card_node, timeout=1000)):
+                    raise PluginDownloadError("preview-player-replaced")
+                resolved, current_popup = self.wait_for_download_button(
+                    page, current_card, video_id, title, evidence, hover=False)
+                try:
+                    if not resolved.evaluate("(el, button) => el === button", button):
+                        raise PluginDownloadError("download-button-rebound")
+                    if current_popup is not None:
+                        same_player = current_popup.evaluate("(el, original) => el === original", player)
+                    else:
+                        videos = card.locator("video:visible")
+                        same_player = videos.count() == 1 and videos.evaluate(
+                            "(el, original) => el === original", player, timeout=1000)
+                    if not same_player:
+                        raise PluginDownloadError("preview-player-replaced")
+                    state = self.preview_state(page, player, origin, sample.source)
+                    if state["duration"] != sample.duration:
+                        raise PluginDownloadError("preview-player-replaced")
+                finally:
+                    self.dispose_handles(resolved, current_popup)
+
+            confirm_binding()
+            self.capture_download(page, video_id, target, lambda: self.activate_button(
+                page, button, confirm_binding, inline_card=card if popup is None else None), sample)
+        except PluginDownloadError as exc:
+            if exc.reason.startswith("preview-") or exc.reason.startswith("download-button-"):
+                self.log_failure(video_id, "pre-click-error", exc)
+            raise
+        except PWError:
+            check_risk(page)
+            error = PluginDownloadError("plugin-browser-error")
+            self.log_failure(video_id, "browser-error", error)
+            raise error from None
+        finally:
+            self.dispose_handles(button, player, popup if popup is not player else None, card_node)
+
+    @staticmethod
+    def dispose_handles(*handles):
+        for handle in handles:
+            if handle is not None:
+                try:
+                    handle.dispose()
+                except PWError:
+                    pass
+
+    @staticmethod
+    def log_failure(video_id, stage, error):
+        status = "".join(f" {key}={value}" for key, value in error.status.items())
+        log(f"      [插件核对] video={video_id} stage={stage} reason={error.reason}{status}")
+
+    def wait_for_download_button(self, page, card, video_id, title, evidence, *, hover=True):
         video = card.locator("video:visible")
         origin = page.url
         hover_target = video if video.count() == 1 else card
-        try:
-            hover_target.hover(timeout=2500 + self.interaction_grace_ms)
-        except PWTimeoutError:
-            # The player controls can sit above the video and intercept pointer
-            # hit-testing. Hover the card header so the site's card-level
-            # preview trigger still receives the mouse state.
-            card.hover(position={"x": 16, "y": 16},
-                       timeout=2500 + self.interaction_grace_ms)
-            hover_target = card
+        if hover:
+            try:
+                hover_target.hover(timeout=2500 + self.interaction_grace_ms)
+            except PWTimeoutError:
+                # A video control may intercept the hover intended for the card.
+                check_risk(page)
+                card.hover(position={"x": 16, "y": 16}, timeout=2500 + self.interaction_grace_ms)
+                hover_target = card
         anchor = hover_target.evaluate("""el => {
             const {x, y, width, height} = el.getBoundingClientRect();
             return {x, y, width, height, src: el.currentSrc || el.src || ''};
@@ -1348,7 +1429,7 @@ class PluginVideoDownloads:
         while time.monotonic() < deadline:
             check_risk(page)
             if page.url != origin or card.count() != 1:
-                raise ValueError("悬浮后商品页面或目标视频卡片已变化，未点击")
+                raise PluginDownloadError("preview-player-replaced")
             candidates = buttons.element_handles()
             matches = []
             selected = None
@@ -1368,7 +1449,7 @@ class PluginVideoDownloads:
                         if player is not None:
                             matches.append((button, player))
                 if len(matches) > 1:
-                    raise ValueError("悬浮后有多个下载按钮匹配同一视频，未点击")
+                    raise PluginDownloadError("download-button-rebound", matches=len(matches))
                 if matches:
                     selected = matches[0]
                     return selected
@@ -1379,8 +1460,10 @@ class PluginVideoDownloads:
                 for button, player in matches:
                     if player is not None and (selected is None or button is not selected[0]):
                         player.dispose()
+            if not hover:
+                raise PluginDownloadError("download-button-rebound")
             page.wait_for_timeout(150)
-        raise ValueError("悬浮后未找到属于目标视频的唯一下载按钮，未点击")
+        raise PluginDownloadError("download-button-not-found")
 
     @staticmethod
     def match_hover_preview(button, anchor, video_id, labels):
@@ -1417,24 +1500,25 @@ class PluginVideoDownloads:
             result.dispose()
         return player
 
-    def activate_button(self, page, button, inline_card=None):
+    def activate_button(self, page, button, confirm_binding, inline_card=None):
         check_risk(page)
         try:
             button.click(trial=True, timeout=1200 + self.interaction_grace_ms)
         except PWTimeoutError:
             # A player's hover controls can cover the extension arrow. Activate
             # the same visible native button by keyboard rather than force-clicking.
+            check_risk(page)
             if inline_card is not None:
                 inline_card.hover(timeout=2500 + self.interaction_grace_ms)
             if not button.is_visible() or not button.is_enabled():
-                raise ValueError("下载按钮被遮挡且无法确认，未点击")
+                raise PluginDownloadError("download-button-not-actionable")
             button.focus()
-            check_risk(page)
+            confirm_binding()
             if not button.evaluate("element => element.isConnected && element.ownerDocument.activeElement === element"):
-                raise ValueError("下载按钮未取得键盘焦点，未点击")
+                raise PluginDownloadError("download-button-not-actionable")
             page.keyboard.press("Enter")
         else:
-            check_risk(page)
+            confirm_binding()
             button.click(timeout=2500 + self.interaction_grace_ms)
 
     @staticmethod
@@ -1460,74 +1544,85 @@ class PluginVideoDownloads:
         differences = [abs(a - b) for a, b in zip(first, second)]
         return sum(differences) / len(differences), sum(d > 32 for d in differences) / len(differences)
 
-    def match_card_preview(self, page, card, path, popup_player=None):
-        probe = json.loads(self.media_command("ffprobe", ["-v", "error", "-protocol_whitelist", "file,pipe",
-            "-show_entries", "format=format_name,duration", "-of", "json", str(path)]))["format"]
-        duration = float(probe["duration"])
-        if "mp4" not in probe["format_name"].split(",") or not math.isfinite(duration) or duration < 2:
-            log("      [插件核对] stage=preview reason=unsupported-format-or-duration")
-            return False
+    def wait_for_inline_player(self, page, card, card_node, origin):
+        deadline = time.monotonic() + self.preview_ready_seconds
+        videos = card.locator("video:visible")
+        while True:
+            check_risk(page)
+            if (page.url != origin or card.count() != 1 or
+                    not card.evaluate("(el, original) => el === original", card_node, timeout=1000)):
+                raise PluginDownloadError("preview-player-replaced")
+            count = videos.count()
+            if count == 1:
+                return videos.element_handle(timeout=1000)
+            if count > 1 or time.monotonic() >= deadline:
+                raise PluginDownloadError("preview-player-not-ready", players=count)
+            page.wait_for_timeout(self.preview_poll_ms)
+
+    @staticmethod
+    def preview_state(page, player, origin, source=None):
         check_risk(page)
-        player = popup_player or card.locator("video:visible")
-        if popup_player is None:
-            try:
-                player.wait_for(state="visible", timeout=2000)
-            except PWTimeoutError:
-                log("      [插件核对] stage=preview reason=player-not-visible")
-                return False
-        elif not player.is_visible():
-            log("      [插件核对] stage=preview reason=player-not-visible")
-            return False
-        canvas_id = "buyin-preview-check-" + path.name
-        state = player.evaluate("""async v => {
-            if (v.readyState < 1 && !v.error) {
-                await new Promise(resolve => {
-                    const done = () => {
-                        clearTimeout(timer);
-                        v.removeEventListener('loadedmetadata', done);
-                        v.removeEventListener('error', done);
-                        resolve();
-                    };
-                    const timer = setTimeout(done, 3000);
-                    v.addEventListener('loadedmetadata', done);
-                    v.addEventListener('error', done);
-                });
-            }
-            return {src: v.currentSrc, time: v.currentTime, paused: v.paused, duration: v.duration};
-        }""")
-        # The ranking payload can report a different duration from the actual player.
-        preview_duration = state.get("duration")
-        if not state.get("src") or not isinstance(preview_duration, (int, float)) or not math.isfinite(preview_duration):
-            log("      [插件核对] stage=preview reason=player-metadata-unavailable")
-            return False
-        if abs(preview_duration - duration) > 0.3:
-            log(f"      [插件核对] stage=preview reason=duration-mismatch preview={preview_duration:.3f} file={duration:.3f}")
-            return False
-        options = ["-vf", "scale=48:48:flags=area,format=rgb24", "-an", "-c:v", "rawvideo",
-                   "-threads", "1", "-f", "rawvideo", "pipe:1"]
-        originals = []
+        if page.url != origin:
+            raise PluginDownloadError("preview-player-replaced")
+        state = player.evaluate("""v => ({ connected: v.isConnected, src: v.currentSrc,
+            time: v.currentTime, paused: v.paused, duration: Number.isFinite(v.duration) ? v.duration : null,
+            readyState: v.readyState, networkState: v.networkState, seeking: v.seeking,
+            width: v.videoWidth, height: v.videoHeight, mediaCode: v.error?.code ?? 0 })""")
+        if not state["connected"]:
+            raise PluginDownloadError("preview-player-replaced")
+        if state["mediaCode"]:
+            raise PluginDownloadError("preview-media-load-error", mediaCode=state["mediaCode"],
+                                      readyState=state["readyState"], networkState=state["networkState"])
+        if source is not None and state["src"] != source:
+            raise PluginDownloadError("preview-player-replaced")
+        return state
+
+    def capture_preview_evidence(self, page, player, video_id, origin):
+        deadline = time.monotonic() + self.preview_ready_seconds
+        source = None
+        while True:
+            before = self.preview_state(page, player, origin, source)
+            source = source or before["src"] or None
+            if source and before["duration"] is not None and before["readyState"] >= 2 and before["width"] and before["height"]:
+                break
+            if time.monotonic() >= deadline:
+                reason = ("preview-metadata-unavailable" if not source or before["duration"] is None
+                          else "preview-player-not-ready")
+                raise PluginDownloadError(reason, readyState=before["readyState"],
+                                          networkState=before["networkState"], hasSource=int(bool(source)))
+            page.wait_for_timeout(self.preview_poll_ms)
+        duration = before["duration"]
+        if duration < 2:
+            raise PluginDownloadError("preview-unsupported-duration")
+        positions = tuple(round(duration * fraction, 3) for fraction in self.preview_samples)
+        canvas_id = "buyin-preview-check-" + uuid4().hex
+        frames = []
+        risk_detected = False
         try:
-            for fraction in self.preview_samples:
-                check_risk(page)
-                position = round(duration * fraction, 3)
-                # Screenshot the visible canvas; do not read cross-origin canvas data from JavaScript.
-                player.evaluate("""async (v, {id, src, position}) => {
-                    const checkSource = () => {
-                        if (!v.isConnected || v.currentSrc !== src || v.error) throw new Error('Preview changed');
-                    };
-                    const atTarget = () => !v.seeking && v.readyState >= 2 &&
-                        Math.abs(v.currentTime - position) <= 0.01 && v.videoWidth && v.videoHeight;
-                    checkSource();
+            for position in positions:
+                self.preview_state(page, player, origin, source)
+                # Keep the same DOM node throughout; a locator can silently resolve to a replacement.
+                if not player.evaluate("""(v, {src, time}) => {
+                    if (!v.isConnected || v.currentSrc !== src || v.error) return false;
                     v.pause();
-                    if (!atTarget()) {
-                        v.currentTime = position;
-                        const deadline = performance.now() + 6000;
-                        while (!atTarget() && performance.now() < deadline) {
-                            await new Promise(resolve => setTimeout(resolve, 50));
-                            checkSource();
-                        }
-                    }
-                    if (!atTarget() || !v.paused) throw new Error('Preview seek timed out');
+                    if (Math.abs(v.currentTime - time) > 0.01) v.currentTime = time;
+                    return true;
+                }""", {"src": source, "time": position}):
+                    self.preview_state(page, player, origin, source)
+                    raise PluginDownloadError("preview-player-replaced")
+                deadline = time.monotonic() + self.preview_seek_seconds
+                while True:
+                    state = self.preview_state(page, player, origin, source)
+                    if (not state["seeking"] and state["paused"] and state["readyState"] >= 2 and
+                            state["width"] and state["height"] and abs(state["time"] - position) <= 0.01):
+                        break
+                    if time.monotonic() >= deadline:
+                        raise PluginDownloadError("preview-seek-timeout", position=position, readyState=state["readyState"])
+                    page.wait_for_timeout(self.preview_poll_ms)
+                # Screenshot the canvas without reading cross-origin canvas pixels from JS.
+                if not player.evaluate("""(v, {id, src, time}) => {
+                    if (!v.isConnected || v.currentSrc !== src || v.error || !v.paused || v.seeking ||
+                            v.readyState < 2 || !v.videoWidth || !v.videoHeight || Math.abs(v.currentTime - time) > 0.01) return false;
                     let canvas = document.getElementById(id);
                     if (!canvas) {
                         canvas = document.createElement('canvas'); canvas.id = id;
@@ -1537,183 +1632,180 @@ class PluginVideoDownloads:
                     }
                     canvas.width = canvas.height = 144;
                     canvas.getContext('2d').drawImage(v, 0, 0, 144, 144);
-                }""", {"id": canvas_id, "src": state["src"], "position": position})
+                    return true;
+                }""", {"id": canvas_id, "src": source, "time": position}):
+                    self.preview_state(page, player, origin, source)
+                    raise PluginDownloadError("preview-frame-invalid", position=position)
                 check_risk(page)
                 screenshot = page.locator("#" + canvas_id).screenshot(timeout=2000, scale="css")
-                visible = self.media_command("ffmpeg", ["-v", "error", "-f", "image2pipe", "-i", "pipe:0",
-                    "-frames:v", "1", *options], screenshot)
-                # Chrome may display the frame just before a seek time; FFmpeg -ss starts after it.
-                offline = self.media_command("ffmpeg", ["-v", "error", "-protocol_whitelist", "file,pipe",
-                    "-ss", f"{position - 0.1:.3f}", "-i", str(path), "-t", "0.2", "-fps_mode", "passthrough",
-                    "-frames:v", "30", "-map", "0:v:0", *options])
-                size = self.preview_frame_bytes
-                if not offline or len(offline) % size:
-                    log(f"      [插件核对] stage=preview reason=offline-frames-invalid position={position}")
-                    return False
-                matches = (self.frame_difference(visible, offline[i:i + size]) for i in range(0, len(offline), size))
-                if not any(mean <= 9 and outliers <= 0.09 for mean, outliers in matches):
-                    log(f"      [插件核对] stage=preview reason=frame-mismatch position={position}")
-                    return False
-                originals.append(visible)
-            # Static or near-identical frames cannot establish the identity of a background file.
-            distinct = all(self.frame_difference(a, b)[0] >= 5 for i, a in enumerate(originals) for b in originals[:i])
-            if not distinct:
-                log("      [插件核对] stage=preview reason=frames-not-distinct")
-            return distinct
+                self.preview_state(page, player, origin, source)
+                try:
+                    frame = self.media_command("ffmpeg", ["-v", "error", "-f", "image2pipe", "-i", "pipe:0",
+                        "-frames:v", "1", *self.frame_options], screenshot)
+                except (OSError, subprocess.SubprocessError):
+                    raise PluginDownloadError("preview-frame-invalid", position=position) from None
+                if len(frame) != self.preview_frame_bytes:
+                    raise PluginDownloadError("preview-frame-invalid", position=position)
+                frames.append(frame)
+            if any(self.frame_difference(a, b)[0] < 5 for i, a in enumerate(frames) for b in frames[:i]):
+                raise PluginDownloadError("preview-frame-not-distinct")
+            return PreviewEvidence(video_id, source, duration, positions, tuple(frames))
+        except RiskControl:
+            risk_detected = True
+            raise
         finally:
             if not page.is_closed():
                 try:
                     page.locator("#" + canvas_id).evaluate_all("nodes => nodes.forEach(node => node.remove())")
-                    if (popup_player is not None and player.is_visible()) or (popup_player is None and player.count() == 1):
+                    if not risk_detected:
+                        check_risk(page)
                         player.evaluate("""(v, before) => {
-                            if (v.currentSrc !== before.src) return;
+                            if (!v.isConnected || v.currentSrc !== before.src || v.error) return;
                             v.currentTime = before.time;
                             if (!before.paused) v.play().catch(() => {});
-                        }""", state)
+                        }""", before)
                 except PWError:
                     pass
 
-    def capture_download(self, page, video_id, target, activate, verify_background=None):
-        page_session = page.context.new_cdp_session(page)
+    def verify_downloaded_video(self, path, evidence):
         try:
-            frame_id = page_session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
-        finally:
-            page_session.detach()
+            probe = json.loads(self.media_command("ffprobe", ["-v", "error", "-protocol_whitelist", "file,pipe",
+                "-show_entries", "format=format_name,duration", "-of", "json", str(path)]))["format"]
+            duration = float(probe["duration"])
+            is_mp4 = "mp4" in probe["format_name"].split(",")
+        except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+            raise PluginDownloadError("verify-file-probe-failed") from None
+        if not is_mp4 or not math.isfinite(duration) or duration < 2:
+            raise PluginDownloadError("verify-file-format-invalid")
+        if abs(evidence.duration - duration) > 0.3:
+            raise PluginDownloadError("verify-duration-mismatch", previewSeconds=round(evidence.duration, 3),
+                                      fileSeconds=round(duration, 3))
+        for position, visible in zip(evidence.positions, evidence.frames):
+            # Chrome can render the frame just before a seek time; search the original 200ms window.
+            try:
+                offline = self.media_command("ffmpeg", ["-v", "error", "-protocol_whitelist", "file,pipe",
+                    "-ss", f"{position - 0.1:.3f}", "-i", str(path), "-t", "0.2", "-fps_mode", "passthrough",
+                    "-frames:v", "30", "-map", "0:v:0", *self.frame_options])
+            except (OSError, subprocess.SubprocessError):
+                raise PluginDownloadError("verify-file-frames-invalid", position=position) from None
+            size = self.preview_frame_bytes
+            if not offline or len(offline) % size:
+                raise PluginDownloadError("verify-file-frames-invalid", position=position)
+            matches = (self.frame_difference(visible, offline[i:i + size]) for i in range(0, len(offline), size))
+            if not any(mean <= 9 and outliers <= 0.09 for mean, outliers in matches):
+                raise PluginDownloadError("verify-frame-mismatch", position=position)
+
+    def capture_download(self, page, video_id, target, activate, evidence):
+        if (not isinstance(evidence, PreviewEvidence) or evidence.video_id != video_id or
+                len(evidence.frames) != len(self.preview_samples) or len(evidence.positions) != len(evidence.frames) or
+                any(len(frame) != self.preview_frame_bytes for frame in evidence.frames)):
+            raise PluginDownloadError("download-preview-evidence-invalid")
+        check_risk(page)
         origin_page = page.url
-        started, progress, background_downloads, other_downloads = {}, {}, set(), set()
-        terminal_states = {"completed", "canceled"}
-        existing_files = self.observed_guids | {path.name.casefold() for path in self.inbox.iterdir()}
+        candidates, progress, unattributed = {}, {}, set()
+        existing = self.observed_guids | {path.name.casefold() for path in self.inbox.iterdir()}
 
         def new_files():
-            return [path for path in self.inbox.iterdir() if self.guid_pattern.fullmatch(path.name)
-                    and path.name.casefold() not in existing_files]
+            return {path for path in self.inbox.iterdir() if self.guid_pattern.fullmatch(path.name)
+                    and path.name.casefold() not in existing}
 
         def on_start(event):
-            guid = event.get("guid", "")
-            if guid.casefold() in existing_files:
+            guid = event["guid"]
+            if guid.casefold() in existing:
                 return
-            filename_id = self.filename_pattern.fullmatch(event.get("suggestedFilename", ""))
-            if filename_id is not None and filename_id.group(1) == video_id:
-                started[guid] = event.get("suggestedFilename", "")
-            elif event.get("frameId") == frame_id:
-                started[guid] = event.get("suggestedFilename", "")
-            elif event.get("suggestedFilename", "").casefold() == "download.mp4":
-                background_downloads.add(guid)
+            name = event.get("suggestedFilename", "")
+            filename_id = self.filename_pattern.fullmatch(name)
+            if filename_id or name.casefold() == "download.mp4":
+                candidates[guid] = filename_id.group(1) if filename_id else None
+                association = "video-id" if filename_id else "generic-mp4"
             else:
-                other_downloads.add(guid)
-            association = "video-id" if filename_id is not None and filename_id.group(1) == video_id else (
-                "page-frame" if guid in started else "background-candidate" if guid in background_downloads else "unattributed")
+                unattributed.add(guid)
+                association = "unattributed"
             log(f"      [插件核对] video={video_id} stage=cdp-start association={association}")
 
         def on_progress(event):
             guid = event.get("guid")
-            if guid in started or guid in background_downloads:
+            if guid in candidates:
                 state = event.get("state")
-                if state in terminal_states and progress.get(guid, {}).get("state") != state:
+                if state in {"completed", "canceled"} and progress.get(guid, {}).get("state") != state:
                     log(f"      [插件核对] video={video_id} stage=cdp-progress state={state}")
                 progress[guid] = event
 
-        def verify_file(path):
-            log(f"      [插件核对] video={video_id} stage=preview-start")
-            try:
-                return verify_background(path)
-            except (subprocess.SubprocessError, PWError, KeyError, TypeError, ValueError, OSError) as exc:
-                reason = type(exc).__name__
-                if isinstance(exc, PWError):
-                    if "Preview seek timed out" in str(exc):
-                        reason = "player-seek-timeout"
-                    elif "Preview changed" in str(exc):
-                        reason = "player-source-changed-or-error"
-                log(f"      [插件核对] video={video_id} stage=preview-error reason={reason}")
-                raise ValueError("下载无法和当前卡片的预览核对，文件待核对") from exc
+        def check_candidate():
+            check_risk(page)
+            if page.url != origin_page:
+                raise PluginDownloadError("download-page-changed")
+            files = new_files()
+            if len(set(candidates) | unattributed | {path.name for path in files}) > 1:
+                raise PluginDownloadError("download-multiple-candidates")
+            if unattributed:
+                raise PluginDownloadError("download-unattributed")
+            return files
+
+        def file_signature(path, received):
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise PluginDownloadError("download-file-not-regular")
+            if not 0 < info.st_size <= self.maximum_bytes:
+                raise PluginDownloadError("download-file-size-invalid")
+            if info.st_size != received:
+                raise PluginDownloadError("download-file-size-mismatch")
+            return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
 
         self.capture = (on_start, on_progress)
-        archived = False
         try:
             log(f"      [插件核对] video={video_id} stage=before-click")
             activate()
             deadline = time.monotonic() + self.timeout
-            last_completed = None
-            candidate_seen = None
+            seen = None
             while time.monotonic() < deadline:
-                check_risk(page)
-                if page.url != origin_page or len(started) + len(background_downloads) > 1:
-                    raise ValueError("页面已切换或同一次点击触发多个下载，未归档")
-                files = new_files()
-                if len(files) > 1 or (files and started and files[0].name not in started):
-                    raise ValueError("同一次点击观察到多个下载，未归档")
-                if started:
-                    guid, name = next(iter(started.items()))
-                    matched_id = self.filename_pattern.fullmatch(name)
-                    if matched_id is not None and matched_id.group(1) != video_id:
-                        raise ValueError("下载文件名包含其他视频 ID，未归档")
-                    if matched_id is None and name.casefold() != "download.mp4":
-                        raise ValueError("下载不是可识别的视频 MP4，未归档")
+                files = check_candidate()
+                if candidates:
+                    guid, matched_id = next(iter(candidates.items()))
+                    if matched_id is not None and matched_id != video_id:
+                        raise PluginDownloadError("download-file-id-mismatch")
                     event = progress.get(guid, {})
                     received = event.get("receivedBytes", 0)
-                    if event.get("state") == "canceled" or received > self.maximum_bytes:
-                        raise ValueError("视频下载取消或超过 250MB，未归档")
-                    if event.get("state") == "completed":
-                        if last_completed is None:
-                            last_completed = time.monotonic()
-                        path = self.inbox / guid
-                        if time.monotonic() - last_completed >= 0.3 and path in files and path.is_file() and not path.is_symlink():
-                            if not 0 < path.stat().st_size == received <= self.maximum_bytes:
-                                raise ValueError("下载文件大小与浏览器记录不一致，未归档")
-                            if matched_id is None and self.requires_preview:
-                                if verify_background is None or not verify_file(path):
-                                    raise ValueError("下载文件名无视频 ID，且无法确认与当前卡片一致，未归档")
-                                check_risk(page)
-                                if page.url != origin_page or new_files() != [path] or len(started) != 1:
-                                    raise ValueError("核对时页面或候选下载已变化，未归档")
+                    if event.get("state") == "canceled":
+                        raise PluginDownloadError("download-canceled")
+                    if received > self.maximum_bytes:
+                        raise PluginDownloadError("download-file-size-invalid")
+                    path = self.inbox / guid
+                    if event.get("state") == "completed" and path in files:
+                        signature = file_signature(path, received)
+                        if seen is None or seen[0] != signature:
+                            seen = (signature, time.monotonic())
+                        elif time.monotonic() - seen[1] >= self.download_stable_seconds:
+                            log(f"      [插件核对] video={video_id} stage=verify-start phase=post-download")
+                            self.verify_downloaded_video(path, evidence)
+                            # Pump browser events after FFmpeg returns, before publishing the file.
+                            confirmed_files = check_candidate()
+                            try:
+                                final_signature = file_signature(path, received)
+                            except (PluginDownloadError, FileNotFoundError):
+                                raise PluginDownloadError("download-evidence-changed") from None
+                            if (confirmed_files != {path} or candidates != {guid: matched_id} or
+                                    progress.get(guid) != event or final_signature != signature):
+                                raise PluginDownloadError("download-evidence-changed")
+                            log(f"      [插件核对] video={video_id} stage=preview-verified samples={len(evidence.frames)}")
                             path.replace(target)
-                            archived = True
+                            log(f"      [插件下载] video={video_id} stage=archived")
                             return
-                elif verify_background is not None and files and not other_downloads:
-                    path = files[0]
-                    event = progress.get(path.name, {})
-                    if background_downloads:
-                        if path.name not in background_downloads:
-                            raise ValueError("后台下载事件与落盘文件不一致，未归档")
-                        if event.get("state") == "canceled" or event.get("receivedBytes", 0) > self.maximum_bytes:
-                            raise ValueError("视频下载取消或超过 250MB，未归档")
-                        if event.get("state") != "completed":
-                            page.wait_for_timeout(100)
-                            continue
-                    if path.is_symlink() or not path.is_file():
-                        raise ValueError("后台下载不是普通文件，未归档")
-                    stat = path.stat()
-                    if not 0 < stat.st_size <= self.maximum_bytes:
-                        raise ValueError("后台下载文件大小无效，未归档")
-                    if background_downloads and stat.st_size != event.get("receivedBytes"):
-                        raise ValueError("下载文件大小与浏览器记录不一致，未归档")
-                    signature = (path, stat.st_size, stat.st_mtime_ns)
-                    if candidate_seen is None or candidate_seen[0] != signature:
-                        candidate_seen = (signature, time.monotonic())
-                    elif time.monotonic() - candidate_seen[1] >= 0.75:
-                        matched = verify_file(path)
-                        check_risk(page)
-                        current = path.stat()
-                        # A late event must not change the evidence accepted before preview verification.
-                        event_unchanged = background_downloads == ({path.name} if event else set()) and \
-                            progress.get(path.name, {}) == event
-                        if not matched or page.url != origin_page or new_files() != [path] or started or other_downloads or \
-                                not event_unchanged or path.is_symlink() or (current.st_size, current.st_mtime_ns) != signature[1:]:
-                            raise ValueError("后台下载与当前卡片的归属证据不足，文件待核对")
-                        path.replace(target)
-                        archived = True
-                        log(f"      [插件下载] {video_id} 已用卡片预览的多个画面确认后台下载归属")
-                        return
                 page.wait_for_timeout(100)
+            files = check_candidate()
             completed = sum(event.get("state") == "completed" for event in progress.values())
-            log(f"      [插件核对] video={video_id} stage=download-timeout "
-                f"associated={len(started)} completed={completed} unattributed={len(other_downloads)} files={len(new_files())} "
-                f"background={len(background_downloads)}")
-            raise ValueError("未收到此视频卡片对应的完整 Chrome 下载事件，未归档")
+            reason = "download-event-missing" if not candidates else ("download-file-not-ready" if completed else "download-incomplete")
+            raise PluginDownloadError(reason, candidates=len(candidates), completed=completed, files=len(files))
+        except PluginDownloadError as exc:
+            if not exc.reason.startswith(("preview-", "download-button-")):
+                self.log_failure(video_id, "verify-error" if exc.reason.startswith("verify-") else "download-error", exc)
+            raise
+        except OSError:
+            error = PluginDownloadError("download-file-io-error")
+            self.log_failure(video_id, "download-error", error)
+            raise error from None
         finally:
             self.capture = None
-            if not archived:
-                self.requires_preview = True
 
 
 def collect_video_pages(page, payloads: List[Dict[str, Any]],

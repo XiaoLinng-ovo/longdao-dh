@@ -31,6 +31,11 @@ def located_card(x=0, y=0):
     return card
 
 
+def preview_fixture(video_id):
+    frames = tuple(bytes([value]) * app.PluginVideoDownloads.preview_frame_bytes for value in (0, 64, 128))
+    return app.PreviewEvidence(video_id, "fixture", 5.0, (0.8, 2.35, 3.9), frames)
+
+
 class PluginSelectionTests(unittest.TestCase):
     def test_shared_detail_page_removes_listener_without_closing(self):
         context, page = MagicMock(), MagicMock()
@@ -98,13 +103,14 @@ class PluginSelectionTests(unittest.TestCase):
             target = downloads.verified / f'{SECOND}.mp4'
             old_guid = '00000000-0000-0000-0000-000000000001'
             new_guid = '00000000-0000-0000-0000-000000000002'
-            with patch.object(app, 'check_risk'), patch.object(app, 'log') as log:
-                with self.assertRaisesRegex(ValueError, '完整 Chrome 下载事件'):
+            with patch.object(app, 'check_risk'), patch.object(app, 'log') as log, \
+                    patch.object(downloads, 'verify_downloaded_video') as verify:
+                with self.assertRaisesRegex(ValueError, 'download-incomplete'):
                     downloads.capture_download(page, FIRST, target, lambda: downloads.on_download_start({
-                        'guid': old_guid, 'frameId': 'main', 'suggestedFilename': 'download.mp4'}))
+                        'guid': old_guid, 'frameId': 'main', 'suggestedFilename': 'download.mp4'}), preview_fixture(FIRST))
                 messages = '\n'.join(call.args[0] for call in log.call_args_list)
-                self.assertIn('stage=cdp-start association=page-frame', messages)
-                self.assertIn('stage=download-timeout associated=1 completed=0 unattributed=0 files=0', messages)
+                self.assertIn('stage=cdp-start association=generic-mp4', messages)
+                self.assertIn('stage=download-error reason=download-incomplete candidates=1 completed=0 files=0', messages)
                 downloads.timeout = 1.5
 
                 def activate():
@@ -115,7 +121,9 @@ class PluginSelectionTests(unittest.TestCase):
                                                 'suggestedFilename': f'{SECOND}_title.mp4'})
                     downloads.on_download_progress({'guid': new_guid, 'state': 'completed', 'receivedBytes': 12})
 
-                downloads.capture_download(page, SECOND, target, activate)
+                sample = preview_fixture(SECOND)
+                downloads.capture_download(page, SECOND, target, activate, sample)
+                verify.assert_called_once_with(downloads.inbox / new_guid, sample)
             self.assertEqual(target.read_bytes(), b'second video')
             self.assertTrue((downloads.inbox / old_guid).exists())
             self.assertEqual(downloads.session.on.call_count, 2)
@@ -136,17 +144,19 @@ class PluginSelectionTests(unittest.TestCase):
         other_guid = '11000000-0000-0000-0000-000000000002'
         for outcome, expected in (
             ('match', None),
-            ('wrong-preview', '归属证据不足'),
-            ('no-preview', '完整 Chrome 下载事件'),
-            ('in-progress', '完整 Chrome 下载事件'),
-            ('wrong-size', '下载文件大小'),
-            ('wrong-guid', '后台下载事件与落盘文件不一致'),
-            ('multiple', '多个下载'),
-            ('late-other', '归属证据不足'),
+            ('wrong-preview', 'verify-frame-mismatch'),
+            ('no-preview', 'download-preview-evidence-invalid'),
+            ('no-event', 'download-event-missing'),
+            ('in-progress', 'download-incomplete'),
+            ('wrong-size', 'download-file-size-mismatch'),
+            ('wrong-guid', 'download-multiple-candidates'),
+            ('multiple', 'download-multiple-candidates'),
+            ('late-other', 'download-multiple-candidates'),
+            ('file-changed', 'download-evidence-changed'),
         ):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
                 downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=1 if outcome in {
-                    'match', 'wrong-preview', 'late-other'} else 0.04)
+                    'match', 'wrong-preview', 'late-other', 'file-changed'} else 0.04)
                 page = MagicMock(url='https://example.test/detail')
                 page.context.new_cdp_session.return_value.send.return_value = {'frameTree': {'frame': {'id': 'main'}}}
                 page.wait_for_timeout.side_effect = lambda ms: time.sleep(min(ms / 1000, 0.01))
@@ -155,33 +165,42 @@ class PluginSelectionTests(unittest.TestCase):
                 sample = b'fixture'
 
                 def activate():
+                    path.write_bytes(sample)
+                    if outcome == 'no-event':
+                        return
                     downloads.on_download_start({'guid': guid, 'frameId': 'extension', 'suggestedFilename': 'download.mp4'})
                     if outcome == 'multiple':
                         downloads.on_download_start({'guid': other_guid, 'frameId': 'extension', 'suggestedFilename': 'download.mp4'})
-                    path.write_bytes(sample)
                     downloads.on_download_progress({'guid': guid, 'state': 'inProgress' if outcome == 'in-progress' else 'completed',
                                                     'receivedBytes': len(sample) + (outcome == 'wrong-size')})
 
-                def preview(_):
+                def verify(_, _evidence):
                     if outcome == 'late-other':
                         downloads.on_download_start({'guid': other_guid, 'frameId': 'unrelated', 'suggestedFilename': 'other.mp4'})
-                    return outcome != 'wrong-preview'
+                    if outcome == 'wrong-preview':
+                        raise app.PluginDownloadError('verify-frame-mismatch')
+                    if outcome == 'file-changed':
+                        path.write_bytes(sample + b'changed')
 
-                verify = MagicMock(side_effect=preview)
-                with patch.object(app, 'check_risk'), patch.object(app, 'log'):
+                evidence = preview_fixture(FIRST)
+                activation = MagicMock(side_effect=activate)
+                with patch.object(app, 'check_risk'), patch.object(app, 'log'), \
+                        patch.object(downloads, 'verify_downloaded_video', side_effect=verify) as verification:
                     if expected:
                         with self.assertRaisesRegex(ValueError, expected):
-                            downloads.capture_download(page, FIRST, target, activate, None if outcome == 'no-preview' else verify)
+                            downloads.capture_download(page, FIRST, target, activation, None if outcome == 'no-preview' else evidence)
                         self.assertFalse(target.exists())
-                        self.assertTrue(path.exists())
+                        self.assertEqual(path.exists(), outcome != 'no-preview')
                     else:
-                        downloads.capture_download(page, FIRST, target, activate, verify)
+                        downloads.capture_download(page, FIRST, target, activation, evidence)
                         self.assertEqual(target.read_bytes(), sample)
                         self.assertFalse(path.exists())
-                if outcome in {'match', 'wrong-preview', 'late-other'}:
-                    verify.assert_called_once_with(path)
+                if outcome == 'no-preview':
+                    activation.assert_not_called()
+                if outcome in {'match', 'wrong-preview', 'late-other', 'file-changed'}:
+                    verification.assert_called_once_with(path, evidence)
                 else:
-                    verify.assert_not_called()
+                    verification.assert_not_called()
 
     def test_generic_late_download_requires_preview_after_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,9 +209,10 @@ class PluginSelectionTests(unittest.TestCase):
             page.context.new_cdp_session.return_value.send.return_value = {'frameTree': {'frame': {'id': 'main'}}}
             target = downloads.verified / f'{SECOND}.mp4'
             guid = '00000000-0000-0000-0000-000000000003'
-            with patch.object(app, 'check_risk'):
+            with patch.object(app, 'check_risk'), patch.object(downloads, 'verify_downloaded_video',
+                    side_effect=app.PluginDownloadError('verify-frame-mismatch')) as verify:
                 with self.assertRaises(ValueError):
-                    downloads.capture_download(page, FIRST, target, lambda: None)
+                    downloads.capture_download(page, FIRST, target, lambda: None, preview_fixture(FIRST))
                 downloads.timeout = 1.5
 
                 def activate():
@@ -200,8 +220,9 @@ class PluginSelectionTests(unittest.TestCase):
                     downloads.on_download_start({'guid': guid, 'frameId': 'main', 'suggestedFilename': 'download.mp4'})
                     downloads.on_download_progress({'guid': guid, 'state': 'completed', 'receivedBytes': 4})
 
-                with self.assertRaisesRegex(ValueError, '无法确认'):
-                    downloads.capture_download(page, SECOND, target, activate, lambda _: False)
+                with self.assertRaisesRegex(ValueError, 'verify-frame-mismatch'):
+                    downloads.capture_download(page, SECOND, target, activate, preview_fixture(SECOND))
+                verify.assert_called_once()
             self.assertFalse(target.exists())
 
     def test_duplicate_title_evidence_must_be_unique(self):
@@ -540,7 +561,15 @@ class PluginBrowserTests(unittest.TestCase):
                     with self.subTest(label=label):
                         case_root = root / label
                         case_root.mkdir()
-                        check(browser, case_root)
+                        if label in {"card downloads", "delayed hover popup"}:
+                            # These fixtures exercise button/card binding, not media decoding.
+                            with patch.object(app.PluginVideoDownloads, 'capture_preview_evidence',
+                                    side_effect=lambda _page, _player, vid, _origin: preview_fixture(vid)), \
+                                    patch.object(app.PluginVideoDownloads, 'preview_state', return_value={'duration': 5.0}), \
+                                    patch.object(app.PluginVideoDownloads, 'verify_downloaded_video'):
+                                check(browser, case_root)
+                        else:
+                            check(browser, case_root)
             finally:
                 context.close()
 
@@ -557,6 +586,7 @@ class PluginBrowserTests(unittest.TestCase):
               <style>
                 .card {{ position: relative; height: 100px }}
                 .card button {{ position: absolute; top: 4px; left: 8px; display: none }}
+                .card video {{ position: absolute; width: 8px; height: 8px; top: 50px; left: 16px }}
                 .card:hover button {{ display: inline-block }}
                 .card.delayed:hover button {{ display: none }}
                 .card.delayed.arrow-ready:hover button {{ display: inline-block }}
@@ -566,11 +596,11 @@ class PluginBrowserTests(unittest.TestCase):
               <div class="fixed-bar"></div><div style="height: 740px"></div>
               <section id="rc-tabs-7-panel-content"><div class="aurora-spin-nested-loading"><div><div><div>
                 <div class="card delayed" data-video-id="{SECOND}"
-                  onmouseenter="setTimeout(() => this.classList.add('arrow-ready'), 1800)"><p>Second title</p>
+                  onmouseenter="setTimeout(() => this.classList.add('arrow-ready'), 1800)"><p>Second title</p><video></video>
                   <button onclick="save('{SECOND}')"><i title="下载视频">↓</i></button></div>
-                <div class="card"><p title="Full first title">Full fir…</p>
+                <div class="card"><p title="Full first title">Full fir…</p><video></video>
                   <button aria-label="下载视频" onclick="save('{FIRST}', 'download.mp4')">↓</button><div class="player-overlay"></div></div>
-                <div class="card" data-content-id="{THIRD}"><p>Third title</p>
+                <div class="card" data-content-id="{THIRD}"><p>Third title</p><video></video>
                   <button aria-label="下载视频" onclick="save('7600000000000000004')">↓</button></div>
               </div></div></div></div></section><div style="height: 740px"></div>
               <script>
@@ -648,7 +678,7 @@ class PluginBrowserTests(unittest.TestCase):
                 }}
               </script>""")
             downloads.interaction_grace_ms = 4000
-            with self.assertRaisesRegex(ValueError, "未找到属于目标视频"):
+            with self.assertRaisesRegex(ValueError, "download-button-not-found"):
                 downloads.download(page, FIRST, "Same title", target)
             self.assertEqual(page.evaluate("window.clicks"), [])
             self.assertFalse(target.exists())
@@ -673,17 +703,17 @@ class PluginBrowserTests(unittest.TestCase):
                 a.download = name; a.click();
             }"""
             unrelated_page.set_content("<body></body>")
-            with self.assertRaisesRegex(ValueError, "完整 Chrome 下载事件"):
+            with self.assertRaisesRegex(ValueError, "verify-file-probe-failed"):
                 downloads.capture_download(target_page, THIRD, target,
-                                           lambda: unrelated_page.evaluate(save, "download.mp4"))
+                                           lambda: unrelated_page.evaluate(save, "download.mp4"), preview_fixture(THIRD))
             self.assertFalse(target.exists())
 
             def multiple_downloads():
                 target_page.evaluate(save, "download.mp4")
                 target_page.evaluate(save, f"{THIRD}.mp4")
 
-            with self.assertRaisesRegex(ValueError, "多个下载"):
-                downloads.capture_download(target_page, THIRD, target, multiple_downloads)
+            with self.assertRaisesRegex(ValueError, "download-multiple-candidates"):
+                downloads.capture_download(target_page, THIRD, target, multiple_downloads, preview_fixture(THIRD))
             self.assertFalse(target.exists())
         finally:
             target_page.close()
@@ -691,72 +721,154 @@ class PluginBrowserTests(unittest.TestCase):
             downloads.close()
 
     def check_background_downloads(self, browser, root):
-        # The download inbox is simulated; Chromium plays and seeks real MP4 frames.
-        right, wrong = root / "right.mp4", root / "wrong.mp4"
-        for path, source in ((right, "testsrc2"), (wrong, "smptebars")):
+        right, wrong, short = (root / f"{name}.mp4" for name in ("right", "wrong", "short"))
+        for path, source, seconds in ((right, "testsrc2", "5"), (wrong, "smptebars", "5"), (short, "testsrc2", "4")):
             app.PluginVideoDownloads.media_command("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
-                f"{source}=size=180x320:rate=30", "-t", "5", "-vf", "hue=H=2*PI*t/5",
-                "-c:v", "libx264", "-threads", "1",
-                "-movflags", "+faststart", str(path)])
+                f"{source}=size=180x320:rate=30", "-t", seconds, "-vf", "hue=H=2*PI*t/5",
+                "-c:v", "libx264", "-threads", "1", "-movflags", "+faststart", str(path)])
+        media = {path: base64.b64encode(path.read_bytes()).decode("ascii") for path in (right, wrong, short)}
         context = browser.contexts[0]
         downloads = app.PluginVideoDownloads(browser, root, timeout=3)
+        downloads.preview_ready_seconds = 2.5
+        downloads.preview_seek_seconds = 0.65
+        downloads.download_interval_seconds = 0
+        downloads.interaction_grace_ms = 1800
         stale = downloads.inbox / "11111111-0000-0000-0000-000000000000"
         stale.write_bytes(right.read_bytes())
         target = downloads.verified / f"{THIRD}.mp4"
         try:
-            for attempt, (label, samples, expected) in enumerate((
-                ("same-duration wrong video", [wrong], "归属证据不足"),
-                ("cross-frame wrong preview", [wrong], "归属证据不足"),
-                ("cross-frame matching preview", [right], None),
-                ("ambiguous candidates", [right, right], "多个下载"),
-                ("matching preview", [right], None),
-                ("matching preview without seeked notification", [right], None),
-                ("preview cannot reach target timestamp", [right], "文件待核对"),
-            ), start=1):
+            for label, mode, sample, expected in (
+                ("generic with real CDP events", "delayed", right, None),
+                ("generic extension CDP events", "extension", right, None),
+                ("popup player with real CDP events", "popup", right, None),
+                ("wrong video with matching duration", "delayed", wrong, "verify-frame-mismatch"),
+                ("wrong video with matching ID", "named", wrong, "verify-frame-mismatch"),
+                ("wrong duration", "delayed", short, "verify-duration-mismatch"),
+                ("metadata never arrives", "no-source", None, "preview-metadata-unavailable"),
+                ("actual media error", "bad-source", None, "preview-media-load-error"),
+                ("second seek replaces player", "replace", None, "preview-player-replaced"),
+                ("second seek replaces button", "rebind", None, "download-button-rebound"),
+                ("seek does not reach position", "seek-timeout", None, "preview-seek-timeout"),
+                ("seeked event not delivered", "no-seeked", right, None),
+                ("verification during preview", "risk-preview", None, app.RiskControl),
+                ("verification during download", "risk-download", right, app.RiskControl),
+            ):
                 with self.subTest(label=label):
-                    candidates = [(downloads.inbox / f"11111111-0000-0000-0000-{attempt * 10 + index:012d}", sample)
-                                  for index, sample in enumerate(samples)]
+                    target.unlink(missing_ok=True)
+                    existing = set(downloads.inbox.iterdir())
                     page = context.new_page()
                     try:
-                        video_data = base64.b64encode(right.read_bytes()).decode("ascii")
-                        page.set_content(f'<div id="card"><video src="data:video/mp4;base64,{video_data}" '
-                                         'preload="auto" muted></video></div>')
-                        card = page.locator("#card")
-                        page.wait_for_function("document.querySelector('video').readyState >= 2", timeout=4000)
-                        if label == "matching preview without seeked notification":
-                            page.evaluate("""() => document.addEventListener('seeked',
-                                event => event.stopImmediatePropagation(), true)""")
-                        if label == "preview cannot reach target timestamp":
-                            card.locator("video").evaluate("""v => Object.defineProperty(v, 'currentTime', {
-                                get: () => 0, set: () => v.dispatchEvent(new Event('seeked'))
-                            })""")
-                        target.unlink(missing_ok=True)
+                        url = app.DETAIL_URL.format(pid=PRODUCT['promotion_id'])
+                        page.route(url, lambda route: route.fulfill(content_type='text/html; charset=utf-8', body='<body></body>'))
+                        page.goto(url)
+                        page.set_content(f"""
+                          <style>
+                            .card {{ width: 300px; height: 300px; margin: 80px }}
+                            video {{ display: block; width: 120px; height: 160px }}
+                            .popup {{ position: fixed; z-index: 2 }}
+                            .popup video {{ width: 200px; height: 240px }}
+                            .popup button {{ position: absolute; top: 12px; right: 12px }}
+                          </style>
+                          <section id="rc-tabs-1-panel-content"><div class="aurora-spin-nested-loading"><div><div><div>
+                            <div class="card" data-video-id="{THIRD}">
+                              <video muted preload="auto"></video>
+                              <button aria-label="下载视频">↓</button>
+                            </div>
+                          </div></div></div></div></section>
+                        """)
+                        page.evaluate("""({mode, preview, download, videoId}) => {
+                            window.events = [];
+                            const card = document.querySelector('.card');
+                            const anchor = card.querySelector('video');
+                            let video = anchor, button = card.querySelector('button');
+                            let seeks = 0;
+                            anchor.addEventListener('mouseenter', () => {
+                                window.events.push('hover');
+                                const box = anchor.getBoundingClientRect();
+                                setTimeout(() => {
+                                    if (mode === 'risk-preview') document.body.append('安全验证');
+                                    if (mode === 'risk-preview' || mode === 'no-source') return;
+                                    if (mode === 'popup') {
+                                        const popup = document.createElement('div');
+                                        popup.className = 'popup'; popup.dataset.videoId = videoId;
+                                        popup.style.cssText = `left:${box.left}px;top:${box.top}px`;
+                                        popup.innerHTML = '<video muted preload="auto"></video>';
+                                        video = popup.querySelector('video');
+                                        popup.append(button);
+                                        document.body.append(popup);
+                                    }
+                                    video.addEventListener('loadeddata', () => window.events.push('loaded'), {once: true});
+                                    video.addEventListener('seeking', () => {
+                                        window.events.push('seeking');
+                                        if (++seeks === 2 && mode === 'replace') video.replaceWith(video.cloneNode());
+                                        if (seeks === 2 && mode === 'rebind') button.replaceWith(document.createElement('button'));
+                                    });
+                                    if (mode === 'seek-timeout') Object.defineProperty(video, 'currentTime', {get: () => 0, set: () => {}});
+                                    if (mode === 'no-seeked') document.addEventListener('seeked', event => event.stopImmediatePropagation(), true);
+                                    video.src = 'data:video/mp4;base64,' + (mode === 'bad-source' ? 'AAAA' : preview);
+                                }, 250);
+                            }, {once: true});
+                            if (mode === 'popup') button.style.visibility = 'hidden';
+                            if (mode === 'popup') new MutationObserver(() => {
+                                if (button.closest('.popup')) button.style.visibility = 'visible';
+                            }).observe(document.body, {childList: true, subtree: true});
+                            button.onclick = () => {
+                                window.events.push('click');
+                                window.previewTimeAtClick = video.currentTime;
+                                video.remove();
+                                if (mode === 'risk-download') document.body.append('滑动验证');
+                                if (!download || mode === 'extension') return;
+                                const bytes = Uint8Array.from(atob(download), c => c.charCodeAt(0));
+                                const a = document.createElement('a');
+                                a.href = URL.createObjectURL(new Blob([bytes], {type: 'video/mp4'}));
+                                a.download = mode === 'named' ? videoId + '.mp4' : 'download.mp4';
+                                a.click();
+                            };
+                        }""", {'mode': mode, 'preview': media[right], 'download': media.get(sample), 'videoId': THIRD})
+                        original_activate = downloads.activate_button
 
-                        def activate():
-                            for path, sample in candidates:
-                                path.write_bytes(sample.read_bytes())
-                                if label.startswith("cross-frame"):
-                                    downloads.on_download_start({"guid": path.name, "frameId": "extension",
-                                                                 "suggestedFilename": "download.mp4"})
-                                    downloads.on_download_progress({"guid": path.name, "state": "completed",
-                                                                    "receivedBytes": path.stat().st_size})
+                        def activate(tab, button, confirm, **kwargs):
+                            original_activate(tab, button, confirm, **kwargs)
+                            if mode == 'extension':
+                                self.assertEqual(tab.locator('video').count(), 0)
+                                guid = '22222222-0000-0000-0000-000000000001'
+                                (downloads.inbox / guid).write_bytes(right.read_bytes())
+                                downloads.on_download_start({'guid': guid, 'frameId': 'extension', 'suggestedFilename': 'download.mp4'})
+                                downloads.on_download_progress({'guid': guid, 'state': 'completed', 'receivedBytes': right.stat().st_size})
 
-                        def verify(path):
-                            return downloads.match_card_preview(page, card, path)
-
-                        if expected:
-                            with self.assertRaisesRegex(ValueError, expected):
-                                downloads.capture_download(page, THIRD, target, activate, verify)
-                            self.assertFalse(target.exists())
-                            self.assertTrue(all(path.exists() for path, _ in candidates))
+                        with patch.object(downloads, 'activate_button', side_effect=activate), patch.object(app, 'log') as logger:
+                            if expected is app.RiskControl:
+                                with self.assertRaises(app.RiskControl):
+                                    downloads.download_page(page, [item(THIRD)], {THIRD}, PRODUCT)
+                            elif expected:
+                                with self.assertRaisesRegex(app.PluginDownloadError, expected):
+                                    downloads.download(page, THIRD, 'Title', target)
+                            else:
+                                downloads.download(page, THIRD, 'Title', target)
+                            logs = '\n'.join(call.args[0] for call in logger.call_args_list)
+                        events = page.evaluate('window.events')
+                        self.assertNotIn('base64', logs)
+                        if sample is not None:
+                            self.assertEqual(events[:5], ['hover', 'loaded', 'seeking', 'seeking', 'seeking'])
+                            self.assertEqual(events.count('click'), 1)
+                            self.assertAlmostEqual(page.evaluate('window.previewTimeAtClick'), 0, places=2)
+                            self.assertLess(logs.index('phase=pre-click'), logs.index('stage=preview-ready'))
+                            self.assertLess(logs.index('stage=preview-ready'), logs.index('stage=before-click'))
                         else:
-                            downloads.capture_download(page, THIRD, target, activate, verify)
+                            self.assertNotIn('click', events)
+                            self.assertNotIn('stage=before-click', logs)
+                        self.assertEqual(page.locator('canvas[id^="buyin-preview-check-"]').count(), 0)
+                        if expected:
+                            self.assertFalse(target.exists())
+                            if sample is not None and expected is not app.RiskControl:
+                                new_files = set(downloads.inbox.iterdir()) - existing
+                                self.assertEqual([path.read_bytes() for path in new_files], [sample.read_bytes()])
+                        else:
                             self.assertEqual(target.read_bytes(), right.read_bytes())
-                            self.assertFalse(candidates[0][0].exists())
+                            self.assertEqual(set(downloads.inbox.iterdir()), existing)
+                            self.assertIn('stage=archived', logs)
                         self.assertEqual(stale.read_bytes(), right.read_bytes())
                     finally:
                         page.close()
-                        for path, _ in candidates:
-                            path.unlink(missing_ok=True)
         finally:
             downloads.close()
