@@ -205,6 +205,10 @@ def main():
                     print(json.dumps({"type": "plugin-video-ready", "productId": product_id,
                                       "videoId": video_id}), file=sys.__stdout__, flush=True)
                 downloads.on_verified = on_verified
+                def on_failure(product_id, video_id, code, status):
+                    print(json.dumps({"type": "plugin-video-failed", "productId": product_id,
+                                      "videoId": video_id, "code": code, "status": status}), file=sys.__stdout__, flush=True)
+                downloads.on_failure = on_failure
 
             source.load_category_catalog(page, first, out, industry_id=industry)
             for args in args_by_period.values():

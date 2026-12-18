@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { requireBuyinCategory } from './buyin-categories.js';
 import { commitBuyinProduct, recordSkippedBuyinProduct } from './buyin-product-delivery.js';
 import { archiveCollectedPluginVideos, reconcileCollectedPluginVideos } from './product-video-archive.js';
+import { archiveVideoDiagnostic, collectorVideoDiagnostic, unconfirmedVideoDiagnostic, type PluginVideoDiagnostic } from './buyin-video-diagnostics.js';
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { redactFailureText } from '../infrastructure/task-failure-record.js';
@@ -283,7 +284,7 @@ function runCommand(root: string, config: BuyinCollectionConfig, destination: st
 }
 
 async function executeProductProcess(run: RunRow, executable: string, args: string[], cwd: string, onLog: (log: string) => void,
-  pluginArchive?: { runDirectory: string; userId: string }) {
+  pluginArchive?: { runDirectory: string; userId: string; diagnostics: Map<string, PluginVideoDiagnostic> }) {
   const child = spawn(executable, args, { cwd, shell: false, windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } });
   activeCollectorChildren.set(run.id, child);
   let log = '';
@@ -296,6 +297,14 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
   const queuedUploads: Array<() => Promise<void>> = [];
   let uploadsStopped = false;
   const notifiedVideos = new Set<string>();
+  const videoLimit = run.config.productsPerTarget * run.config.videosPerProduct * run.config.timeRanges.length;
+  const diagnosticKey = (productId: string, videoId: string) => `${productId}/${videoId}`;
+  const rememberFailure = (failure: PluginVideoDiagnostic, fallback = false) => {
+    const key = diagnosticKey(failure.productId, failure.videoId);
+    const diagnostics = pluginArchive!.diagnostics;
+    if (diagnostics.has(key) ? !fallback : diagnostics.size < videoLimit) diagnostics.set(key, failure);
+  };
+  const clearFailure = (productId: string, videoId: string) => pluginArchive!.diagnostics.delete(diagnosticKey(productId, videoId));
   const storageTimeoutMs = pluginUploadTimeoutMs();
   const appendLog = (line: string) => { log = (log + line).slice(-MAX_LOG_LENGTH); };
   const reportPluginReady = (ready?: number) => query(`UPDATE buyin_collection_runs SET import_summary=COALESCE(import_summary,'{}'::jsonb) ||
@@ -316,7 +325,17 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
   const reconcile = () => reconcileCollectedPluginVideos({ ...pluginArchive!, runId: run.id, workspaceId: run.workspaceId,
     concurrency: PLUGIN_UPLOAD_CONCURRENCY, storageTimeoutMs,
     isPaused: async () => Boolean(protocolError) || await isCollectionRunPaused(run.id),
-    onFailure: (productId, videoId, reason) => appendLog(`[插件入库] ${productId}/${videoId}: ${reason}\n`) });
+    onReady: clearFailure,
+    onFailure: (productId, videoId, reason, stage, error) => {
+      if (stage) {
+        rememberFailure(archiveVideoDiagnostic(productId, videoId, stage, error));
+        appendLog(`[插件入库] ${productId}/${videoId}: ${reason}\n`);
+      } else {
+        const archived = notifiedVideos.has(diagnosticKey(productId, videoId));
+        rememberFailure(archived ? archiveVideoDiagnostic(productId, videoId, 'archive-file', { code: 'ENOENT' })
+          : unconfirmedVideoDiagnostic(productId, videoId), true);
+      }
+    } });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const closed = new Promise<number | null>((resolveClose) => {
     child.once('error', (error) => { protocolError = error; });
@@ -348,24 +367,33 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
         await reportPluginReady(ready);
         if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
         child.stdin.write(JSON.stringify({ type: 'plugin-repair-plan', products }) + '\n');
-      } else if (message.type === 'plugin-video-ready' && pluginArchive) {
+      } else if ((message.type === 'plugin-video-ready' || message.type === 'plugin-video-failed') && pluginArchive) {
         const { productId, videoId } = message;
         if (typeof productId !== 'string' || !/^\d{1,25}$/.test(productId) ||
             typeof videoId !== 'string' || !/^\d{10,25}$/.test(videoId)) throw new Error('BUYIN_INVALID_PLUGIN_VIDEO');
-        const key = `${productId}/${videoId}`;
+        const key = diagnosticKey(productId, videoId);
         if (notifiedVideos.has(key)) continue;
-        if (notifiedVideos.size >= run.config.productsPerTarget * run.config.videosPerProduct * run.config.timeRanges.length) {
+        if (message.type === 'plugin-video-failed') {
+          rememberFailure(collectorVideoDiagnostic(productId, videoId, message.code, message.status));
+          continue;
+        }
+        if (notifiedVideos.size >= videoLimit) {
           throw new Error('BUYIN_PLUGIN_VIDEO_LIMIT_EXCEEDED');
         }
         notifiedVideos.add(key);
+        clearFailure(productId, videoId);
         queuedUploads.push(async () => {
           try {
             if (uploadsStopped || protocolError || await isCollectionRunPaused(run.id)) return;
             const pending = await archiveCollectedPluginVideos({ ...pluginArchive, runId: run.id, workspaceId: run.workspaceId,
               productId, videoIds: [videoId], storageTimeoutMs,
-              onFailure: (id, reason) => appendLog(`[插件入库] ${productId}/${id}: ${reason}\n`) });
+              onFailure: (id, reason, stage, error) => {
+                rememberFailure(archiveVideoDiagnostic(productId, id, stage, error));
+                appendLog(`[插件入库] ${productId}/${id}: ${reason}\n`);
+              } });
             if (!pending) await reportPluginReady();
           } catch (error) {
+            rememberFailure(archiveVideoDiagnostic(productId, videoId, 'job', error));
             appendLog(`[插件入库] ${key}: ${error instanceof Error ? error.message : '归档失败'}\n`);
           }
         });
@@ -435,6 +463,7 @@ async function executeBuyinCollectionRunInternal(runId: string) {
   let loginExpired = false;
   let releasePluginBrowser: (() => void) | undefined;
   let collectorLog = '';
+  const pluginDiagnostics = new Map<string, PluginVideoDiagnostic>();
   try {
     requireBuyinCategory(run.config);
     const pluginDownloads = environmentFlag(process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS);
@@ -458,7 +487,7 @@ async function executeBuyinCollectionRunInternal(runId: string) {
     const command = runCommand(root, run.config, destination, shanghaiDate(run.createdAt), pluginEndpoint || login?.endpoint, pluginDownloads);
     const { pluginPending, pluginReady } = await executeProductProcess(run, command.executable, command.args, root,
       snapshot => { collectorLog = snapshot; },
-      archiveUserId ? { runDirectory: destination, userId: archiveUserId } : undefined);
+      archiveUserId ? { runDirectory: destination, userId: archiveUserId, diagnostics: pluginDiagnostics } : undefined);
     if (await isCollectionRunPaused(run.id)) return;
     const finalRun = await getRun(run.id);
     const skipped = Number(finalRun?.importSummary?.skippedCount ?? 0);
@@ -466,9 +495,10 @@ async function executeBuyinCollectionRunInternal(runId: string) {
     const warnings = skipped ? [`已处理完所选商品，${skipped} 个商品数据不完整，尝试三次后已跳过；完整商品已入库。`,
       ...skippedItems.map(item => `商品 ${item.productId} · ${item.timeRange === '3' ? '近7天' : '近30天'}：${item.reason === 'product metrics missing' ? '价格、销量、结算金额及每日数据均未取得' : item.reason}`)] : [];
     if (!pluginDownloads && Number(finalRun?.importSummary?.committedVideos ?? 0) > 0) warnings.unshift('本次仅采集商品和视频资料：未开启 BUYIN_COLLECTOR_PLUGIN_DOWNLOADS，原视频未下载，也未上传入库。');
-    if (pluginPending) warnings.unshift(`${pluginPending} 条商品视频未取得或未完成归档。对应视频资料已保留；请查看插件下载及入库日志。`);
+    if (pluginPending) warnings.unshift(`${pluginPending} 条商品视频的原视频未入库，视频资料已保留。请查看各视频的失败阶段和排查建议。`);
     await updateRun(run.id, { status: warnings.length ? 'partial' : 'succeeded', exitCode: 0, logExcerpt: collectorLog, finished: true,
-      ...(pluginReady !== undefined ? { importSummary: { ...finalRun?.importSummary, pluginReady } } : {}),
+      ...(pluginReady !== undefined ? { importSummary: { ...finalRun?.importSummary, pluginReady,
+        pluginDiagnostics: [...pluginDiagnostics.values()] } } : {}),
       ...(warnings.length ? { errorMessage: warnings.join('\n').slice(0, 4000) } : {}) });
   } catch (error) {
     if (await isCollectionRunPaused(run.id)) return;
@@ -483,6 +513,11 @@ async function executeBuyinCollectionRunInternal(runId: string) {
     if (collectorLog.trim()) {
       await query(`UPDATE buyin_collection_runs SET log_excerpt=$2,updated_at=now()
         WHERE id=$1 AND status='paused' AND error_message IS NULL`, [runId, collectorLog.slice(-MAX_LOG_LENGTH)]);
+    }
+    if (pluginDiagnostics.size) {
+      await query(`UPDATE buyin_collection_runs SET import_summary=COALESCE(import_summary,'{}'::jsonb) ||
+        jsonb_build_object('pluginDiagnostics',$2::jsonb),updated_at=now()
+        WHERE id=$1 AND status='paused'`, [runId, JSON.stringify([...pluginDiagnostics.values()])]);
     }
   }
 }
@@ -549,7 +584,8 @@ export async function resumeBuyinCollectionRun(workspaceId: string, runId: strin
       login.release();
     }
     const updated = await client.query<RunDatabaseRow>(`UPDATE buyin_collection_runs
-      SET status='queued',requested_by=COALESCE($2,requested_by),exit_code=NULL,error_message=NULL,finished_at=NULL,updated_at=now() WHERE id=$1
+      SET status='queued',requested_by=COALESCE($2,requested_by),exit_code=NULL,error_message=NULL,finished_at=NULL,
+        import_summary=import_summary-'pluginDiagnostics',updated_at=now() WHERE id=$1
       RETURNING id, workspace_id AS "workspaceId", requested_by AS "requestedBy", trigger_source AS "triggerSource",
         source_mode AS "sourceMode", connection_id AS "connectionId", authorization_subject_id AS "authorizationSubjectId", status,
         config, output_directory AS "outputDirectory", exit_code AS "exitCode", import_summary AS "importSummary", error_message AS "errorMessage",

@@ -1151,6 +1151,7 @@ class PluginVideoDownloads:
         self.observed_guids = set()
         self.capture = None
         self.on_verified = None
+        self.on_failure = None
         for directory in (self.inbox, self.verified):
             directory.mkdir(exist_ok=True)
             if directory.is_symlink() or directory.resolve().parent != out_dir.resolve():
@@ -1216,14 +1217,23 @@ class PluginVideoDownloads:
     def download_page(self, page, items, wanted_ids, product):
         product_id = str(product.get("product_id") or "")
         promotion_id = str(product.get("promotion_id") or "")
+        def report_identity_failure(code):
+            for item in items:
+                video_id = str(item.get("content_id") or "")
+                if video_id in wanted_ids and re.fullmatch(r"[0-9]{10,25}", video_id):
+                    if not self.verified_file_exists(self.verified / f"{video_id}.mp4"):
+                        self.report_failure(product_id, video_id, code)
+
         if not re.fullmatch(r"[0-9]{1,25}", product_id) or not re.fullmatch(r"[0-9]{1,25}", promotion_id):
             log("      [插件下载] 商品身份不完整，本页只采集元数据")
+            report_identity_failure("product-identity-incomplete")
             return
         expected = urlparse(DETAIL_URL.format(pid=promotion_id))
         actual = urlparse(page.url)
         if (actual.scheme, actual.netloc, actual.path, parse_qs(actual.query).get("id")) != (
                 expected.scheme, expected.netloc, expected.path, [promotion_id]):
             log(f"      [插件下载] {product_id} 商品页面与采集记录不一致，本页只采集元数据")
+            report_identity_failure("product-page-mismatch")
             return
         titles = [str(item.get("content_title") or "").strip() for item in items]
         candidates = []
@@ -1242,6 +1252,7 @@ class PluginVideoDownloads:
                 if any(not value for value in signature) or sum(
                         tuple(entry.get(key) for key in keys) == signature for entry in items) != 1:
                     log(f"      [插件下载] {product_id}/{video_id} 重复标题缺少唯一证据，未点击")
+                    self.report_failure(product_id, video_id, "card-identity-ambiguous")
                     continue
                 evidence = item
             try:
@@ -1251,6 +1262,7 @@ class PluginVideoDownloads:
                     raise ValueError(self.card_match_diagnostic(page, card, video_id, title))
             except (ValueError, PWTimeoutError) as exc:
                 log(f"      [插件下载] {product_id}/{video_id} 无法识别卡片，未点击：{exc}")
+                self.report_failure(product_id, video_id, "card-not-found-or-ambiguous")
                 continue
             candidates.append((box, video_id, title, evidence))
 
@@ -1264,13 +1276,18 @@ class PluginVideoDownloads:
                     self.download(page, video_id, title, target)
             except (OSError, ValueError, PWTimeoutError) as exc:
                 check_risk(page)
-                reason = exc.reason if isinstance(exc, PluginDownloadError) else type(exc).__name__
+                reason = exc.reason if isinstance(exc, PluginDownloadError) else "plugin-operation-unconfirmed"
                 log(f"      [插件下载] {product_id}/{video_id} 未取得可归档文件 reason={reason}")
+                self.report_failure(product_id, video_id, reason, **(exc.status if isinstance(exc, PluginDownloadError) else {}))
             else:
                 log(f"      [插件下载] {product_id}/{video_id} 已按卡片和下载事件核对")
                 if self.on_verified is not None:
                     self.on_verified(product_id, video_id)
                 self.wait_with_risk_checks(page, self.download_interval_seconds)
+
+    def report_failure(self, product_id, video_id, code, **status):
+        if self.on_failure is not None and re.fullmatch(r"[0-9]{1,25}", product_id) and re.fullmatch(r"[0-9]{10,25}", video_id):
+            self.on_failure(product_id, video_id, code, status)
 
     @staticmethod
     def in_visual_order(candidates):
@@ -2041,6 +2058,7 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
     actual_page = snapshot["current"]
     expected = None
     response_items = None
+    remaining = set(wanted)
 
     def on_response(response):
         nonlocal response_items
@@ -2068,14 +2086,14 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
                 continue
             while actual_page != target:
                 if not same_document():
-                    raise ValueError("详情页已切换或刷新")
+                    raise PluginDownloadError("detail-document-changed")
                 step = 1 if target > actual_page else -1
                 number = actual_page + step
                 button = video_page_button(page, "next" if step == 1 else "prev")
                 if button is None or (button.get_attribute("aria-disabled") == "true"
                                       or "pagination-disabled" in (button.get_attribute("class") or "")
                                       or button.locator("button:disabled").count() > 0):
-                    raise ValueError(f"未找到可用的视频第 {number} 页控件")
+                    raise PluginDownloadError("detail-pager-unavailable", pageNumber=number)
                 button.scroll_into_view_if_needed(timeout=10000)
                 human_delay(1.5, 0.4)
                 expected, response_items = number, None
@@ -2084,12 +2102,14 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
                 while response_items is None and time.monotonic() < deadline and same_document():
                     page.wait_for_timeout(200)
                 if not same_document():
-                    raise ValueError("翻页时详情页已切换或刷新")
-                if response_items is None or page_ids(response_items) != page_ids(pages.get(number, [])):
-                    raise ValueError(f"第 {number} 页未返回原先提交的视频清单")
+                    raise PluginDownloadError("detail-document-changed")
+                if response_items is None:
+                    raise PluginDownloadError("detail-page-response-missing", pageNumber=number)
+                if page_ids(response_items) != page_ids(pages.get(number, [])):
+                    raise PluginDownloadError("detail-page-content-changed", pageNumber=number)
                 actual_page, expected = number, None
             if not same_document():
-                raise ValueError("详情页已切换或刷新")
+                raise PluginDownloadError("detail-document-changed")
             if len(pages) > 1:
                 # The response can arrive before the new cards render.
                 deadline = time.monotonic() + args.video_page_timeout
@@ -2097,13 +2117,19 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
                                                        str(item.get("content_title") or "").strip()).count() == 1
                               for item in items if str(item["content_id"]) in ids):
                     if time.monotonic() >= deadline:
-                        raise ValueError(f"第 {target} 页已响应，但目标视频卡片未显示")
+                        raise PluginDownloadError("detail-page-cards-not-visible", pageNumber=target)
                     page.wait_for_timeout(200)
                 if not same_document():
-                    raise ValueError("等待视频卡片时详情页已切换或刷新")
+                    raise PluginDownloadError("detail-document-changed")
             downloads.download_page(page, items, ids, product)
+            remaining.difference_update(ids)
     except (ValueError, PWTimeoutError) as exc:
-        log(f"      [插件翻页] {product['product_id']} 在原详情中停止下载：{exc}")
+        check_risk(page)
+        code = exc.reason if isinstance(exc, PluginDownloadError) else "detail-pagination-unconfirmed"
+        status = exc.status if isinstance(exc, PluginDownloadError) else {}
+        log(f"      [插件翻页] {product['product_id']} 在原详情中停止下载 reason={code}")
+        for video_id in sorted(remaining):
+            downloads.report_failure(str(product['product_id']), video_id, code, **status)
     finally:
         page.remove_listener("response", on_response)
 

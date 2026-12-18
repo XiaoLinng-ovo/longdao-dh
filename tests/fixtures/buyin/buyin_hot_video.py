@@ -100,6 +100,10 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
     with (out / 'repair-attempts.jsonl').open('a', encoding='utf8') as evidence:
         evidence.write(json.dumps({'productId': product_id, 'ids': sorted(wanted)}) + '\n')
     for index, video_id in enumerate(sorted(wanted)):
+        statuses = load_json(out / 'plugin-failures.json') or {}
+        if video_id in statuses:
+            downloads.on_failure(product_id, video_id, statuses[video_id],
+                                 {'readyState': 0, 'source': 'https://example.invalid/?token=not-for-logs'})
         fixture = out / f'sample-{video_id}.mp4'
         if not fixture.is_file():
             fixture = out / 'sample.mp4'

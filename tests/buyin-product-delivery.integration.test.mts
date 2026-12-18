@@ -331,6 +331,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         const result = await readRun(id);
         assert.equal(result.status, 'succeeded', JSON.stringify(result));
         assert.equal(result.import_summary.pluginReady, 2, 'both products can use the same source video ID');
+        assert.deepEqual(result.import_summary.pluginDiagnostics, []);
         const downloads = (await readFile(join(out, 'repair-attempts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
         assert.deepEqual(downloads, [{ productId: '1', ids: ['7690847101840456063'] }],
           'the same source video shared by both ranking periods is downloaded once');
@@ -609,6 +610,8 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.match(partial.log_excerpt, /对象存储上传或校验超时（6000ms）/);
         assert.match(partial.log_excerpt, /fixture poster PUT failed/);
         assert.match(partial.log_excerpt, /视频上传校验和不一致/);
+        assert.deepEqual(partial.import_summary.pluginDiagnostics.map((item: {videoId: string; code: string}) => [item.videoId, item.code]),
+          [[corrupt, 'archive-storage-video-read-checksum-mismatch']], 'auto-recovered videos do not keep stale diagnostics');
         assert.equal(attempts.get(slow!), 2);
         assert.equal(attempts.get(healthy!), 1);
         assert.equal(attempts.get(coverFailure!), 2);
@@ -632,6 +635,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         const resumed = await readRun(id);
         assert.equal(resumed.status, 'succeeded', JSON.stringify(resumed));
         assert.equal(resumed.import_summary.pluginReady, 4);
+        assert.deepEqual(resumed.import_summary.pluginDiagnostics, []);
         assert.deepEqual(videoIds.map(videoId => attempts.get(videoId)), [2, 1, 2, 4]);
         assert.equal(await receiptCount(id), 1);
         assert.equal(objects.size, 8);
@@ -684,6 +688,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       await writeFile(join(out, 'index.json'), JSON.stringify(Object.fromEntries(config.timeRanges.map(period => [period, selected]))));
       await writeFile(join(out, 'committed.json'), JSON.stringify([productId]));
       await writeFile(join(out, 'repair-attempts-only'), '');
+      await writeFile(join(out, 'plugin-failures.json'), JSON.stringify({ [missingId]: 'preview-metadata-unavailable' }));
       await query("UPDATE buyin_collection_runs SET status='paused',output_directory=$2 WHERE id=$1", [id, out]);
       const actorId = randomUUID();
       await query('INSERT INTO users(id,email,display_name,password_hash) VALUES($1,$2,$3,$4)', [actorId, actorId + '@test.invalid', 'Plugin operator', 'test']);
@@ -699,6 +704,13 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.equal(result.import_summary.pluginReady, 1);
         assert.match(result.error_message, /2 条商品视频/);
         assert.match(result.log_excerpt, /Fixture storage access denied/);
+        const diagnostics = result.import_summary.pluginDiagnostics;
+        assert.equal(diagnostics.length, 2);
+        assert.equal(diagnostics.find((item: {videoId: string}) => item.videoId === unavailableId)?.code, 'archive-storage-existing-failed');
+        const preview = diagnostics.find((item: {videoId: string}) => item.videoId === missingId);
+        assert.equal(preview?.code, 'preview-metadata-unavailable');
+        assert.deepEqual(preview?.evidence, { readyState: 0 });
+        assert.doesNotMatch(JSON.stringify(diagnostics), /not-for-logs/);
         assert.deepEqual((await query('SELECT * FROM buyin_collection_receipts WHERE run_id=$1', [id]))!.rows, before);
         const attempts = (await readFile(join(out, 'repair-attempts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
         assert.deepEqual(attempts, [{ productId, ids: [missingId] }]);

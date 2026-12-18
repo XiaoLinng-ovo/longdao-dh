@@ -92,6 +92,16 @@ export interface BuyinCollectionConfig {
   refreshList: boolean;
 }
 
+export interface BuyinVideoDiagnostic {
+  productId: string;
+  videoId: string;
+  code: string;
+  stage: string;
+  conclusion: string;
+  check: string;
+  evidence?: Record<string, number>;
+}
+
 export interface BuyinCollectionRun {
   id: string;
   workspaceId: string;
@@ -103,7 +113,7 @@ export interface BuyinCollectionRun {
   status: BuyinCollectionStatus;
   config: BuyinCollectionConfig;
   exitCode: number | null;
-  importSummary: Record<string, unknown> | null;
+  importSummary: (Record<string, unknown> & { pluginDiagnostics?: BuyinVideoDiagnostic[] }) | null;
   errorMessage: string | null;
   startedAt: string | null;
   finishedAt: string | null;

@@ -90,6 +90,8 @@ class PluginSelectionTests(unittest.TestCase):
                                         {FIRST, SECOND, THIRD})
         pager.assert_called_once_with(page, "prev")
         downloads.download_page.assert_not_called()
+        downloads.report_failure.assert_any_call(PRODUCT['product_id'], FIRST, 'detail-page-content-changed', pageNumber=1)
+        self.assertEqual(downloads.report_failure.call_count, 3)
         page.goto.assert_not_called()
         page.reload.assert_not_called()
         self.assertEqual(page.on.call_count, 1)
@@ -239,9 +241,11 @@ class PluginSelectionTests(unittest.TestCase):
                 self.assertEqual(download.call_count, 1)
                 self.assertEqual(download.call_args.kwargs['evidence'], first)
                 download.reset_mock()
+                downloads.on_failure = MagicMock()
                 second['format_sales'] = first['format_sales']
                 downloads.download_page(page, [first, second], {FIRST}, PRODUCT)
                 download.assert_not_called()
+                downloads.on_failure.assert_called_once_with(PRODUCT['product_id'], FIRST, 'card-identity-ambiguous', {})
 
     def test_tab_click_requires_selected_state(self):
         page = MagicMock()

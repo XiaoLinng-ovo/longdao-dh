@@ -529,7 +529,12 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
       {canViewCollectionState && collectionOverview?.enabled && collectionOverview.canManage && <><button type="button" className="btn outline" onClick={toggleDailyCollection} disabled={collectionLoading || collectionBlocked || (!collectionOverview.schedule?.enabled && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1' && collectionOverview.schedule?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.schedule">{collectionOverview.schedule?.enabled ? '关闭每日采集' : '开启每日采集'}</button><button type="button" className="btn outline" onClick={pauseCollection} disabled={collectionLoading || !collectionPausable} data-testid="buyin.collection.pause">{collectionPaused ? '已暂停' : '暂停采集'}</button>{collectionPaused && <button type="button" className="btn outline" disabled={collectionLoading} onClick={endCollection}>结束任务</button>}<button type="button" className="btn primary" onClick={startCollection} disabled={collectionLoading || collectionActive || (collectionPaused && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.start">{collectionActive ? '采集中' : collectionPaused ? '继续采集' : '立即采集'}</button></>}
     </BuyinCollectionToolbar>}
     {canViewCollectionState && collectionError && <BuyinCollectionNotice title="采集操作未完成" message={collectionError} />}
-    {canViewCollectionState && !collectionError && collectionOverview?.latestRun?.errorMessage && ['paused', 'failed', 'partial'].includes(collectionOverview.latestRun.status) && <BuyinCollectionNotice title={collectionPaused ? '采集已暂停，请查看错误详情后继续' : collectionOverview.latestRun.status === 'partial' ? '部分商品未完成采集' : '最近一次采集未完成'} message={collectionOverview.latestRun.errorMessage} />}
+    {canViewCollectionState && !collectionError && collectionOverview?.latestRun &&
+      (collectionOverview.latestRun.errorMessage || !!collectionOverview.latestRun.importSummary?.pluginDiagnostics?.length) &&
+      ['paused', 'failed', 'partial'].includes(collectionOverview.latestRun.status) && <BuyinCollectionNotice
+        key={collectionOverview.latestRun.id}
+        title={collectionPaused ? '采集已暂停，请查看错误详情后继续' : collectionOverview.latestRun.status === 'partial' ? '部分采集结果未完成' : '最近一次采集未完成'}
+        message={collectionOverview.latestRun.errorMessage} diagnostics={collectionOverview.latestRun.importSummary?.pluginDiagnostics} />}
     {canManageHistory && <div id={historyPanelId} hidden={!historyOpen}>
       {historyOpen && <BuyinVideoArchivePanel key={`archive-${scope}`} role={auth.session?.role} />}
     </div>}

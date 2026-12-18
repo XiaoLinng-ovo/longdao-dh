@@ -29,6 +29,11 @@
 .buyin-collection-notice summary { cursor: pointer; line-height: 20px; overflow-wrap: anywhere; }
 .buyin-notice-detail-label { display: inline-block; margin-left: 14px; font-size: 11px; color: #7d6258; text-decoration: underline; text-underline-offset: 3px; }
 .buyin-collection-notice pre { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid #efdccc; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.7 ui-monospace, monospace; color: #76584c; }
+.buyin-video-diagnostics { list-style: none; padding: 0; margin: 8px 0 0; color: #374151; overflow-wrap: anywhere; }
+.buyin-video-diagnostics li { border-top: 1px solid #efdccc; padding: 8px 0; }
+.buyin-video-diagnostics p { margin: 4px 0 0; }
+.buyin-diagnostic-pagination { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.buyin-diagnostic-pagination button { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; }
 @media (max-width: 1100px) {
   .buyin-management-row { align-items: flex-start; flex-direction: column; gap: 12px; }
   .buyin-management-heading { flex: none; width: 100%; }
