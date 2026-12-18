@@ -91,13 +91,18 @@ class PluginSelectionTests(unittest.TestCase):
         self.assertEqual(page.on.call_count, 1)
         self.assertEqual(page.remove_listener.call_args, page.on.call_args)
 
-    def test_download_accepts_any_suggested_name_but_requires_a_single_completed_guid(self):
-        for outcome, expected in (
-            ('no-extension', None), ('wrong-name-id', None), ('no-name', None),
-            ('no-event', 'download-event-missing'), ('in-progress', 'download-incomplete'),
-            ('missing-file', 'download-file-not-ready'), ('empty', 'download-file-size-invalid'),
-            ('wrong-guid', 'download-multiple-candidates'), ('multiple', 'download-multiple-candidates'),
-            ('canceled', 'download-canceled'), ('move-failed', 'download-file-io-error'),
+    def test_only_claims_completed_files_with_consistent_identity(self):
+        for outcome, expected, blocked in (
+            ('no-extension', None, False), ('no-name', None, False),
+            ('source-id', None, False), ('source-id-no-event', None, False), ('source-id-start-only', None, False),
+            ('path-only', None, False), ('progress-only', None, False),
+            ('wrong-name-id', 'download-file-id-mismatch', True), ('wrong-path-id', 'download-file-id-mismatch', True),
+            ('no-event', 'download-unattributed', True), ('in-progress', 'download-incomplete', True),
+            ('unmatched-event', 'download-unattributed', True), ('wrong-path', 'download-unattributed', True),
+            ('missing-file', 'download-file-not-ready', True), ('empty', 'download-file-size-invalid', False),
+            ('wrong-guid', 'download-unattributed', True), ('multiple', 'download-multiple-candidates', True),
+            ('partial', 'download-incomplete', True), ('size-mismatch', 'download-file-size-mismatch', False),
+            ('canceled', 'download-canceled', False), ('move-failed', 'download-file-io-error', False),
         ):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
                 downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=0.04)
@@ -106,25 +111,50 @@ class PluginSelectionTests(unittest.TestCase):
                 target = downloads.verified / f'{FIRST}.mp4'
                 guid = '00000000-0000-0000-0000-000000000001'
                 other_guid = '00000000-0000-0000-0000-000000000002'
-                path = downloads.inbox / (other_guid if outcome == 'wrong-guid' else guid)
-                stale = downloads.inbox / '00000000-0000-0000-0000-000000000003'
+                name = {
+                    'no-extension': 'arbitrary-name', 'wrong-guid': other_guid, 'path-only': 'arbitrary-name',
+                    'source-id': f'{FIRST}_title.mp4', 'source-id-no-event': f'{FIRST}_title.mp4',
+                    'source-id-start-only': f'{FIRST}_title.mp4', 'unmatched-event': f'{FIRST}_title.mp4',
+                    'wrong-path-id': f'{SECOND}_title.mp4', 'partial': f'{FIRST}_title.mp4.crdownload',
+                }.get(outcome, guid)
+                stale = downloads.inbox / f'{FIRST}.mp4'
                 stale.write_bytes(b'stale')
                 sample = b'' if outcome == 'empty' else b'fixture'
+                path = None
+                no_file = outcome in ('missing-file', 'canceled')
 
                 def activate(arm):
+                    nonlocal path
                     arm()
-                    if outcome != 'missing-file':
+                    settings = downloads.session.send.call_args.args[1]
+                    self.assertEqual(settings['behavior'], 'allow')
+                    path = Path(settings['downloadPath']) / name
+                    self.assertEqual(path.parent.parent, downloads.inbox)
+                    if not no_file:
                         path.write_bytes(sample)
-                    if outcome == 'no-event':
+                    if outcome in ('no-event', 'source-id-no-event'):
                         return
                     event = {'guid': guid, 'frameId': 'extension'}
-                    if outcome != 'no-name':
-                        event['suggestedFilename'] = f'{SECOND}.mp4' if outcome == 'wrong-name-id' else 'some name'
-                    downloads.on_download_start(event)
+                    if outcome not in ('no-name', 'path-only'):
+                        event['suggestedFilename'] = {
+                            'wrong-name-id': f'{SECOND}.mp4', 'unmatched-event': 'some-other-file.mp4',
+                            'wrong-path-id': f'{FIRST}_title.mp4',
+                        }.get(outcome, name)
+                    if outcome != 'progress-only':
+                        downloads.on_download_start(event)
+                    if outcome == 'source-id-start-only':
+                        return
                     if outcome == 'multiple':
                         downloads.on_download_start({'guid': other_guid})
-                    state = {'in-progress': 'inProgress', 'canceled': 'canceled'}.get(outcome, 'completed')
-                    downloads.on_download_progress({'guid': guid, 'state': state})
+                    state = {'in-progress': 'inProgress', 'partial': 'inProgress', 'canceled': 'canceled'}.get(outcome, 'completed')
+                    progress = {'guid': guid, 'state': state}
+                    if outcome in ('path-only', 'progress-only'):
+                        progress['filePath'] = str(path)
+                    if outcome == 'wrong-path':
+                        progress['filePath'] = str(stale)
+                    if outcome == 'size-mismatch':
+                        progress['receivedBytes'] = len(sample) + 1
+                    downloads.on_download_progress(progress)
                     if outcome == 'move-failed':
                         target.mkdir()
 
@@ -133,14 +163,75 @@ class PluginSelectionTests(unittest.TestCase):
                         with self.assertRaisesRegex(app.PluginDownloadError, expected):
                             downloads.capture_download(page, FIRST, target, activate)
                         self.assertFalse(target.is_file())
-                        self.assertTrue(downloads.clicks_blocked)
-                        self.assertEqual(path.exists(), outcome != 'missing-file')
+                        self.assertEqual(downloads.clicks_blocked, blocked)
+                        self.assertEqual(path.exists(), not no_file)
                     else:
                         downloads.capture_download(page, FIRST, target, activate)
                         self.assertEqual(target.read_bytes(), sample)
                         self.assertFalse(path.exists())
                         self.assertFalse(downloads.clicks_blocked)
                 self.assertEqual(stale.read_bytes(), b'stale')
+
+    def test_a_partial_file_never_claims_and_old_events_do_not_pollute_next_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=0.1)
+            downloads.download_stable_seconds = 0
+            page = MagicMock(url='https://example.test/detail')
+            previous_guid = '00000000-0000-0000-0000-000000000001'
+            downloads.on_download_start({'guid': previous_guid})
+
+            def activate(arm):
+                arm()
+                attempt = Path(downloads.session.send.call_args.args[1]['downloadPath'])
+                final = attempt / f'{FIRST}.mp4'
+                partial = attempt / f'{FIRST}.mp4.crdownload'
+                final.write_bytes(b'first')
+                partial.write_bytes(b'in-progress')
+                downloads.on_download_progress({'guid': previous_guid, 'state': 'completed'})
+                def finish(_):
+                    self.assertFalse(target.exists())
+                    partial.unlink()
+                    page.wait_for_timeout.side_effect = None
+                page.wait_for_timeout.side_effect = finish
+
+            target = downloads.verified / f'{FIRST}.mp4'
+            with patch.object(app, 'check_risk'), patch.object(app, 'log'):
+                downloads.capture_download(page, FIRST, target, activate)
+            self.assertEqual(target.read_bytes(), b'first')
+
+    def test_extension_history_claims_generic_file_without_browser_events(self):
+        for state, second_record, expected in (('complete', False, None),
+                ('in_progress', False, 'download-incomplete'), ('complete', True, 'download-multiple-candidates')):
+            with self.subTest(state=state, second_record=second_record), tempfile.TemporaryDirectory() as tmp:
+                downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=0.05)
+                downloads.download_stable_seconds = 0
+                page = MagicMock(url='https://example.test/detail')
+                worker = MagicMock(url=downloads.plugin_worker_prefix + 'service_worker.js')
+                other_worker = MagicMock(url='chrome-extension://not-the-downloader/service_worker.js')
+                page.context.service_workers = [worker, other_worker]
+                target = downloads.verified / f'{FIRST}.mp4'
+
+                def activate(arm):
+                    arm()
+                    attempt = Path(downloads.session.send.call_args.args[1]['downloadPath'])
+                    path = attempt / 'download.mp4'
+                    path.write_bytes(b'payload')
+                    row = {'id': 101, 'filename': str(path), 'state': state, 'bytesReceived': 7}
+                    rows = [row, {**row, 'id': 100, 'filename': str(downloads.inbox / 'download.mp4')}]
+                    if second_record:
+                        rows.append({**row, 'id': 102, 'filename': str(attempt / 'second.mp4')})
+                    worker.evaluate.return_value = rows
+
+                with patch.object(app, 'check_risk'), patch.object(app, 'log'):
+                    if expected:
+                        with self.assertRaisesRegex(app.PluginDownloadError, expected):
+                            downloads.capture_download(page, FIRST, target, activate)
+                        self.assertTrue(downloads.clicks_blocked)
+                        self.assertFalse(target.exists())
+                    else:
+                        downloads.capture_download(page, FIRST, target, activate)
+                        self.assertEqual(target.read_bytes(), b'payload')
+                other_worker.evaluate.assert_not_called()
 
     def test_timeout_stops_clicks_on_this_page_and_the_next_product(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -507,6 +598,51 @@ class PluginBrowserTests(unittest.TestCase):
                         case_root = root / label
                         case_root.mkdir()
                         check(browser, case_root)
+            finally:
+                context.close()
+
+    def test_chromium_extension_history_without_cdp_download_events(self):
+        with tempfile.TemporaryDirectory() as tmp, app.sync_playwright() as pw:
+            if not Path(pw.chromium.executable_path).is_file():
+                self.skipTest("Install Playwright Chromium to test an unpacked download extension")
+            root = Path(tmp)
+            extension = root / "extension"
+            extension.mkdir()
+            (extension / "manifest.json").write_text(json.dumps({
+                "manifest_version": 3, "name": "Download test fixture", "version": "1.0",
+                "background": {"service_worker": "worker.js"}, "permissions": ["downloads"],
+            }), encoding="utf-8")
+            (extension / "worker.js").write_text("chrome.runtime.onInstalled.addListener(() => {});", encoding="utf-8")
+            profile = root / "profile"
+            context = pw.chromium.launch_persistent_context(str(profile), headless=True,
+                executable_path=pw.chromium.executable_path, args=["--remote-debugging-port=0",
+                    f"--disable-extensions-except={extension}", f"--load-extension={extension}"])
+            try:
+                port = int((profile / "DevToolsActivePort").read_text(encoding="ascii").splitlines()[0])
+                browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+                cdp_context = browser.contexts[0]
+                worker = next((w for w in cdp_context.service_workers if w.url.endswith("/worker.js")), None)
+                if worker is None:
+                    worker = cdp_context.wait_for_event("serviceworker", predicate=lambda w: w.url.endswith("/worker.js"), timeout=5000)
+                page = cdp_context.pages[0]
+                with patch.object(app.PluginVideoDownloads, "plugin_worker_prefix", worker.url.rsplit("/", 1)[0] + "/"), \
+                        patch.object(app.PluginVideoDownloads, "on_download_start"), \
+                        patch.object(app.PluginVideoDownloads, "on_download_progress"), patch.object(app, "log") as log:
+                    downloads = app.PluginVideoDownloads(browser, root, timeout=8)
+                    try:
+                        target = downloads.verified / f"{FIRST}.mp4"
+
+                        def activate(arm):
+                            arm()
+                            worker.evaluate("""() => chrome.downloads.download({
+                                url: 'data:video/mp4,fixture', filename: 'download.mp4', saveAs: false
+                            })""")
+
+                        downloads.capture_download(page, FIRST, target, activate)
+                        self.assertEqual(target.read_bytes(), b"fixture")
+                        self.assertTrue(any("association=plugin-history" in call.args[0] for call in log.call_args_list))
+                    finally:
+                        downloads.close()
             finally:
                 context.close()
 

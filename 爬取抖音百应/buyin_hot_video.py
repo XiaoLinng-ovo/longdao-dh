@@ -54,6 +54,7 @@ import re
 import stat
 import sys
 import time
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
@@ -1208,11 +1209,13 @@ class PluginDownloadError(ValueError):
 
 
 class PluginVideoDownloads:
-    """Bind a card's download to the current page and Chrome's download GUID."""
+    """Serial card downloads, isolated on disk and published by source video ID."""
 
     panel_selector = "[id^='rc-tabs-'][id$='-panel-content']:visible"
     card_selector = "div.aurora-spin-nested-loading > div > div > div > div:visible"
     guid_pattern = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+    filename_id_pattern = re.compile(r"^([0-9]{10,25})(?=$|[_.\- (])")
+    plugin_worker_prefix = "chrome-extension://ppgdlgnehnajbbngnohepfigdmjbdpfb/"
     maximum_bytes = 250 * 1024 * 1024
     download_stable_seconds = 0.75
     interaction_grace_ms = 5000
@@ -1236,12 +1239,16 @@ class PluginVideoDownloads:
         self.session.on("Browser.downloadWillBegin", self.on_download_start)
         self.session.on("Browser.downloadProgress", self.on_download_progress)
         try:
-            self.session.send("Browser.setDownloadBehavior", {
-                "behavior": "allowAndName", "eventsEnabled": True,
-                "downloadPath": str(self.inbox.resolve())})
+            self.set_download_directory(self.inbox)
         except Exception:
             self.session.detach()
             raise
+
+    def set_download_directory(self, directory):
+        # Keep the extension's suggested filename (often videoId_title.mp4).
+        self.session.send("Browser.setDownloadBehavior", {
+            "behavior": "allow", "eventsEnabled": True,
+            "downloadPath": str(directory.resolve())})
 
     def close(self):
         try:
@@ -1259,8 +1266,33 @@ class PluginVideoDownloads:
                 self.capture[0](event)
 
     def on_download_progress(self, event):
+        guid = str(event.get("guid") or "")
+        if self.guid_pattern.fullmatch(guid):
+            self.observed_guids.add(guid.casefold())
         if self.capture is not None:
             self.capture[1](event)
+
+    def plugin_download_records(self, page, directory):
+        # Chrome does not always emit browser CDP events for extension-owned
+        # downloads. Read only this extension's records for this fresh directory.
+        for worker in reversed(page.context.service_workers):
+            if not worker.url.startswith(self.plugin_worker_prefix):
+                continue
+            try:
+                records = worker.evaluate("""async attempt => {
+                    const api = globalThis.chrome?.downloads;
+                    if (!api?.search) return [];
+                    const rows = await Promise.race([api.search({query: [attempt]}),
+                        new Promise(resolve => setTimeout(() => resolve([]), 500))]);
+                    return rows.filter(row => row.byExtensionId === chrome.runtime.id && row.filename)
+                        .map(({id, filename, state, bytesReceived}) => ({id, filename, state, bytesReceived}));
+                }""", directory.name)
+            except PWError:
+                # An idle service worker can restart while being queried.
+                continue
+            return {record['id']: record for record in records
+                    if Path(record['filename']).parent == directory}
+        return {}
 
     @staticmethod
     def wait_with_risk_checks(page, seconds):
@@ -1354,6 +1386,7 @@ class PluginVideoDownloads:
                 self.report_failure(product_id, video_id, "download-session-blocked")
                 continue
             try:
+                log(f"      [插件下载] {product_id}/{video_id} 开始单条下载")
                 if evidence is not None:
                     self.download(page, video_id, title, target, evidence=evidence)
                 else:
@@ -1364,7 +1397,7 @@ class PluginVideoDownloads:
                 log(f"      [插件下载] {product_id}/{video_id} 未取得可归档文件 reason={reason}")
                 self.report_failure(product_id, video_id, reason, **(exc.status if isinstance(exc, PluginDownloadError) else {}))
             else:
-                log(f"      [插件下载] {product_id}/{video_id} 已按卡片和下载事件核对")
+                log(f"      [插件下载] {product_id}/{video_id} 文件已认领，准备入库")
                 if self.on_verified is not None:
                     self.on_verified(product_id, video_id)
                 self.wait_with_risk_checks(page, self.download_interval_seconds)
@@ -1613,30 +1646,45 @@ class PluginVideoDownloads:
             raise PluginDownloadError("download-session-blocked")
         check_risk(page)
         origin_page = page.url
-        candidates, progress = set(), {}
+        candidates, progress = {}, {}
         existing = set()
-        armed = archived = False
+        armed = archived = safe_to_continue = False
+        # A fresh directory per click means old files and Chrome's name-collision
+        # suffixes from earlier products cannot become candidates for this video.
+        if not re.fullmatch(r"[0-9]{10,25}", video_id):
+            raise PluginDownloadError("download-file-id-mismatch")
+        attempt = self.inbox.resolve() / f"{video_id}-{uuid4().hex}"
+        attempt.mkdir()
+
+        def filename_id(name):
+            # The source ID, when present, is a prefix, not a number in the title.
+            if self.guid_pattern.fullmatch(name):
+                return None
+            match = self.filename_id_pattern.match(name)
+            return match.group(1) if match else None
+
+        def assert_name_identity(name):
+            claimed_id = filename_id(name)
+            if claimed_id and claimed_id != video_id:
+                raise PluginDownloadError("download-file-id-mismatch")
+            return claimed_id == video_id
 
         def arm():
             nonlocal armed, existing
-            existing = self.observed_guids | {path.name.casefold() for path in self.inbox.iterdir()}
+            existing = self.observed_guids.copy()
             self.capture = (on_start, on_progress)
             armed = True
 
-        def new_files():
-            return {path for path in self.inbox.iterdir() if self.guid_pattern.fullmatch(path.name)
-                    and path.name.casefold() not in existing}
-
         def on_start(event):
-            guid = event["guid"]
-            if guid.casefold() in existing:
+            guid = event["guid"].casefold()
+            if guid in existing:
                 return
-            candidates.add(guid)
-            log(f"      [插件核对] video={video_id} stage=cdp-start association=guid")
+            candidates[guid] = event
+            log(f"      [插件核对] video={video_id} stage=cdp-start association=attempt")
 
         def on_progress(event):
-            guid = event.get("guid")
-            if guid in candidates:
+            guid = str(event.get("guid") or "").casefold()
+            if self.guid_pattern.fullmatch(guid) and guid not in existing:
                 state = event.get("state")
                 if state in {"completed", "canceled"} and progress.get(guid, {}).get("state") != state:
                     received = event.get('receivedBytes', 0)
@@ -1647,10 +1695,17 @@ class PluginVideoDownloads:
             check_risk(page)
             if page.url != origin_page:
                 raise PluginDownloadError("download-page-changed")
-            files = new_files()
-            if len(candidates | {path.name for path in files}) > 1:
+            files, partial = [], []
+            for path in attempt.iterdir():
+                # Chromium writes these before publishing the completed filename.
+                name = path.name.casefold()
+                if name.endswith((".crdownload", ".part", ".tmp", ".download")) or name.startswith((".org.chromium.", ".com.google.chrome.")):
+                    partial.append(path)
+                else:
+                    files.append(path)
+            if len(set(candidates) | set(progress)) > 1 or len(files) > 1:
                 raise PluginDownloadError("download-multiple-candidates")
-            return files
+            return files, partial
 
         def file_signature(path):
             info = path.lstat()
@@ -1661,32 +1716,106 @@ class PluginVideoDownloads:
             return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
 
         try:
+            self.set_download_directory(attempt)
             log(f"      [插件核对] video={video_id} stage=before-click")
             activate(arm)
+            if not armed:
+                raise PluginDownloadError("download-event-missing")
             deadline = time.monotonic() + self.timeout
             seen = None
+            waiting_for_rename = False
+            plugin_records = {}
+            next_history_check = 0
             while time.monotonic() < deadline:
-                files = check_candidate()
-                if candidates:
-                    guid = next(iter(candidates))
-                    event = progress.get(guid, {})
-                    if event.get("state") == "canceled":
-                        raise PluginDownloadError("download-canceled")
-                    path = self.inbox / guid
-                    if event.get("state") == "completed" and path in files:
-                        signature = file_signature(path)
-                        if seen is None or seen[0] != signature:
-                            seen = (signature, time.monotonic())
+                safe_to_continue = False
+                files, partial = check_candidate()
+                if time.monotonic() >= next_history_check:
+                    plugin_records.update(self.plugin_download_records(page, attempt))
+                    next_history_check = time.monotonic() + 0.3
+                    # Browser events can be dispatched during the history query.
+                    files, partial = check_candidate()
+                if len(plugin_records) > 1:
+                    raise PluginDownloadError("download-multiple-candidates")
+                record = next(iter(plugin_records.values()), {})
+                guid = next(iter(set(candidates) | set(progress)), None)
+                start = candidates.get(guid, {})
+                event = progress.get(guid, {})
+                suggested = start.get("suggestedFilename") or ""
+                suggested_matches_id = assert_name_identity(suggested)
+                state = event.get("state")
+                plugin_state = record.get("state")
+                if state == "canceled" or plugin_state == "interrupted":
+                    safe_to_continue = not files and not partial
+                    raise PluginDownloadError("download-canceled")
+                if len(files) == 1 and not partial:
+                    path = files[0]
+                    named = assert_name_identity(path.name)
+                    reported = event.get("filePath")
+                    reported_path = Path(reported) if isinstance(reported, str) and reported else None
+                    # Browser.filePath is optional; if present, it must identify this file.
+                    if reported_path is not None and reported_path.resolve() != path.resolve():
+                        raise PluginDownloadError("download-unattributed")
+                    guid_named = self.guid_pattern.fullmatch(path.name)
+                    if guid_named and guid is not None and path.name.casefold() != guid:
+                        raise PluginDownloadError("download-unattributed")
+                    if record and Path(record['filename']) != path:
+                        raise PluginDownloadError("download-unattributed")
+                    # Explicit source ID is enough when the final Chrome filename
+                    # is published without a CDP event. Otherwise require a completed
+                    # single download in the isolated folder and a matching filename/path.
+                    path_agrees = (reported_path is not None or
+                        (guid_named and path.name.casefold() == guid) or path.name.casefold() == suggested.casefold() or
+                        (named and (not suggested or suggested_matches_id)))
+                    history_matches = plugin_state == "complete"
+                    event_matches = state == "completed" and path_agrees
+                    name_matches = named and state != "inProgress" and not record and (not guid or path_agrees)
+                    method = None if plugin_state == "in_progress" else (
+                        "plugin-history" if history_matches else "browser-event" if event_matches else
+                        "video-id-filename" if name_matches else None)
+                    if method:
+                        safe_to_continue = history_matches or event_matches
+                        try:
+                            signature = file_signature(path)
+                        except FileNotFoundError:
+                            seen = None
+                            page.wait_for_timeout(100)
+                            continue
+                        received = record.get("bytesReceived") if history_matches else event.get("receivedBytes")
+                        current = (path, signature, method)
+                        if seen is None or seen[0] != current:
+                            seen = (current, time.monotonic())
                         elif time.monotonic() - seen[1] >= self.download_stable_seconds:
-                            path.replace(target)
+                            if safe_to_continue and isinstance(received, (int, float)) and received > 0 and received != signature[0]:
+                                raise PluginDownloadError("download-file-size-mismatch")
+                            try:
+                                path.replace(target)
+                            except PermissionError as exc:
+                                # A Windows scanner can briefly hold a completed file open.
+                                if getattr(exc, 'winerror', None) not in (32, 33):
+                                    raise
+                                waiting_for_rename = True
+                                page.wait_for_timeout(100)
+                                continue
                             archived = True
-                            log(f"      [插件下载] video={video_id} stage=archived bytes={signature[0]}")
+                            log(f"      [插件下载] video={video_id} stage=archived bytes={signature[0]} association={method}")
                             return
+                    else:
+                        seen = None
+                else:
+                    seen = None
                 page.wait_for_timeout(100)
-            files = check_candidate()
-            completed = sum(event.get("state") == "completed" for event in progress.values())
-            reason = "download-event-missing" if not candidates else ("download-file-not-ready" if completed else "download-incomplete")
-            raise PluginDownloadError(reason, candidates=len(candidates), completed=completed, files=len(files))
+            files, partial = check_candidate()
+            completed = int(any(event.get("state") == "completed" for event in progress.values()) or
+                            any(row.get("state") == "complete" for row in plugin_records.values()))
+            if waiting_for_rename and safe_to_continue:
+                reason = "download-file-io-error"
+            elif files and not partial and (completed or not (candidates or progress or plugin_records)):
+                reason = "download-unattributed"
+            else:
+                reason = ("download-file-not-ready" if completed else
+                          "download-incomplete" if candidates or progress or partial or plugin_records
+                          else "download-event-missing")
+            raise PluginDownloadError(reason, candidates=max(len(set(candidates) | set(progress)), len(plugin_records)), completed=completed, files=len(files))
         except PluginDownloadError as exc:
             if not exc.reason.startswith("download-button-"):
                 self.log_failure(video_id, "download-error", exc)
@@ -1699,7 +1828,12 @@ class PluginVideoDownloads:
             self.capture = None
             if armed and not archived:
                 # An extension can start a timed-out download after the next click.
-                self.clicks_blocked = True
+                self.clicks_blocked = not safe_to_continue
+            if archived or not armed:
+                try:
+                    attempt.rmdir()
+                except OSError:
+                    pass
 
 
 def collect_video_pages(page, payloads: List[Dict[str, Any]],
