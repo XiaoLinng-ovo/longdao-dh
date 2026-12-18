@@ -287,7 +287,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.equal(await receiptCount(id), 0);
       } finally { delete process.env.BUYIN_FIXTURE_INCOMPLETE_FIRST; }
     });
-    await t.test('a verified video is uploaded while the next product is still collecting', async (t) => {
+    await t.test('a verified video is bound before the next product commits', async (t) => {
       const id = await makeRun('queued');
       const out = join(directory, workspace, id);
       const actorId = randomUUID();
@@ -343,7 +343,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         delete process.env.BUYIN_COLLECTOR_CDP_URL;
       }
     });
-    await t.test('two uploads run concurrently and finish out of order with intact source bindings', async (t) => {
+    await t.test('a pending upload blocks the next download and pause preserves the completed binding', async (t) => {
       const workspace = randomUUID();
       await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspace, org, 'Distinct video payload tests']);
       const pluginConfig = { ...config, productsPerTarget: 1, videosPerProduct: 2 };
@@ -390,13 +390,6 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       t.mock.method(storage, 'checkObject', async (_bucket: string, key: string) => objects.has(key));
       t.mock.method(storage, 'readObject', async (_bucket: string, key: string) => objects.get(key)!);
       t.mock.method(storage, 'deleteObject', async (_bucket: string, key: string) => objects.delete(key));
-      const waitFor = async (file: string) => {
-        for (let n = 0; n < 120; n++) {
-          if (await access(join(out, file)).then(() => true, () => false)) return;
-          await new Promise(done => setTimeout(done, 50));
-        }
-        assert.fail(`${file} was not written: ${JSON.stringify(await readRun(id))}`);
-      };
       const readMaterials = async () => (await query(`SELECT v.id,v.product_id,v.asset_id,v.metadata,
         p.metadata AS product_metadata,a.object_key,a.checksum AS asset_checksum,a.status AS asset_status,
         a.metadata AS asset_metadata,a.byte_size
@@ -409,9 +402,8 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       process.env.BUYIN_COLLECTOR_CDP_URL = 'http://127.0.0.1:1';
       try {
         activeExecution = executeBuyinCollectionRun(id);
-        await waitFor('second-download-waiting');
         await Promise.race([firstUploadStarted.promise, new Promise<never>((_, reject) => {
-          const timer = setTimeout(() => reject(new Error('first upload did not start before second download')), 6000);
+          const timer = setTimeout(() => reject(new Error('first upload did not start')), 6000);
           firstUploadStarted.promise.finally(() => clearTimeout(timer));
         })]);
         assert.equal(await receiptCount(id), 1);
@@ -435,20 +427,8 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.ok(failures.every(reason => reason === '未找到唯一的原素材记录'));
         assert.equal(videoPuts, 1, 'mismatched notifications never start another upload');
         assert.deepEqual(await readMaterials(), before, 'mismatched notifications preserve the original records');
-        await writeFile(join(out, 'allow-second-download'), '');
-        await waitFor('second-download-verified');
-        for (const videoId of videoIds) {
-          assert.deepEqual(await readFile(join(out, 'plugin-videos', `${videoId}.mp4`)), payloads.get(videoId));
-        }
-        for (let n = 0; n < 120 && (await readRun(id)).import_summary.pluginReady !== 1; n++) {
-          await new Promise(done => setTimeout(done, 50));
-        }
-        const concurrent = await readMaterials();
-        assert.equal(concurrent[0]!.asset_id, null, 'first upload remains blocked');
-        assert.ok(concurrent[1]!.asset_id, 'second upload finishes independently of the first');
-        assert.equal(concurrent[1]!.asset_checksum, checksums.get(videoIds[1]!));
-        assert.equal((await readRun(id)).import_summary.pluginReady, 1, 'only the second video is counted');
-        assert.equal(videoPuts, 2);
+        await assert.rejects(access(join(out, 'second-download-waiting')), { code: 'ENOENT' });
+        assert.equal(videoPuts, 1, 'the collector waits for the first upload acknowledgement');
         const pausing = pauseBuyinCollectionRun(workspace, id);
         for (let n = 0; n < 120 && (await readRun(id)).status !== 'paused'; n++) {
           await new Promise(done => setTimeout(done, 50));
@@ -456,12 +436,12 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.equal((await readRun(id)).status, 'paused');
         finishFirstUpload.resolve();
         await pausing;
-        assert.equal((await readRun(id)).import_summary.pluginReady, 2, 'the in-flight upload is counted after pausing');
+        assert.equal((await readRun(id)).import_summary.pluginReady, 1, 'the in-flight upload is counted after pausing');
         const paused = await readMaterials();
         assert.ok(paused[0]!.asset_id);
         assert.equal(paused[0]!.asset_checksum, checksums.get(videoIds[0]!));
-        assert.equal(paused[1]!.asset_id, concurrent[1]!.asset_id, 'the earlier completed second video retains its asset');
-        assert.equal(videoPuts, 2);
+        assert.equal(paused[1]!.asset_id, null);
+        assert.equal(videoPuts, 1);
         await resumeBuyinCollectionRun(workspace, id, actorId);
         activeExecution = executeBuyinCollectionRun(id);
         await activeExecution;
@@ -469,10 +449,11 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.equal(result.status, 'succeeded', JSON.stringify(result));
         assert.equal(result.import_summary.committedVideos, 2);
         assert.equal(result.import_summary.pluginReady, 2);
-        assert.equal(videoPuts, 2, 'resume reuses both uploaded videos');
+        assert.equal(videoPuts, 2, 'resume reuses the first upload and completes the second');
         assert.deepEqual(uploadedPayloads, videoIds.map(videoId => payloads.get(videoId)), 'upload byte order matches video order');
         assert.equal(await receiptCount(id), 1, 'resume preserves the original product receipt');
         const after = await readMaterials();
+        assert.equal(after[0]!.asset_id, paused[0]!.asset_id);
         assert.equal(after.length, 2, 'duplicate notifications never create extra materials');
         assert.deepEqual(after.map(row => row.id), before.map(row => row.id), 'uploads enrich the original material rows');
         assert.equal(new Set(after.map(row => row.asset_id)).size, 2, 'different videos have different assets');
@@ -499,8 +480,8 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
           assert.deepEqual(row.product_metadata.csvPeriods, before[index]!.product_metadata.csvPeriods);
         }
         const attempts = (await readFile(join(out, 'repair-attempts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-        assert.deepEqual(attempts, [{ productId: '1', ids: videoIds }], 'resume reuses the second local download');
-        t.diagnostic('Second video completed while first upload was blocked; out-of-order completion, pause and resume retained two original materials, two assets and exactly two MP4 PUTs.');
+        assert.deepEqual(attempts, [{ productId: '1', ids: videoIds }, { productId: '1', ids: [videoIds[1]] }],
+          'resume downloads only the video that did not start before pause');
       } finally {
         finishFirstUpload.resolve();
         await writeFile(join(out, 'allow-second-download'), '');
@@ -509,7 +490,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         delete process.env.BUYIN_COLLECTOR_CDP_URL;
       }
     });
-    await t.test('upload slots are bounded and failures are isolated, cleaned up and retried from local files', async (t) => {
+    await t.test('serial uploads isolate failures, clean up and retry from local files', async (t) => {
       const workspace = randomUUID(), id = randomUUID(), actorId = randomUUID();
       const pluginConfig = { ...config, productsPerTarget: 1, videosPerProduct: 4 };
       await query('INSERT INTO workspaces(id,organization_id,name) VALUES($1,$2,$3)', [workspace, org, 'Upload fault tests']);
@@ -592,16 +573,19 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       process.env.BUYIN_COLLECTOR_UPLOAD_TIMEOUT_MS = '6000';
       try {
         activeExecution = executeBuyinCollectionRun(id);
-        await waitUntil('all files staged with both upload slots occupied', async () => Boolean(slowSignal) && attempts.has(healthy!) &&
-          await access(join(out, 'plugin-videos', `${corrupt}.mp4`)).then(() => true, () => false));
-        assert.equal(attempts.size, 2, 'a third upload cannot start with both slots occupied');
+        await waitUntil('first upload started', async () => Boolean(slowSignal));
+        assert.equal(attempts.size, 1);
+        await assert.rejects(access(join(out, 'plugin-videos', `${healthy}.mp4`)), { code: 'ENOENT' });
         const before = await readMaterials();
         assert.equal(before.length, 4);
         assert.ok(before.every(row => row.asset_id === null));
+        await waitUntil('next upload starts after the first times out', async () => attempts.has(healthy!));
+        assert.equal(slowSignal?.aborted, true);
+        assert.equal(attempts.size, 2);
+        await assert.rejects(access(join(out, 'plugin-videos', `${coverFailure}.mp4`)), { code: 'ENOENT' });
         finishHealthy.resolve();
-        await waitUntil('healthy video completed and queued videos started', async () =>
+        await waitUntil('healthy video completed and later videos started', async () =>
           Boolean((await readMaterials())[1]?.asset_id) && attempts.has(coverFailure!) && attempts.has(corrupt!));
-        assert.equal(slowSignal?.aborted, false, 'the other slot kept working while the first PUT was blocked');
         await activeExecution;
         assert.equal(slowSignal?.aborted, true, 'the storage request receives a cancellation signal');
         const partial = await readRun(id);

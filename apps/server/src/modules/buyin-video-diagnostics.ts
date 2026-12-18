@@ -31,6 +31,7 @@ const collectorCodes: Record<string, Guidance> = {
   'download-page-changed': [download, '下载等待期间页面发生跳转。', '检查扩展弹窗、验证提示或其他操作是否切换了页面。'],
   'download-event-missing': [download, '点击后未观察到符合条件的下载事件；不能据此断定没有文件。', '核对扩展是否触发下载、浏览器会话和 CDP 事件。'],
   'download-incomplete': [download, '收到候选下载事件，但未在等待期内确认完成。', '检查服务器网络、浏览器下载状态和资源占用。'],
+  'download-session-blocked': [download, '此前一次下载未能确认，本次任务已停止后续视频点击，以免迟到文件错挂。', '检查前一条失败及浏览器下载状态；确认没有待处理下载后再重试。'],
   'download-canceled': [download, '浏览器报告下载已取消。', '在服务器浏览器查看取消原因，并排查扩展、网络和磁盘。'],
   'download-unattributed': [download, '收到无法归属到本次视频的下载事件。', '核对扩展提供的文件名，排除同一浏览器的其他下载。'],
   'download-multiple-candidates': [download, '一次操作出现多个下载候选，已停止核对。', '核对是否重复触发或有其他并行下载。'],

@@ -27,6 +27,7 @@ const CreationHistoryPage = lazy(() => import('../pages/creation-history/Creatio
 const CampaignPerformancePage = lazy(() => import('../pages/campaign-performance/CampaignPerformancePage').then(module => ({ default: module.CampaignPerformancePage })));
 const WorkflowCenterPage = lazy(() => import('../pages/workflow-center/WorkflowCenterPage').then(module => ({ default: module.WorkflowCenterPage })));
 const TaskDiagnostics = lazy(() => import('../pages/platform-admin/TaskDiagnostics').then(module => ({ default: module.TaskDiagnostics })));
+const ErrorMonitorPage = lazy(() => import('../pages/platform-admin/ErrorMonitorPage').then(module => ({ default: module.ErrorMonitorPage })));
 const ResourceCenterPage = lazy(() => import('../pages/resource-center/ResourceCenterPage').then(module => ({ default: module.ResourceCenterPage })));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage').then(module => ({ default: module.SettingsPage })));
 const SchemaFormTableDemo = lazy(() => import('../pages/settings/SchemaFormTableDemo').then(module => ({ default: module.SchemaFormTableDemo })));
@@ -139,6 +140,7 @@ export function PlatformRouter() {
       <Route path="/generation-tasks" element={<PermissionGate role={role} permission={PERMISSIONS.contentRead}><GenerationTasksPage /></PermissionGate>} />
       <Route path="/workflow-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><WorkflowCenterPage /></PermissionGate>} />
       <Route path="/platform-admin/tasks" element={accountRole === 'platform_admin' ? <TaskDiagnostics /> : <PermissionDeniedPage />} />
+      <Route path="/platform-admin/error-monitor" element={isServerMode && accountRole === 'platform_admin' ? <ErrorMonitorPage /> : <PermissionDeniedPage />} />
       <Route path="/review-center" element={<Navigate to={accountRole === 'platform_admin' ? '/platform-admin/tasks' : '/generation-tasks'} replace />} />
       <Route path="/resource-center" element={<PermissionGate role={role} permission={PERMISSIONS.operationsRead}><ResourceCenterPage /></PermissionGate>} />
       <Route path="/settings/:section?" element={accountRole==='platform_admin'?<SettingsPage role={accountRole} notify={notify} Card={Card} Status={Status} />:<Navigate to="/account" replace/>} />

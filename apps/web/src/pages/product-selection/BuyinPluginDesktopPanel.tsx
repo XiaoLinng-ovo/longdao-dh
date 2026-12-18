@@ -8,13 +8,13 @@ import './buyin-browser-login.css';
 const path = '/api/v1/buyin-plugin-desktop';
 type DesktopLease = { id: string; expiresAt: string };
 
-async function desktopRequest<T>(suffix: string, identity: ReturnType<typeof captureRequestIdentity>['identity'], closing = false): Promise<T> {
+async function desktopRequest<T>(suffix: string, identity: ReturnType<typeof captureRequestIdentity>['identity'], closing = false, body:Record<string,unknown>={}): Promise<T> {
   const response = await fetch(`${path}${suffix}`, {
     method: 'POST', credentials: 'same-origin', keepalive: closing,
     headers: { 'content-type': 'application/json', ...(identity ? {
       'x-expected-user-id': identity.userId, 'x-expected-workspace-id': identity.workspaceId ?? 'none',
     } : {}) },
-    body: '{}', signal: closing ? undefined : AbortSignal.timeout(10_000),
+    body: JSON.stringify(body), signal: closing ? undefined : AbortSignal.timeout(10_000),
   });
   const result = await response.json().catch(() => null) as { data?: T; error?: { message?: string } } | null;
   if (!response.ok || !result?.data) throw new Error(result?.error?.message || '无法连接店透视专用浏览器，请联系运维');
@@ -40,6 +40,17 @@ function DesktopDialog({ onClose }: { onClose(): void }) {
     let lease: DesktopLease | undefined;
     let timer: number | undefined;
     let context: ReturnType<typeof captureRequestIdentity> | undefined;
+    const report=(state:'connected'|'connect-timeout'|'credentials-required')=>{
+      const id=lease?.id;
+      if(!id)return;
+      const frame=canvas.current?.querySelector('canvas');
+      const display=frame?.getBoundingClientRect();
+      const viewport=canvas.current?.getBoundingClientRect();
+      void desktopRequest(`/${id}/diagnostics`,context?.identity,true,{state,
+        framebufferWidth:frame?.width,framebufferHeight:frame?.height,
+        displayWidth:display&&Math.round(display.width),displayHeight:display&&Math.round(display.height),
+        viewportWidth:viewport&&Math.round(viewport.width),viewportHeight:viewport&&Math.round(viewport.height)}).catch(()=>{});
+    };
     const disconnect = () => {
       if (timer !== undefined) window.clearTimeout(timer);
       const active = client;
@@ -71,19 +82,20 @@ function DesktopDialog({ onClose }: { onClose(): void }) {
         const expiresAt = Date.parse(lease.expiresAt);
         const active = client = new RemoteDesktop(canvas.current, url.href);
         active.scaleViewport = true;
-        timer = window.setTimeout(() => fail('未能建立远程画面连接，请重试'), 12_000);
+        timer = window.setTimeout(() => {report('connect-timeout');fail('未能建立远程画面连接，请重试');}, 12_000);
         active.addEventListener('connect', () => {
           if (disposed || client !== active) return;
           window.clearTimeout(timer);
           timer = window.setTimeout(() => fail('远程操作已到期，请重新连接'), Math.max(0, expiresAt - Date.now()));
           setConnected(true);
+          report('connected');
           active.focus();
         });
         active.addEventListener('disconnect', () => {
           if (client === active) fail(Date.now() >= expiresAt - 1000 ? '远程操作已到期，请重新连接' : '专用浏览器连接已断开，请重试');
         });
         active.addEventListener('credentialsrequired', () => {
-          if (client === active) fail('远程显示服务配置不匹配，请联系运维');
+          if (client === active) {report('credentials-required');fail('远程显示服务配置不匹配，请联系运维');}
         });
       } catch (cause) {
         fail(cause instanceof Error && cause.name !== 'TimeoutError' ? cause.message : '店透视远程连接超时，请重试');

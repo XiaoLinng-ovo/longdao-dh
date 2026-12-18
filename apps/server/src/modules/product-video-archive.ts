@@ -130,6 +130,7 @@ type PluginArchiveFailureStage = ArchiveIngestStage | 'archive-file';
 export async function archiveCollectedPluginVideos(options: {
   workspaceId: string; userId: string; runDirectory: string; productId: string; videoIds: string[]; runId?: string;
   storageTimeoutMs?: number;
+  onStage?: (videoId:string, stage:PluginArchiveFailureStage, bytes:number) => void;
   onFailure: (videoId: string, reason: string, stage: PluginArchiveFailureStage, error: unknown) => void;
 }) {
   const ids = [...new Set(options.videoIds)];
@@ -159,8 +160,9 @@ export async function archiveCollectedPluginVideos(options: {
       if (!sourceIdPattern.test(id) || matches.length !== 1) throw new Error('未找到唯一的原素材记录');
       stage = 'archive-file';
       const bytes = await fileBytes(archiveChild(directory, id + '.mp4'));
+      options.onStage?.(id,stage,bytes.length);
       await importArchivedSourceVideo(options.workspaceId, options.userId, matches[0]!.id, bytes, options.storageTimeoutMs,
-        current => { stage = current; });
+        current => { stage = current; options.onStage?.(id,stage,bytes.length); });
     } catch (error) {
       pending++;
       options.onFailure(id, stage === 'archive-file' && (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? '插件已报告核对通过，但 API 未找到归档文件'

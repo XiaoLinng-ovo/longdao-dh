@@ -19,6 +19,7 @@ vi.mock('../features/auth/auth-session', async importOriginal => ({
 vi.mock('../pages/platform-admin/TaskDiagnostics', () => ({
   TaskDiagnostics: () => { reviewPage(); return <h2>管理员任务诊断</h2>; },
 }));
+vi.mock('../pages/platform-admin/ErrorMonitorPage', () => ({ErrorMonitorPage:()=> <h2>错误监控中心</h2>}));
 vi.mock('../pages/generation-tasks/GenerationTasksPage', () => ({GenerationTasksPage: () => <h2>我的生成任务</h2>}));
 
 function openModule(path = '/review-center') {
@@ -59,5 +60,16 @@ describe('任务与成本模块的账号可见性', () => {
     auth.mode = 'server'; auth.role = 'platform_admin'; auth.sessionRole = 'platform_admin'; auth.workspaceId = null;
     openModule('/platform-admin/tasks');
     expect(await screen.findByRole('heading', {name:'管理员任务诊断'})).toBeInTheDocument();
+  });
+  it.each<Role>(['brand_operator','agency_operator','tenant_admin'])('错误监控中心禁止 %s 直接访问', async role=>{
+    auth.mode='server';auth.role='platform_admin';auth.sessionRole=role;
+    openModule('/platform-admin/error-monitor');
+    expect(await screen.findByRole('heading',{name:'暂无访问权限'})).toBeInTheDocument();
+    expect(screen.queryByRole('heading',{name:'错误监控中心'})).not.toBeInTheDocument();
+  });
+  it('平台管理员无工作区也能打开错误监控中心', async()=>{
+    auth.mode='server';auth.sessionRole='platform_admin';auth.workspaceId=null;
+    openModule('/platform-admin/error-monitor');
+    expect(await screen.findByRole('heading',{name:'错误监控中心'})).toBeInTheDocument();
   });
 });

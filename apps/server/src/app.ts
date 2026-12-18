@@ -57,6 +57,8 @@ import type { PaymentService } from './modules/billing/payments.js';
 import { commercialAccessGuard, subscriptionAccessGuard } from './modules/billing/access.js';
 import { createWebOriginPolicy } from './infrastructure/web-origins.js';
 import { registerTaskFailureHttpLogging } from './infrastructure/task-failure-http.js';
+import { registerPlatformMonitorHttp, flushMonitor } from './infrastructure/platform-monitor.js';
+import { registerPlatformMonitorRoutes } from './modules/platform-monitor.js';
 import {registerGenerationAppealRoutes} from './modules/generation-appeals.js';
 import {registerAppealFinanceRoutes} from './modules/appeal-finance.js';
 import {registerAppealAttachmentRoutes} from './modules/appeal-attachments.js';
@@ -70,6 +72,8 @@ export function buildApp({ downloadFissionProductImage, paymentService }: { down
     serializers: { req: privateRequestLog, err: privateErrorLog },
   } });
   registerTaskFailureHttpLogging(app);
+  registerPlatformMonitorHttp(app);
+  app.addHook('onClose', async () => { await flushMonitor(); });
 
   const configuredOrigins = (process.env.WEB_ORIGIN ?? 'http://127.0.0.1:4174')
     .split(',')
@@ -245,6 +249,7 @@ export function buildApp({ downloadFissionProductImage, paymentService }: { down
   void registerOpenApiRoutes(app);
   void registerSettingsRoutes(app);
   void registerPlatformAdminRoutes(app);
+  void registerPlatformMonitorRoutes(app);
 
   return app;
 }

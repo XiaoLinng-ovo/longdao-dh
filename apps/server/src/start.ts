@@ -4,6 +4,8 @@ import { closeDatabase } from './infrastructure/postgres.js';
 import { closeRedis } from './infrastructure/redis.js';
 import { closeQueues } from './infrastructure/jobs/queues.js';
 import { startTaskFailureLogging } from './infrastructure/task-failure-logs.js';
+import { startPlatformMonitoring } from './modules/platform-monitor-runtime.js';
+import { recordMonitor, flushMonitor } from './infrastructure/platform-monitor.js';
 import { createGracefulShutdown } from './infrastructure/graceful-shutdown.js';
 import { assertClosureRecoveryReady } from './infrastructure/account-closure-access.js';
 
@@ -16,6 +18,7 @@ const app = buildApp();
 const port = Number(process.env.RUNTIME_PORT ?? 4000);
 const host = process.env.RUNTIME_HOST ?? '0.0.0.0';
 const stopTaskFailureLogging = startTaskFailureLogging();
+let stopPlatformMonitoring: (()=>Promise<void>) | undefined;
 let lifecycleWork:Promise<unknown>|undefined;
 let lifecycleTimer:NodeJS.Timeout|undefined;
 if(process.env.DATABASE_URL && process.env.ACCOUNT_LIFECYCLE_WORKER_ENABLED!=='false') {
@@ -45,6 +48,7 @@ app.addHook('onClose', async () => {
   if(lifecycleTimer)clearInterval(lifecycleTimer);
   await lifecycleWork;
   await drainWorkers();
+  await stopPlatformMonitoring?.();
   await closeQueues();
   await closeRedis();
   await stopTaskFailureLogging();
@@ -69,6 +73,7 @@ process.on('SIGTERM', () => void shutdown());
 try {
   await ensureLocalObjectStorage();
   await app.listen({ port, host });
+  stopPlatformMonitoring=startPlatformMonitoring();
   if (process.env.DATABASE_URL && process.env.ENABLE_VIDEO_DOWNLOADS !== 'false') {
     const { startVideoDownloadWorker } = await import('./workers/video-downloads.js');
     app.log.info('Starting video download worker');
@@ -81,5 +86,7 @@ try {
   }
 } catch (error) {
   app.log.error(error, 'Server startup failed');
+  recordMonitor({category:'alert',module:'api',stage:'startup',code:'API_STARTUP_FAILED',severity:'error'});
+  await Promise.race([flushMonitor(),new Promise(resolve=>setTimeout(resolve,1500))]);
   process.exit(1);
 }

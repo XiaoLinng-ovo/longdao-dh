@@ -45,3 +45,15 @@ Open the administrator console at `/platform-admin`. Each capability has an inde
 ## Verification
 
 Run `node --env-file=.env --import tsx --test tests/platform-admin.integration.test.mts tests/platform-ai-capabilities.integration.test.mts` from the repository root. The suite uses a disposable PostgreSQL database and a local model stub, not a paid external model.
+
+## Error monitoring center
+
+Platform administrators can open `/platform-admin/error-monitor`. The server also enforces this role on `GET /api/v1/platform/error-monitor`; a tenant administrator or an ordinary workspace member receives `403 PLATFORM_ADMIN_REQUIRED`, even when calling the endpoint directly.
+
+The center combines the structured `platform_monitor_events` journal with the existing `task_failure_logs` journal. It can filter by time range, category, severity, module, error code, task ID, video ID, request ID, and remote-browser session ID. Each entry contains a stage, safe numeric/state evidence, a conclusion, and a bounded troubleshooting suggestion.
+
+The six categories are `api`, `business`, `browser`, `environment`, `file`, and `alert`. The Buyin collector records preview readiness, download events, file verification, media and storage stages, database binding, browser-window metrics, collector exits, remote desktop disconnect reasons, runtime versions, disk space, and CDP health. Secrets, cookies, signed URLs, page content, media URLs, and raw upstream responses are excluded by field allowlists.
+
+Deployments must apply migration `0142_platform_monitoring.sql` before starting the new API image. The API runs an environment sweep every minute while the database is configured. It records startup, dependency recovery, service-unavailable transitions, low collector disk space, task timeouts, and three consecutive failed runs or failed videos within a run. These are in-app alerts, not external notifications. Information events are retained for 7 days; warnings and errors for 30 days. The existing task failure journal keeps its own retention policy.
+
+During a database outage, structured events fall back to a private spool (`PLATFORM_MONITOR_SPOOL_DIR`, 20 MiB target) on the existing API runtime volume and are replayed by ID when the database is available. If disk writes fail, or the queue reaches capacity, check the API container logs. A forced process kill can still lose pending in-memory events. Monitoring does not modify download ownership checks or upload decisions.

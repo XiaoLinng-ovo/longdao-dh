@@ -72,7 +72,7 @@ export function PlatformAdminPage() {
   return <div className="platform-admin-page">
       <OperationProgress active={saveConfigMutation.isPending} title="正在保存平台配置" />
     <div className="page-header">
-      <div><nav aria-label="平台管理"><span aria-current="page">用户与模型</span> · <Link to="/platform-admin/tasks">任务诊断</Link></nav><h2>用户与模型控制台</h2></div>
+      <div><nav aria-label="平台管理"><span aria-current="page">用户与模型</span> · <Link to="/platform-admin/tasks">任务诊断</Link> · <Link to="/platform-admin/error-monitor">错误监控中心</Link></nav><h2>用户与模型控制台</h2></div>
       <button className="btn ghost" type="button" onClick={() => { void usersQuery.refetch(); void configQuery.refetch(); void capabilitiesQuery.refetch(); }} disabled={usersQuery.isFetching || configQuery.isFetching || capabilitiesQuery.isFetching}><RefreshCw size={15} aria-hidden="true" />刷新数据</button>
     </div>
 

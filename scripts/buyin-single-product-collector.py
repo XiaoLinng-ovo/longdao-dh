@@ -10,6 +10,22 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 
+def log_browser_metrics(page, browser, context):
+    try:
+        details = page.evaluate("""() => ({screenWidth: screen.width, screenHeight: screen.height,
+          outerWidth, outerHeight, innerWidth, innerHeight, screenX, screenY, devicePixelRatio,
+          viewportWidth: visualViewport?.width, viewportHeight: visualViewport?.height})""")
+    except Exception:
+        details = {'status': 'failed'}
+    try:
+        attached = browser or context.browser
+        if attached:
+            details['browserVersion'] = attached.version
+    except Exception:
+        pass
+    print('[monitor-browser] ' + json.dumps(details), file=sys.stderr, flush=True)
+
+
 class ProductCollectionIncomplete(RuntimeError):
     def __init__(self, period, reason):
         self.period = period
@@ -29,6 +45,18 @@ def deliver(bundle, outbox, save, incoming=None, outgoing=None):
     ack = json.loads(line)
     if ack.get("type") != "ack" or ack.get("productId") != bundle["productId"]:
         raise RuntimeError("Database did not acknowledge this product")
+
+
+def deliver_plugin_video(product_id, video_id, incoming, outgoing):
+    print(json.dumps({"type": "plugin-video-ready", "productId": product_id, "videoId": video_id}),
+          file=outgoing, flush=True)
+    line = incoming.readline()
+    if not line:
+        raise RuntimeError("Video archive acknowledgement channel closed")
+    ack = json.loads(line)
+    if (ack.get("type") != "plugin-video-ack" or ack.get("productId") != product_id or
+            ack.get("videoId") != video_id or type(ack.get("archived")) is not bool):
+        raise RuntimeError("Server did not acknowledge this video")
 
 
 def collect_sequence(products, completed, collect, commit, checkpoint, skipped=None, skip=None,
@@ -176,6 +204,7 @@ def main():
         args_by_period[period] = source.parse_args(argv)
     first = next(iter(args_by_period.values()))
     with contextlib.redirect_stdout(sys.stderr), source.sync_playwright() as pw:
+        browser = None
         endpoint = cli.cdp_url or source.existing_chrome_endpoint()
         owns_context = not bool(endpoint)
         if endpoint:
@@ -189,6 +218,7 @@ def main():
                 str(source.PROFILE_DIR), channel="chrome", headless=cli.headless,
                 viewport=None, slow_mo=60, args=["--disable-popup-blocking", "--start-maximized", "--remote-debugging-port=0"])
             page = context.pages[0] if context.pages else context.new_page()
+        log_browser_metrics(page, browser, context)
         downloads = None
         detail_sessions = {}
 
@@ -202,8 +232,7 @@ def main():
             if cli.plugin_downloads:
                 downloads = source.PluginVideoDownloads(browser, out)
                 def on_verified(product_id, video_id):
-                    print(json.dumps({"type": "plugin-video-ready", "productId": product_id,
-                                      "videoId": video_id}), file=sys.__stdout__, flush=True)
+                    deliver_plugin_video(product_id, video_id, sys.stdin, sys.__stdout__)
                 downloads.on_verified = on_verified
                 def on_failure(product_id, video_id, code, status):
                     print(json.dumps({"type": "plugin-video-failed", "productId": product_id,
@@ -345,5 +374,8 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as exc:
+        source = sys.modules.get('buyin_source')
+        if isinstance(exc, getattr(source, 'RiskControl', ())):
+            print('BUYIN_VERIFICATION_REQUIRED', file=sys.stderr, flush=True)
         print(str(exc), file=sys.stderr, flush=True)
         sys.exit(2)

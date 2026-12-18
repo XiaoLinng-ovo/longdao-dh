@@ -11,6 +11,8 @@ import { archiveVideoDiagnostic, collectorVideoDiagnostic, unconfirmedVideoDiagn
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../infrastructure/postgres.js';
 import { redactFailureText } from '../infrastructure/task-failure-record.js';
+import { buyinMonitor, parseBuyinMonitorLine } from './buyin-monitor.js';
+import { recordMonitor } from '../infrastructure/platform-monitor.js';
 import { buyinBrowserLogins } from './buyin-browser-login.js';
 import { acquireDedicatedBrowser, dedicatedBrowserBusy, pluginBrowserEndpoint, buyinPluginDownloadsEnabled } from './buyin-plugin-browser.js';
 export { pluginBrowserEndpoint } from './buyin-plugin-browser.js';
@@ -19,8 +21,7 @@ const ACTIVE_STATUSES = ['queued', 'running', 'importing', 'paused'] as const;
 const INTERRUPTED_STATUSES = ['queued', 'running', 'importing'] as const;
 const MAX_LOG_LENGTH = 16_000;
 const DEFAULT_TIMEOUT_MS = 90 * 60_000;
-const PLUGIN_UPLOAD_CONCURRENCY = 2;
-const MAX_PENDING_PLUGIN_UPLOADS = 8;
+const PLUGIN_RECONCILE_CONCURRENCY = 2;
 const activeCollectorChildren = new Map<string, ChildProcess>();
 const activeCollectionExecutions = new Map<string, Promise<void>>();
 const pausedCollectionRuns = new Set<string>();
@@ -293,15 +294,13 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
   let done = false;
   let doneCount = -1;
   let doneSkipped = 0;
-  const activeUploads = new Set<Promise<void>>();
-  const queuedUploads: Array<() => Promise<void>> = [];
-  let uploadsStopped = false;
-  const notifiedVideos = new Set<string>();
+  const notifiedVideos = new Map<string, boolean>();
   const videoLimit = run.config.productsPerTarget * run.config.videosPerProduct * run.config.timeRanges.length;
   const diagnosticKey = (productId: string, videoId: string) => `${productId}/${videoId}`;
   const rememberFailure = (failure: PluginVideoDiagnostic, fallback = false) => {
     const key = diagnosticKey(failure.productId, failure.videoId);
     const diagnostics = pluginArchive!.diagnostics;
+    if (!fallback || !diagnostics.has(key)) buyinMonitor(run.id,{category:failure.code.startsWith('archive-')?'file':'business',severity:'error',code:failure.code,stage:'video-failure',videoId:failure.videoId,message:failure.conclusion,suggestion:failure.check,details:{...failure.evidence,productId:failure.productId}});
     if (diagnostics.has(key) ? !fallback : diagnostics.size < videoLimit) diagnostics.set(key, failure);
   };
   const clearFailure = (productId: string, videoId: string) => pluginArchive!.diagnostics.delete(diagnosticKey(productId, videoId));
@@ -310,22 +309,10 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
   const reportPluginReady = (ready?: number) => query(`UPDATE buyin_collection_runs SET import_summary=COALESCE(import_summary,'{}'::jsonb) ||
     jsonb_build_object('pluginReady',COALESCE($2::int,COALESCE((import_summary->>'pluginReady')::int,0)+1)),
     updated_at=now() WHERE id=$1 AND (status='running' OR ($2::int IS NULL AND status='paused'))`, [run.id, ready ?? null]);
-  const startUploads = () => {
-    while (!uploadsStopped && !protocolError && !pausedCollectionRuns.has(run.id) && activeUploads.size < PLUGIN_UPLOAD_CONCURRENCY && queuedUploads.length) {
-      const task = queuedUploads.shift()!().finally(() => {
-        activeUploads.delete(task);
-        startUploads();
-      });
-      activeUploads.add(task);
-    }
-  };
-  const drainUploads = async () => {
-    while (activeUploads.size) await Promise.all(activeUploads);
-  };
   const reconcile = () => reconcileCollectedPluginVideos({ ...pluginArchive!, runId: run.id, workspaceId: run.workspaceId,
-    concurrency: PLUGIN_UPLOAD_CONCURRENCY, storageTimeoutMs,
+    concurrency: PLUGIN_RECONCILE_CONCURRENCY, storageTimeoutMs,
     isPaused: async () => Boolean(protocolError) || await isCollectionRunPaused(run.id),
-    onReady: clearFailure,
+    onReady: (productId,videoId)=>{clearFailure(productId,videoId);buyinMonitor(run.id,{category:'file',stage:'reconcile',code:'VIDEO_BIND_CONFIRMED',videoId,details:{productId}});},
     onFailure: (productId, videoId, reason, stage, error) => {
       if (stage) {
         rememberFailure(archiveVideoDiagnostic(productId, videoId, stage, error));
@@ -341,7 +328,13 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
     child.once('error', (error) => { protocolError = error; });
     child.once('close', resolveClose);
   });
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => appendLog(chunk));
+  let stderrLine = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    appendLog(chunk);
+    const parts=(stderrLine+chunk).split(/\r?\n/);
+    stderrLine=parts.pop()!.slice(-4096);
+    for(const line of parts){const event=parseBuyinMonitorLine(line);if(event)recordMonitor({...event,taskId:run.id});}
+  });
   child.stdout.on('data', (chunk: Buffer) => {
     for (const byte of chunk) {
       lineBytes = byte === 10 ? 0 : lineBytes + 1;
@@ -349,7 +342,7 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
     }
   });
   child.stdin.on('error', (error) => { protocolError = error; child.kill(); });
-  const timer = setTimeout(() => { protocolError = new Error('BUYIN_COLLECTOR_TIMEOUT'); child.kill(); }, collectorTimeoutMs());
+  const timer = setTimeout(() => { protocolError = new Error('BUYIN_COLLECTOR_TIMEOUT'); buyinMonitor(run.id,{category:'alert',severity:'error',code:'BUYIN_COLLECTOR_TIMEOUT',stage:'collector',details:{timeoutMs:collectorTimeoutMs()}});child.kill(); }, collectorTimeoutMs());
   try {
     for await (const line of lines) {
       if (protocolError) throw protocolError;
@@ -361,7 +354,6 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
         doneSkipped = message.skipped ?? 0;
         if (!Number.isInteger(doneSkipped) || doneSkipped < 0) throw new Error('BUYIN_INVALID_SKIP_COUNT');
       } else if (message.type === 'plugin-repair-plan' && pluginArchive) {
-        await drainUploads();
         const { products, ready } = await reconcile();
         if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
         await reportPluginReady(ready);
@@ -372,45 +364,54 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
         if (typeof productId !== 'string' || !/^\d{1,25}$/.test(productId) ||
             typeof videoId !== 'string' || !/^\d{10,25}$/.test(videoId)) throw new Error('BUYIN_INVALID_PLUGIN_VIDEO');
         const key = diagnosticKey(productId, videoId);
-        if (notifiedVideos.has(key)) continue;
         if (message.type === 'plugin-video-failed') {
-          rememberFailure(collectorVideoDiagnostic(productId, videoId, message.code, message.status));
+          if (!notifiedVideos.has(key)) rememberFailure(collectorVideoDiagnostic(productId, videoId, message.code, message.status));
           continue;
         }
+        const acknowledge = (archived: boolean) => child.stdin.write(JSON.stringify({ type: 'plugin-video-ack', productId, videoId, archived }) + '\n');
+        if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
+        const prior = notifiedVideos.get(key);
+        if (prior !== undefined) { acknowledge(prior); continue; }
         if (notifiedVideos.size >= videoLimit) {
           throw new Error('BUYIN_PLUGIN_VIDEO_LIMIT_EXCEEDED');
         }
-        notifiedVideos.add(key);
+        buyinMonitor(run.id,{category:'file',stage:'verify',code:'VIDEO_READY_FOR_ARCHIVE',videoId,details:{productId}});
         clearFailure(productId, videoId);
-        queuedUploads.push(async () => {
-          try {
-            if (uploadsStopped || protocolError || await isCollectionRunPaused(run.id)) return;
-            const pending = await archiveCollectedPluginVideos({ ...pluginArchive, runId: run.id, workspaceId: run.workspaceId,
-              productId, videoIds: [videoId], storageTimeoutMs,
-              onFailure: (id, reason, stage, error) => {
-                rememberFailure(archiveVideoDiagnostic(productId, id, stage, error));
-                appendLog(`[插件入库] ${productId}/${id}: ${reason}\n`);
-              } });
-            if (!pending) await reportPluginReady();
-          } catch (error) {
-            rememberFailure(archiveVideoDiagnostic(productId, videoId, 'job', error));
-            appendLog(`[插件入库] ${key}: ${error instanceof Error ? error.message : '归档失败'}\n`);
+        let archived = false;
+        try {
+          const pending = await archiveCollectedPluginVideos({ ...pluginArchive, runId: run.id, workspaceId: run.workspaceId,
+            productId, videoIds: [videoId], storageTimeoutMs,
+            onStage: (id,stage,bytes)=>buyinMonitor(run.id,{category:'file',stage,code:stage==='archive-file'?'ARCHIVE_FILE_READ':'VIDEO_INGEST_STAGE',videoId:id,details:{productId,bytes}}),
+            onFailure: (id, reason, stage, error) => {
+              rememberFailure(archiveVideoDiagnostic(productId, id, stage, error));
+              appendLog(`[插件入库] ${productId}/${id}: ${reason}\n`);
+            } });
+          if (!pending) {
+            await reportPluginReady();
+            archived = true;
+            buyinMonitor(run.id,{category:'file',stage:'bind',code:'VIDEO_UPLOAD_AND_BIND_CONFIRMED',videoId,details:{productId}});
           }
-        });
-        startUploads();
-        if (activeUploads.size && activeUploads.size + queuedUploads.length >= MAX_PENDING_PLUGIN_UPLOADS) await Promise.race(activeUploads);
+        } catch (error) {
+          rememberFailure(archiveVideoDiagnostic(productId, videoId, 'job', error));
+          appendLog(`[插件入库] ${key}: ${error instanceof Error ? error.message : '归档失败'}\n`);
+        }
+        notifiedVideos.set(key, archived);
+        if (protocolError) throw protocolError;
+        if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
+        acknowledge(archived);
       } else {
         const receipt = message.type === 'skipped'
           ? await recordSkippedBuyinProduct(run.id, run.workspaceId, run.config, message)
           : await commitBuyinProduct(run.id, run.workspaceId, run.config, message);
+        buyinMonitor(run.id,{category:'business',stage:'product-commit',code:message.type==='skipped'?'PRODUCT_SKIPPED':'PRODUCT_COMMITTED',severity:message.type==='skipped'?'warning':'info',details:{productId:receipt.productId}});
         if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
         child.stdin.write(JSON.stringify({ type: 'ack', productId: receipt.productId }) + '\n');
       }
     }
     const exitCode = await closed;
+    if(exitCode!==0&&!pausedCollectionRuns.has(run.id))buyinMonitor(run.id,{category:'alert',stage:'collector-exit',severity:'error',code:'BUYIN_COLLECTOR_ABNORMAL_EXIT',details:{exitCode}});
     if (protocolError) throw protocolError;
     if (exitCode !== 0 || !done) throw new Error('BUYIN_COLLECTOR_INCOMPLETE: ' + log);
-    await drainUploads();
     const count = await query<{ count: number }>('SELECT count(*)::int AS count FROM buyin_collection_receipts WHERE run_id=$1', [run.id]);
     if (count?.rows[0]?.count !== doneCount) throw new Error('BUYIN_RECEIPT_COUNT_MISMATCH');
     const finalRun = await getRun(run.id);
@@ -420,9 +421,8 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
     const pluginPending = pluginReady === undefined ? 0 : Math.max(0, Number(finalRun?.importSummary?.committedVideos ?? 0) - pluginReady);
     return { pluginPending, pluginReady };
   } catch (error) {
-    uploadsStopped = true;
     child.kill();
-    await Promise.all([closed, drainUploads()]);
+    await closed;
     throw error;
   } finally {
     clearTimeout(timer);
@@ -463,6 +463,7 @@ async function executeBuyinCollectionRunInternal(runId: string) {
   let loginExpired = false;
   let releasePluginBrowser: (() => void) | undefined;
   let collectorLog = '';
+  buyinMonitor(run.id,{category:'business',stage:'run',code:'COLLECTION_STARTED'});
   const pluginDiagnostics = new Map<string, PluginVideoDiagnostic>();
   try {
     requireBuyinCategory(run.config);
@@ -473,6 +474,7 @@ async function executeBuyinCollectionRunInternal(runId: string) {
     }
     const destination = run.outputDirectory ? resolve(run.outputDirectory) : join(collectorRunsRoot(), run.workspaceId, run.id);
     const root = await assertCollectorAvailable(destination);
+    buyinMonitor(run.id,{category:'environment',stage:'output',code:'COLLECTOR_OUTPUT_READY',details:{writable:true,readable:true,pluginDownloads}});
     if (!await updateRun(run.id, { outputDirectory: destination })) return;
     // Plugin downloads belong to the dedicated persistent Chrome, not the temporary headless login driver.
     const pluginEndpoint = pluginDownloads ? pluginBrowserEndpoint() : undefined;
@@ -500,10 +502,16 @@ async function executeBuyinCollectionRunInternal(runId: string) {
       ...(pluginReady !== undefined ? { importSummary: { ...finalRun?.importSummary, pluginReady,
         pluginDiagnostics: [...pluginDiagnostics.values()] } } : {}),
       ...(warnings.length ? { errorMessage: warnings.join('\n').slice(0, 4000) } : {}) });
+    buyinMonitor(run.id,{category:'business',stage:'run',code:warnings.length?'COLLECTION_PARTIAL':'COLLECTION_SUCCEEDED',severity:warnings.length?'warning':'info',details:{count:pluginPending}});
   } catch (error) {
     if (await isCollectionRunPaused(run.id)) return;
     const message = error instanceof Error ? error.message : String(error);
     loginExpired = message.includes('Buyin login required');
+    const verificationRequired=/^BUYIN_VERIFICATION_REQUIRED\s*$/m.test(message);
+    const monitorCode=verificationRequired?'BUYIN_VERIFICATION_REQUIRED':loginExpired?'BUYIN_LOGIN_REQUIRED':
+      message.match(/^BUYIN_[A-Z0-9_]+/)?.[0]??'BUYIN_COLLECTION_PAUSED_ERROR';
+    buyinMonitor(run.id,{category:'business',stage:'run',severity:'error',code:monitorCode,
+      ...(verificationRequired?{suggestion:'采集器已停止。请在专用浏览器手动处理平台验证，确认登录状态后再恢复任务。'}:{})});
     // Keep checkpoints and committed records; retry requires an administrator.
     await updateRun(run.id, { status: 'paused', errorMessage: redactFailureText(message), logExcerpt: collectorLog || redactFailureText(message) });
   } finally {
@@ -714,5 +722,6 @@ export async function recoverInterruptedBuyinCollectionRuns() {
   const result = await query(`UPDATE buyin_collection_runs SET status='paused',
     error_message=COALESCE(error_message,'服务重启，采集任务已暂停。请确认百应登录后继续采集。'),updated_at=now()
     WHERE status = ANY($1::text[]) RETURNING id`, [INTERRUPTED_STATUSES]);
+  for(const row of result?.rows??[])buyinMonitor(row.id,{category:'alert',stage:'recovery',severity:'error',code:'COLLECTION_INTERRUPTED_BY_RESTART'});
   return { recovered: result?.rowCount ?? 0 };
 }

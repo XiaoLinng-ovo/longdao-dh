@@ -4,7 +4,7 @@ import {getPlatformCapabilityConfig} from './ai-providers/platform-config.js';
 
 export async function nativeSchemaReady() {
   if(!isDatabaseConfigured())return false;
-  const row=(await query("SELECT to_regclass('commerce.original_shot_attempts') IS NOT NULL AND to_regclass('commerce.original_shot_retry_plans') IS NOT NULL AND to_regclass('commerce.generation_appeals') IS NOT NULL AND to_regclass('commerce.user_notifications') IS NOT NULL AND to_regclass('commerce.compute_usage_records') IS NOT NULL AND to_regclass('commerce.generation_anomalies') IS NOT NULL AND to_regclass('commerce.native_speech_reviews') IS NOT NULL AND to_regclass('commerce.fission_original_shots') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='commerce' AND table_name='generation_tasks' AND column_name='execution_heartbeat_at') AS ready"))?.rows[0];
+  const row=(await query("SELECT to_regclass('commerce.original_shot_attempts') IS NOT NULL AND to_regclass('commerce.original_shot_retry_plans') IS NOT NULL AND to_regclass('commerce.generation_appeals') IS NOT NULL AND to_regclass('commerce.user_notifications') IS NOT NULL AND to_regclass('commerce.compute_usage_records') IS NOT NULL AND to_regclass('commerce.generation_anomalies') IS NOT NULL AND to_regclass('commerce.native_speech_reviews') IS NOT NULL AND to_regclass('commerce.fission_original_shots') IS NOT NULL AND to_regclass('commerce.platform_monitor_events') IS NOT NULL AND to_regclass('commerce.task_failure_logs') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='commerce' AND table_name='generation_tasks' AND column_name='execution_heartbeat_at') AS ready"))?.rows[0];
   return row?.ready===true;
 }
 

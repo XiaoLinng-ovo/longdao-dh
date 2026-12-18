@@ -63,6 +63,10 @@ export class S3CompatibleStorage implements ObjectStorage {
     return Boolean(process.env.STORAGE_ACCESS_KEY && process.env.STORAGE_SECRET_KEY);
   }
 
+  async probeBucket(): Promise<void> {
+    await this.getClient().send(new HeadBucketCommand({Bucket:this.bucket}),{abortSignal:AbortSignal.timeout(4500)});
+  }
+
   async createUploadUrl(request: AssetUploadRequest): Promise<SignedAssetUrl> {
     const expiresIn = request.expiresInSeconds ?? 900;
     const client = this.getSigningClient();

@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { markMonitorError } from './infrastructure/platform-monitor.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -36,6 +37,7 @@ export function fail(
   message?: string,
 ) {
   reply.code(statusCode);
+  markMonitorError(request, code);
   const response: ApiErrorResponse = {
     data: null,
     error: { code, message: message ?? code },

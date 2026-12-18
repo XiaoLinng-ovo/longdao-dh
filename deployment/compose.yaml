@@ -54,6 +54,9 @@ services:
     <<: *service
     image: ${API_IMAGE:?API image required}
     env_file: api.env
+    environment:
+      APP_RELEASE: ${API_IMAGE:?API image required}
+      PLATFORM_MONITOR_SPOOL_DIR: /app/.local/platform-monitor-spool
     depends_on:
       postgres:
         condition: service_healthy
