@@ -1221,8 +1221,14 @@ class PluginVideoDownloads:
     interaction_grace_ms = 5000
     download_interval_seconds = 10
     final_check_delay_seconds = 30
+    auto_recovery_attempts = 2
+    auto_recovery_reasons = frozenset({
+        "download-event-missing", "plugin-browser-error", "download-canceled",
+        "download-session-rebind-failed",
+    })
 
     def __init__(self, browser, out_dir: Path, timeout: float = 40):
+        self.browser = browser
         self.inbox = out_dir / "plugin-downloads"
         self.verified = out_dir / "plugin-videos"
         self.timeout = timeout
@@ -1231,18 +1237,35 @@ class PluginVideoDownloads:
         self.clicks_blocked = False
         self.on_verified = None
         self.on_failure = None
+        self.bound_page_key = None
+        self.session_generation = 0
         for directory in (self.inbox, self.verified):
             directory.mkdir(exist_ok=True)
             if directory.is_symlink() or directory.resolve().parent != out_dir.resolve():
                 raise RuntimeError("插件下载目录必须位于本次采集目录内")
-        self.session = browser.new_browser_cdp_session()
-        self.session.on("Browser.downloadWillBegin", self.on_download_start)
-        self.session.on("Browser.downloadProgress", self.on_download_progress)
+        self.session = None
         try:
-            self.set_download_directory(self.inbox)
+            self._attach_session(self.inbox)
+        except Exception as exc:
+            raise PluginDownloadError("download-session-rebind-failed") from exc
+
+    def _attach_session(self, directory):
+        session = self.browser.new_browser_cdp_session()
+        session.on("Browser.downloadWillBegin", self.on_download_start)
+        session.on("Browser.downloadProgress", self.on_download_progress)
+        try:
+            session.send("Browser.setDownloadBehavior", {
+                "behavior": "allow", "eventsEnabled": True,
+                "downloadPath": str(directory.resolve())})
         except Exception:
-            self.session.detach()
-            raise
+            try:
+                session.remove_listener("Browser.downloadWillBegin", self.on_download_start)
+                session.remove_listener("Browser.downloadProgress", self.on_download_progress)
+                session.detach()
+            finally:
+                raise
+        self.session = session
+        self.session_generation += 1
 
     def set_download_directory(self, directory):
         # Keep the extension's suggested filename (often videoId_title.mp4).
@@ -1250,7 +1273,56 @@ class PluginVideoDownloads:
             "behavior": "allow", "eventsEnabled": True,
             "downloadPath": str(directory.resolve())})
 
+    def rebind(self, page=None, reason="health-check"):
+        """Recreate the Browser CDP session after a page switch or lost callbacks."""
+        if self.capture is not None:
+            raise PluginDownloadError("download-session-busy")
+        old = self.session
+        if old is not None:
+            try:
+                old.send("Browser.setDownloadBehavior", {"behavior": "default"})
+            except Exception:
+                pass
+            try:
+                old.remove_listener("Browser.downloadWillBegin", self.on_download_start)
+                old.remove_listener("Browser.downloadProgress", self.on_download_progress)
+            except Exception:
+                pass
+            try:
+                old.detach()
+            except Exception:
+                pass
+        try:
+            self._attach_session(self.inbox)
+        except Exception as exc:
+            raise PluginDownloadError("download-session-rebind-failed") from exc
+        self.bound_page_key = self._page_key(page) if page is not None else None
+        log(f"      [插件回调] 已重绑下载回调 generation={self.session_generation} reason={reason}")
+
+    @staticmethod
+    def _page_key(page):
+        return (id(page), getattr(page, "url", ""))
+
+    def ensure_page_binding(self, page):
+        """Probe the session and rebind when the detail page/context changed."""
+        key = self._page_key(page)
+        if self.bound_page_key != key:
+            self.rebind(page, "detail-page-changed")
+            return
+        try:
+            self.session.send("Browser.getVersion")
+        except Exception:
+            self.rebind(page, "cdp-session-unavailable")
+
+    def notify_page_changed(self, page, reason="detail-page-changed"):
+        # An old ambiguous attempt is isolated in its own directory. A new
+        # detail page can therefore safely resume after rebinding callbacks.
+        self.clicks_blocked = False
+        self.rebind(page, reason)
+
     def close(self):
+        if self.session is None:
+            return
         try:
             self.session.send("Browser.setDownloadBehavior", {"behavior": "default"})
         finally:
@@ -1332,6 +1404,7 @@ class PluginVideoDownloads:
                     if not self.verified_file_exists(self.verified / f"{video_id}.mp4"):
                         self.report_failure(product_id, video_id, code)
 
+        self.ensure_page_binding(page)
         if self.clicks_blocked:
             report_identity_failure("download-session-blocked")
             return
@@ -1385,22 +1458,39 @@ class PluginVideoDownloads:
             if self.clicks_blocked:
                 self.report_failure(product_id, video_id, "download-session-blocked")
                 continue
-            try:
-                log(f"      [插件下载] {product_id}/{video_id} 开始单条下载")
-                if evidence is not None:
-                    self.download(page, video_id, title, target, evidence=evidence)
+            recovered = False
+            for attempt in range(self.auto_recovery_attempts + 1):
+                try:
+                    log(f"      [插件下载] {product_id}/{video_id} 开始单条下载 attempt={attempt + 1}")
+                    self.ensure_page_binding(page)
+                    if evidence is not None:
+                        self.download(page, video_id, title, target, evidence=evidence)
+                    else:
+                        self.download(page, video_id, title, target)
+                except (OSError, ValueError, PWTimeoutError) as exc:
+                    check_risk(page)
+                    reason = exc.reason if isinstance(exc, PluginDownloadError) else "plugin-operation-unconfirmed"
+                    status = exc.status if isinstance(exc, PluginDownloadError) else {}
+                    can_retry = (attempt < self.auto_recovery_attempts and
+                                 isinstance(exc, PluginDownloadError) and
+                                 exc.reason in self.auto_recovery_reasons)
+                    if can_retry:
+                        log(f"      [插件回调] {product_id}/{video_id} 检测到 {reason}，自动重绑后重试")
+                        self.clicks_blocked = False
+                        self.rebind(page, f"download-recovery:{reason}")
+                        page.wait_for_timeout(250)
+                        continue
+                    log(f"      [插件下载] {product_id}/{video_id} 未取得可归档文件 reason={reason}")
+                    self.report_failure(product_id, video_id, reason, **status)
+                    break
                 else:
-                    self.download(page, video_id, title, target)
-            except (OSError, ValueError, PWTimeoutError) as exc:
-                check_risk(page)
-                reason = exc.reason if isinstance(exc, PluginDownloadError) else "plugin-operation-unconfirmed"
-                log(f"      [插件下载] {product_id}/{video_id} 未取得可归档文件 reason={reason}")
-                self.report_failure(product_id, video_id, reason, **(exc.status if isinstance(exc, PluginDownloadError) else {}))
-            else:
-                log(f"      [插件下载] {product_id}/{video_id} 文件已认领，准备入库")
-                if self.on_verified is not None:
-                    self.on_verified(product_id, video_id)
-                self.wait_with_risk_checks(page, self.download_interval_seconds)
+                    recovered = attempt > 0
+                    log(f"      [插件下载] {product_id}/{video_id} 文件已认领，准备入库"
+                        f"{('（自动恢复）' if recovered else '')}")
+                    if self.on_verified is not None:
+                        self.on_verified(product_id, video_id)
+                    self.wait_with_risk_checks(page, self.download_interval_seconds)
+                    break
 
     def report_failure(self, product_id, video_id, code, **status):
         if self.on_failure is not None and re.fullmatch(r"[0-9]{1,25}", product_id) and re.fullmatch(r"[0-9]{10,25}", video_id):
@@ -2119,6 +2209,8 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
                 if page_ids(response_items) != page_ids(pages.get(number, [])):
                     raise PluginDownloadError("detail-page-content-changed", pageNumber=number)
                 actual_page, expected = number, None
+                if hasattr(downloads, "notify_page_changed"):
+                    downloads.notify_page_changed(page, f"detail-pagination:{number}")
             if not same_document():
                 raise PluginDownloadError("detail-document-changed")
             if len(pages) > 1:

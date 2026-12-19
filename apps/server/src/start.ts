@@ -71,6 +71,13 @@ process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());
 
 try {
+  if (process.env.DATABASE_URL && process.env.ENABLE_WORKERS !== 'true'
+      && process.env.BUYIN_COLLECTOR_ENABLED?.trim().toLowerCase() === 'true') {
+    // Manual collection runs in the API even when the scheduler is disabled.
+    const { recoverInterruptedBuyinCollectionRuns } = await import('./modules/buyin-collection.js');
+    const { recovered } = await recoverInterruptedBuyinCollectionRuns();
+    if (recovered > 0) app.log.warn({ recovered }, 'Paused interrupted Buyin collection runs');
+  }
   await ensureLocalObjectStorage();
   await app.listen({ port, host });
   stopPlatformMonitoring=startPlatformMonitoring();

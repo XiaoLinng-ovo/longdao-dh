@@ -623,8 +623,8 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.deepEqual(await readMaterials(), after, 'late upload completion cannot publish another asset');
         assert.equal(objects.size, 6, 'late upload completion cannot start a poster upload');
         corruptReadback = false;
-        // Re-enter via the same checkpoint; every file is already on disk.
-        await query("UPDATE buyin_collection_runs SET status='paused' WHERE id=$1", [id]);
+        // A partial run must be repairable through the same checkpoint; every file is already on disk.
+        await query("UPDATE buyin_collection_runs SET status='partial' WHERE id=$1", [id]);
         await resumeBuyinCollectionRun(workspace, id, actorId);
         activeExecution = executeBuyinCollectionRun(id);
         await activeExecution;

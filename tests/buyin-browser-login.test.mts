@@ -65,6 +65,55 @@ test('driver exit preserves the safe reason emitted before shutdown', async () =
   } finally { await manager.close(); }
 });
 
+test('a persisted browser binding recovers after a throttled CDP reconnect', async () => {
+  process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'true';
+  let now = 1000;
+  const drivers: { emit: (message: any) => void; exit: () => void }[] = [];
+  const bindings = memoryBindings();
+  const manager = new BuyinBrowserLogins(async (emit, exit) => {
+    drivers.push({ emit, exit });
+    return { send() {}, async close() {} };
+  }, () => now, 'buyin', bindings);
+  const ready = (index: number) => {
+    drivers[index].emit({ type: 'endpoint', endpoint: 'http://localhost:9222' });
+    drivers[index].emit({ type: 'state', status: 'ready' });
+  };
+  const cdpUnavailable = (index: number) => {
+    drivers[index].emit({ type: 'error', code: 'BUYIN_LOGIN_CHROME_DISCONNECTED' });
+    drivers[index].exit();
+  };
+  const get = () => manager.get('workspace', 'admin');
+  try {
+    await manager.start('workspace', 'admin');
+    ready(0);
+    assert.equal((await get()).status, 'ready');
+    const bindingId = (await bindings.get())?.id;
+    assert.ok(bindingId);
+    drivers[0].exit();
+    assert.equal((await get()).status, 'starting');
+
+    cdpUnavailable(1);
+    now += 29_999;
+    assert.equal((await get()).status, 'failed');
+    assert.equal(drivers.length, 2);
+    now++;
+    assert.equal((await manager.get('another-workspace', 'admin')).status, 'disconnected');
+    assert.equal(drivers.length, 2);
+    const [first, second] = await Promise.all([get(), get()]);
+    assert.equal(first.status, 'starting');
+    assert.equal(first.id, second.id);
+    assert.equal(drivers.length, 3);
+
+    cdpUnavailable(2);
+    assert.equal((await get()).status, 'failed');
+    now += 30_000;
+    assert.equal((await get()).status, 'starting');
+    ready(3);
+    assert.equal((await get()).status, 'ready');
+    assert.equal((await bindings.get())?.id, bindingId);
+  } finally { await manager.close(); }
+});
+
 test('lost release is cancelled before a new press, and rejected execution is not accepted', async () => {
   let emit!: (message: any) => void;
   const phases: string[] = [];

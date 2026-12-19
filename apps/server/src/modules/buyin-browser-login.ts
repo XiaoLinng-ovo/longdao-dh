@@ -21,11 +21,13 @@ type Session = {
   id: string; workspaceId: string; actorId: string; state: LoginState; endpoint?: string;
   image?: string; width?: number; height?: number; busy: boolean; expires: number;
   driver?: Driver; opening?: Promise<void>; error?: string; lastCommand: number; pointerDown?: boolean; lastMove?: number; pointerStarts?: number[];
+  cdpRetryAt?: number;
   plugin?: PluginSession;
 };
 
 const READY_LIFETIME = 60 * 60_000;
 const PLUGIN_PROBE_LIFETIME = 105_000;
+const PLUGIN_CDP_RETRY_INTERVAL = 30_000;
 const browserKey = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex');
 
 export async function startDriver(onMessage: (message: Message) => void, onExit: () => void, site: 'buyin' | 'douyin' = 'buyin', scriptPath = join(buyinRuntimePath(), 'scripts', 'buyin-browser-login.py')): Promise<Driver> {
@@ -209,7 +211,8 @@ export class BuyinBrowserLogins {
       if (!current && !binding && !explicit) return this.view();
       if (current) {
         if (current.state !== 'failed' || current.busy) return this.view(current);
-        if (!explicit && (!binding || current.plugin!.automatic)) return this.view(current);
+        if (!explicit && (!binding || (current.cdpRetryAt !== undefined
+          ? this.now() < current.cdpRetryAt : current.plugin!.automatic))) return this.view(current);
         if (explicit && this.now() - current.lastCommand < 5000) throw new HttpError(429, 'BUYIN_LOGIN_RETRY_LIMIT', '请稍等几秒后重试登录');
         await this.remove(current);
       }
@@ -298,6 +301,8 @@ export class BuyinBrowserLogins {
           BUYIN_LOGIN_CHROME_DISCONNECTED: '未连接到本机专用 Chrome，请启动专用 Chrome 后重试',
         };
         session.state = 'failed'; session.image = undefined;
+        session.cdpRetryAt = plugin?.persisted && message.code === 'BUYIN_LOGIN_CHROME_DISCONNECTED'
+          ? this.now() + PLUGIN_CDP_RETRY_INTERVAL : undefined;
         session.error = reasons[message.code ?? ''] ?? '登录浏览器不可用，请重新连接；若持续失败，请联系运维检查 Chrome 和采集环境';
       }
       if (message.type === 'interaction_error') {

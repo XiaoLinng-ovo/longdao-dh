@@ -253,12 +253,49 @@ class PluginSelectionTests(unittest.TestCase):
                 downloads.on_download_progress({'guid': guid, 'state': 'completed'})
                 other = {**PRODUCT, 'product_id': '3800000000000000003'}
                 downloads.download_page(page, [item(THIRD)], {THIRD}, other)
-                start.assert_called_once()
-            activation.assert_called_once()
+                self.assertEqual(start.call_count, downloads.auto_recovery_attempts + 1)
+            self.assertEqual(activation.call_count, downloads.auto_recovery_attempts + 1)
             downloads.on_verified.assert_not_called()
             self.assertEqual([call.args[2] for call in downloads.on_failure.call_args_list],
                              ['download-event-missing', 'download-session-blocked', 'download-session-blocked'])
             self.assertFalse(list(downloads.verified.iterdir()))
+
+    def test_missing_callback_is_rebound_and_retried_during_normal_collection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            browser = MagicMock()
+            downloads = app.PluginVideoDownloads(browser, Path(tmp))
+            page = MagicMock(url=app.DETAIL_URL.format(pid=PRODUCT['promotion_id']))
+            downloads.on_verified = MagicMock()
+            calls = []
+
+            def download(_page, video_id, _title, target):
+                calls.append(video_id)
+                if len(calls) == 1:
+                    raise app.PluginDownloadError('download-event-missing')
+                target.write_bytes(b'recovered')
+
+            with patch.object(app, 'check_risk'), patch.object(downloads, 'download', side_effect=download), \
+                    patch.object(downloads, 'wait_with_risk_checks'), patch.object(downloads, 'card_for_video', return_value=located_card()):
+                downloads.download_page(page, [item(FIRST)], {FIRST}, PRODUCT)
+
+            self.assertEqual(calls, [FIRST, FIRST])
+            self.assertEqual((downloads.verified / f'{FIRST}.mp4').read_bytes(), b'recovered')
+            downloads.on_verified.assert_called_once_with(PRODUCT['product_id'], FIRST)
+            self.assertEqual(downloads.session_generation, 3)
+
+    def test_detail_page_switch_rebinds_browser_download_callbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            browser = MagicMock()
+            downloads = app.PluginVideoDownloads(browser, Path(tmp))
+            page = MagicMock(url=app.DETAIL_URL.format(pid=PRODUCT['promotion_id']))
+            downloads.ensure_page_binding(page)
+            first_generation = downloads.session_generation
+
+            downloads.notify_page_changed(page, 'detail-pagination:2')
+
+            self.assertEqual(downloads.session_generation, first_generation + 1)
+            self.assertEqual(browser.new_browser_cdp_session.call_count, 3)
+            self.assertFalse(downloads.clicks_blocked)
 
     def test_duplicate_title_evidence_must_be_unique(self):
         with tempfile.TemporaryDirectory() as tmp:

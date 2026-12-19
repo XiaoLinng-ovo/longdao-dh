@@ -593,7 +593,9 @@ export async function resumeBuyinCollectionRun(workspaceId: string, runId: strin
       FROM buyin_collection_runs WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, [workspaceId, runId]);
     const current = result?.rows[0] ? runFromRow(result.rows[0]) : undefined;
     if (!current) throw new Error('BUYIN_COLLECTION_RUN_NOT_FOUND');
-    if (current.status !== 'paused') throw new Error('BUYIN_COLLECTION_NOT_PAUSED');
+    // Partial runs retain committed cards and collector checkpoints. Treat them
+    // like paused runs so a transient plugin failure can be repaired in place.
+    if (current.status !== 'paused' && current.status !== 'partial') throw new Error('BUYIN_COLLECTION_NOT_PAUSED');
     if (current.config.deliveryMode !== 'per-product-v1') throw new Error('BUYIN_LEGACY_RUN_REQUIRES_NEW_SELECTION');
     requireBuyinCategory(current.config);
     await assertCollectorAvailable(current.outputDirectory ? resolve(current.outputDirectory) : undefined);

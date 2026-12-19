@@ -100,6 +100,8 @@ function run(binary:string,args:string[],timeout:number):Promise<string> {
  });
 }
 const verifyEnvironment = createVideoEnvironmentVerifier({ run });
+// Ingest can run alongside the collection browser in a memory-limited container.
+const ingestDecodeArgs = ['-threads', '2', '-filter_threads', '1'];
 export async function verifyIngestEnvironment() {
  await verifyEnvironment({ffmpeg:process.env.FFMPEG_PATH?.trim()||'ffmpeg',ffprobe:process.env.FFPROBE_PATH?.trim()||'ffprobe'});
 }
@@ -112,13 +114,13 @@ export async function inspectVideoFile(buffer:Buffer, options: { requireCompatib
   const video=info.streams?.find((s:{codec_type:string})=>s.codec_type==='video');
   const duration=Number(info.format?.duration ?? video?.duration);
   if (!video || !Number.isFinite(duration) || duration<=0 || duration>600 || !video.width || !video.height || video.width>4096 || video.height>4096) throw new Error('文件没有有效视频轨道，或时长超过 10 分钟、分辨率超过 4096');
-  await run(process.env.FFMPEG_PATH?.trim()||'ffmpeg',['-v','error','-xerror','-protocol_whitelist','file,pipe','-i',input,'-map','0:v:0','-map','0:a?','-f','null','-'],120000);
+  await run(process.env.FFMPEG_PATH?.trim()||'ffmpeg',['-v','error','-xerror',...ingestDecodeArgs,'-protocol_whitelist','file,pipe','-i',input,'-map','0:v:0','-map','0:a?','-f','null','-'],120000);
   let output=buffer;
   const audio=info.streams?.find((s:{codec_type:string})=>s.codec_type==='audio');
   if (!String(info.format?.format_name).includes('mp4') || video.codec_name!=='h264' || video.pix_fmt!=='yuv420p' || (audio && audio.codec_name!=='aac')) {
    if (options.requireCompatible) throw new Error('该视频需要转码后才能复用，请先在素材库完成兼容格式入库（MP4 / H.264 / AAC）');
    const path=join(directory,'readable.mp4');
-   await run(process.env.FFMPEG_PATH?.trim()||'ffmpeg',['-v','error','-y','-protocol_whitelist','file,pipe','-i',input,'-map','0:v:0','-map','0:a:0?','-c:v','libx264','-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',path],180000);
+   await run(process.env.FFMPEG_PATH?.trim()||'ffmpeg',['-v','error','-y',...ingestDecodeArgs,'-protocol_whitelist','file,pipe','-i',input,'-map','0:v:0','-map','0:a:0?','-c:v','libx264','-threads:v','2','-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',path],180000);
    if((await stat(path)).size>MAX_VIDEO_BYTES)throw new Error('转换后的视频超过 250MB');
    output=await readFile(path);
   }
@@ -133,7 +135,7 @@ export async function extractVideoPoster(buffer: Buffer, sourceCoverUrl?: string
   const output=join(directory,'poster.jpg');
   let source:'original-cover'|'video-frame'='video-frame';
   const render=async(input:string)=>{
-   await run(process.env.FFMPEG_PATH?.trim()||'ffmpeg',['-v','error','-y','-protocol_whitelist','file,pipe','-i',input,'-map','0:v:0','-frames:v','1','-vf',"scale=w='min(1280,iw)':h=-2",'-q:v','3',output],30000);
+   await run(process.env.FFMPEG_PATH?.trim()||'ffmpeg',['-v','error','-y',...ingestDecodeArgs,'-protocol_whitelist','file,pipe','-i',input,'-map','0:v:0','-frames:v','1','-vf',"scale=w='min(1280,iw)':h=-2",'-threads:v','1','-q:v','3',output],30000);
   };
   if(sourceCoverUrl) {
    try {
