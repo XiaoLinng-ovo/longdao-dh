@@ -379,12 +379,18 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
+def run_cli():
     try:
-        sys.exit(main())
+        return main()
     except Exception as exc:
         source = sys.modules.get('buyin_source')
         if isinstance(exc, getattr(source, 'RiskControl', ())):
             print('BUYIN_VERIFICATION_REQUIRED', file=sys.stderr, flush=True)
+        elif isinstance(exc, getattr(source, 'PlatformRetryRequired', ())):
+            print('BUYIN_PLATFORM_RETRY_REQUIRED', file=sys.stderr, flush=True)
         print(str(exc), file=sys.stderr, flush=True)
-        sys.exit(2)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(run_cli())

@@ -203,10 +203,32 @@ class RiskControl(Exception):
     """页面出现风控/验证信号。"""
 
 
+class PlatformRetryRequired(Exception):
+    """平台要求稍后重试；保留进度并等待手动恢复。"""
+
+
 RISK_MARKERS = (
-    "安全验证", "验证码", "环境存在风险", "请稍后重试",
+    "安全验证", "验证码", "环境存在风险",
     "滑动验证", "操作过于频繁", "访问异常",
 )
+PLATFORM_RETRY_MARKER = "请稍后重试"
+
+
+def platform_stop_signal(text: str, source: str, *codes):
+    marker = next((marker for marker in RISK_MARKERS if marker in text), None)
+    codes = tuple(str(code) for code in codes if isinstance(code, (str, int)))
+    # Log only known messages and short business identifiers, not response bodies.
+    safe_codes = [code for code in codes if re.fullmatch(r"[0-9]{1,12}[A-Z]?", code)]
+    context = source + (f" code={','.join(safe_codes)}" if safe_codes else "")
+    if "10001010A" in codes or marker:
+        return RiskControl(f"{context}：{marker or '安全验证'}")
+    if PLATFORM_RETRY_MARKER in text:
+        return PlatformRetryRequired(f"{context}：{PLATFORM_RETRY_MARKER}")
+    return None
+
+
+def prefer_stop_signal(current, incoming):
+    return incoming if current is None or (incoming is not None and isinstance(incoming, RiskControl)) else current
 
 
 def human_delay(base: float = 1.0, spread: float = 0.6,
@@ -350,12 +372,11 @@ def page_text(page, limit: int = 5000) -> str:
 
 
 def check_risk(page) -> None:
-    txt = page_text(page)
-    for marker in RISK_MARKERS:
-        if marker in txt:
-            raise RiskControl(marker)
     if "/verify" in page.url or "captcha" in page.url.lower():
-        raise RiskControl("跳转到验证页")
+        raise RiskControl("页面：跳转到验证页")
+    signal = platform_stop_signal(page_text(page), "页面")
+    if signal is not None:
+        raise signal
 
 
 def human_click_text(page, text: str) -> bool:
@@ -876,6 +897,7 @@ def collect_products(page, industry_id: int, args,
     refreshed = False
     settling_after_refresh = False
     initial_tail = None
+    stop_signal = None
     label = INDUSTRIES[industry_id] + (" > " + SUBCATEGORIES[industry_id][subcategory_id]
                                       if subcategory_id is not None else "")
     period = str(args.time_range)
@@ -898,6 +920,7 @@ def collect_products(page, industry_id: int, args,
                      "sort_id", "sort_type", "page", "page_size")}
 
     def capture_finished(request):
+        nonlocal stop_signal
         # A response whose request predates this listener belongs to an older page visit.
         number = requests.pop(request, None)
         if number is None:
@@ -914,8 +937,9 @@ def collect_products(page, industry_id: int, args,
             if not isinstance(payload, dict) or payload.get("code", 0) not in (0, "0"):
                 message = (payload.get("msg") or payload.get("message")) if isinstance(payload, dict) else ""
                 code = payload.get("code") if isinstance(payload, dict) else None
-                failures[number] = "榜单请求触发安全验证" if str(code) == "10001010A" else str(
-                    message or f"榜单接口返回业务错误（{code}）")[:300]
+                signal = platform_stop_signal(str(message or ""), f"榜单接口 第 {number} 页", code)
+                stop_signal = prefer_stop_signal(stop_signal, signal)
+                failures[number] = str(signal or "榜单接口返回业务错误")
                 return
             data = payload.get("data")
             if not isinstance(data, dict) or not isinstance(data.get("video_list"), list) or not isinstance(data.get("has_more"), bool):
@@ -945,9 +969,9 @@ def collect_products(page, industry_id: int, args,
                 failures[number] = "榜单请求网络失败"
 
     def page_failed(number):
+        if stop_signal is not None:
+            raise stop_signal
         failure = failures.get(number)
-        if failure and any(marker in failure for marker in RISK_MARKERS):
-            raise RiskControl(failure)
         return bool(failure and not pending.get(number))
 
     def wait_for_page(number, seconds, *, request_only=False):
@@ -962,6 +986,7 @@ def collect_products(page, industry_id: int, args,
             if time.monotonic() >= next_page_check:
                 require_hot_video_page(page, f"等待榜单第 {number} 页")
                 next_page_check = time.monotonic() + 1
+        page_failed(number)
         require_hot_video_page(page, f"等待榜单第 {number} 页")
 
     def snapshot():
@@ -1071,6 +1096,7 @@ def collect_products(page, industry_id: int, args,
             require_hot_video_page(page, "切换榜单筛选")
         else:
             open_hot_video_page(page, industry_id, args)
+        page_failed(1)
         select_list_filters(page, industry_id, subcategory_id, args)
         require_first_page("")
 
@@ -1078,6 +1104,8 @@ def collect_products(page, industry_id: int, args,
         rearm_attempted = False
         last_saved = 0
         while True:
+            if stop_signal is not None:
+                raise stop_signal
             products, meta = snapshot()
             if not products and not refreshed:
                 refresh_ranking(0, ("empty",) if not pages[1]["video_list"] else None)
@@ -1217,6 +1245,7 @@ class PluginVideoDownloads:
     filename_id_pattern = re.compile(r"^([0-9]{10,25})(?=$|[_.\- (])")
     maximum_bytes = 250 * 1024 * 1024
     download_stable_seconds = 0.75
+    download_completion_grace_seconds = 5
     interaction_grace_ms = 5000
     download_interval_seconds = 10
     final_check_delay_seconds = 30
@@ -1824,7 +1853,20 @@ class PluginVideoDownloads:
             history_failures = set()
             history_read = False
             next_history_check = 0
-            while time.monotonic() < deadline:
+            grace_used = False
+            while True:
+                now = time.monotonic()
+                if now >= deadline:
+                    files, partial = check_candidate()
+                    observed = candidates or progress or plugin_records or len(partial) == 1
+                    extended = deadline + self.download_completion_grace_seconds
+                    if grace_used or not observed or now >= extended:
+                        break
+                    # Keep the original capture and directory; never click again to confirm completion.
+                    grace_used = True
+                    deadline = extended
+                    next_history_check = 0
+                    log(f"      [插件核对] video={video_id} stage=completion-grace")
                 safe_to_continue = False
                 files, partial = check_candidate()
                 if time.monotonic() >= next_history_check:
@@ -1907,7 +1949,6 @@ class PluginVideoDownloads:
                 else:
                     seen = None
                 page.wait_for_timeout(100)
-            files, partial = check_candidate()
             completed = int(any(event.get("state") == "completed" for event in progress.values()) or
                             any(row.get("state") == "complete" for row in plugin_records.values()))
             if waiting_for_rename and safe_to_continue:
@@ -1945,12 +1986,14 @@ class PluginVideoDownloads:
 
 
 def collect_video_pages(page, payloads: List[Dict[str, Any]],
-                        pages: Dict[int, Dict[str, Any]], args, product=None) -> Dict[str, Any]:
+                        pages: Dict[int, Dict[str, Any]], args, product=None, *, check_detail=None) -> Dict[str, Any]:
     exhausted = False
     reason = ""
     downloads = getattr(args, "plugin_downloads", None)
     repair_ids = getattr(args, "repair_video_ids", None)
+    guard = check_detail or (lambda: check_risk(page))
     while True:
+        guard()
         collected = merge_videos(payloads)
         count = len(collected)
         totals = [p["total"] for p in pages.values() if p["total"] is not None]
@@ -1980,7 +2023,7 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
                 break
             page.evaluate("() => window.scrollBy(0, Math.max(200, innerHeight * 0.7))")
             page.wait_for_timeout(500)
-            check_risk(page)
+            guard()
             button = video_next_button(page)
         if button is None:
             exhausted = total is not None and count >= total
@@ -1999,11 +2042,12 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
         try:
             button.scroll_into_view_if_needed(timeout=10000)
             human_delay(1.5, 0.4)
+            guard()
             button.click(timeout=10000)
             deadline = time.monotonic() + args.video_page_timeout
             while expected not in pages and time.monotonic() < deadline:
                 page.wait_for_timeout(400)
-                check_risk(page)
+                guard()
         except PWTimeoutError:
             reason = f"第 {expected} 页点击超时"
             break
@@ -2017,6 +2061,7 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
             break
 
     collected = merge_videos(payloads)
+    guard()
     if downloads is not None and product is not None:
         downloads.check_product_downloads(page, product, collected[:args.videos],
                                           completed=exhausted or len(collected) >= args.videos)
@@ -2031,6 +2076,7 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
     videos: List[Dict[str, Any]] = []
     video_pages: Dict[int, Dict[str, Any]] = {}
     api_errors: List[str] = []
+    stop_signal = None
     header: Dict[str, Any] = {}
     owns_page = page is None
     if owns_page:
@@ -2041,6 +2087,7 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
             log(f"      [详情阶段] {product['product_id']} {stage}")
 
     def on_response(resp):
+        nonlocal stop_signal
         if DETAIL_API not in resp.url:
             return
         if not owns_page:
@@ -2057,7 +2104,10 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
         if not isinstance(data, dict):
             return
         if data.get("st", 0) not in (0, "0") or data.get("code", 0) not in (0, "0"):
-            api_errors.append(str(data.get("msg") or data.get("message") or data.get("st")))
+            signal = platform_stop_signal(str(data.get("msg") or data.get("message") or ""),
+                                           "商品详情接口", data.get("code"), data.get("st"))
+            stop_signal = prefer_stop_signal(stop_signal, signal)
+            api_errors.append(str(signal or "商品详情接口返回业务错误"))
             return
         model = pick(data, "data", "model") or {}
         if "sale_content_data" not in model:
@@ -2068,7 +2118,10 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
         if params is None or not isinstance(content, dict):
             return
         if content.get("code", 0) not in (0, "0"):
-            api_errors.append(str(content.get("msg") or content.get("code")))
+            signal = platform_stop_signal(str(content.get("msg") or content.get("message") or ""),
+                                           "商品视频接口", content.get("code"))
+            stop_signal = prefer_stop_signal(stop_signal, signal)
+            api_errors.append(str(signal or "商品视频接口返回业务错误"))
             return
         if not isinstance(content.get("content_list"), list):
             return
@@ -2082,6 +2135,13 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
         videos.append(data)
         video_pages[page_no] = {"total": total, "payload": data}
 
+    def check_detail():
+        if isinstance(stop_signal, RiskControl):
+            raise stop_signal
+        check_risk(page)
+        if stop_signal is not None:
+            raise stop_signal
+
     page.on("response", on_response)
     try:
         diagnostic_stage("开始导航")
@@ -2094,7 +2154,7 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
             pass
         page.wait_for_timeout(2000)
         diagnostic_stage("开始检查页面与读取商品头部")
-        check_risk(page)
+        check_detail()
 
         # 有些商品不在接口的 product_infos 里，价格/佣金率从页面头部兜底读
         header = read_detail_header(page)
@@ -2102,19 +2162,22 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
         diagnostic_stage("开始切换带货内容")
 
         wait_for_text(page, "带货数据", timeout_s=25)
+        check_detail()
         if click_tab_with_retry(page, "带货内容"):
             human_delay(2.2, 0.9)
-        check_risk(page)
+        check_detail()
         diagnostic_stage("开始切换视频")
         if click_tab_with_retry(page, "视频"):
             deadline = time.time() + 20
             while time.time() < deadline and not videos:
                 page.wait_for_timeout(800)
-        check_risk(page)
+                check_detail()
+        check_detail()
 
         diagnostic_stage(f"开始处理视频，共 {len(videos)} 个响应")
 
-        collection = collect_video_pages(page, videos, video_pages, args, product)
+        collection = collect_video_pages(page, videos, video_pages, args, product, check_detail=check_detail)
+        check_detail()
         snapshot = getattr(args, "video_page_snapshot", None)
         if snapshot is not None and video_pages:
             snapshot.update(product=product, pages={n: merge_videos([entry["payload"]])
@@ -2137,9 +2200,6 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
             log(f"      [视频诊断] {json.dumps(evidence, ensure_ascii=False)}")
         if api_errors:
             collection["api_errors"] = api_errors
-            for error in api_errors:
-                if any(marker in error for marker in RISK_MARKERS):
-                    raise RiskControl(error)
     finally:
         page.remove_listener("response", on_response)
         if owns_page:
@@ -2171,16 +2231,21 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
         return [str(item["content_id"]) for item in items]
 
     def same_document():
+        if isinstance(stop_signal, RiskControl):
+            raise stop_signal
         check_risk(page)
+        if stop_signal is not None:
+            raise stop_signal
         return page.url == snapshot["url"] and page.evaluate("() => performance.timeOrigin") == snapshot["document"]
 
     actual_page = snapshot["current"]
     expected = None
     response_items = None
+    stop_signal = None
     remaining = set(wanted)
 
     def on_response(response):
-        nonlocal response_items
+        nonlocal response_items, stop_signal
         if expected is None or DETAIL_API not in response.url:
             return
         params = video_request_params(response, product["promotion_id"])
@@ -2190,10 +2255,22 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
             data = response.json()
         except (ValueError, PWError):
             return
-        if not isinstance(data, dict) or any(data.get(key, 0) not in (0, "0") for key in ("st", "code")):
+        if not isinstance(data, dict):
+            return
+        if any(data.get(key, 0) not in (0, "0") for key in ("st", "code")):
+            signal = platform_stop_signal(str(data.get("msg") or data.get("message") or ""),
+                                           f"原视频翻页接口 第 {expected} 页", data.get("code"), data.get("st"))
+            stop_signal = prefer_stop_signal(stop_signal, signal)
             return
         content = pick(data, "data", "model", "sale_content_data")
-        if isinstance(content, dict) and content.get("code", 0) in (0, "0") and isinstance(content.get("content_list"), list):
+        if not isinstance(content, dict):
+            return
+        if content.get("code", 0) not in (0, "0"):
+            signal = platform_stop_signal(str(content.get("msg") or content.get("message") or ""),
+                                           f"原视频翻页接口 第 {expected} 页", content.get("code"))
+            stop_signal = prefer_stop_signal(stop_signal, signal)
+            return
+        if isinstance(content.get("content_list"), list):
             response_items = merge_videos([data])
 
     page.on("response", on_response)
@@ -2215,6 +2292,8 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
                     raise PluginDownloadError("detail-pager-unavailable", pageNumber=number)
                 button.scroll_into_view_if_needed(timeout=10000)
                 human_delay(1.5, 0.4)
+                if not same_document():
+                    raise PluginDownloadError("detail-document-changed")
                 expected, response_items = number, None
                 button.click(timeout=10000)
                 deadline = time.monotonic() + args.video_page_timeout
@@ -2245,7 +2324,7 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
             downloads.download_page(page, items, ids, product)
             remaining.difference_update(ids)
     except (ValueError, PWTimeoutError) as exc:
-        check_risk(page)
+        same_document()
         code = exc.reason if isinstance(exc, PluginDownloadError) else "detail-pagination-unconfirmed"
         status = exc.status if isinstance(exc, PluginDownloadError) else {}
         log(f"      [插件翻页] {product['product_id']} 在原详情中停止下载 reason={code}")
@@ -2550,7 +2629,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--video-page-timeout", type=positive_int, default=25, help="等待每页视频有效响应的秒数")
     p.add_argument("--delay", nargs=2, type=float, default=list(DEFAULT_DELAY_SECONDS),
                    metavar=("MIN", "MAX"), help="商品之间随机停顿秒数")
-    p.add_argument("--risk-wait", type=float, default=90.0, help="触发风控后的退避秒数")
+    p.add_argument("--risk-wait", type=float, default=90.0, help=argparse.SUPPRESS)  # Retained for old launch commands.
     p.add_argument("--out-dir", default=str(OUT_DIR))
     p.add_argument("--cdp-url", default="", help="复用现有 Chrome 的调试地址；默认检测本工具已开启的 Chrome")
     p.add_argument("--login", action="store_true", help="只打开浏览器完成登录")
@@ -2684,11 +2763,6 @@ def main() -> int:
                     continue
                 try:
                     products = collect_products(page, industry_id, args, subcategory_id)
-                except RiskControl as rc:
-                    log(f"[列表] 风控信号（{rc}），退避 {args.risk_wait:.0f}s 后跳过该类目")
-                    time.sleep(args.risk_wait)
-                    incomplete_lists.append((industry_id, subcategory_id))
-                    continue
                 except (RuntimeError, PWTimeoutError) as exc:
                     log(f"[列表] 筛选或请求失败：{exc}（保留其他类目，待续采）")
                     incomplete_lists.append((industry_id, subcategory_id))
@@ -2732,18 +2806,9 @@ def main() -> int:
             # 先把已完成的部分落盘，保证中断状态下 CSV 也是最新的
             flush_outputs(all_products, details, out_dir, args)
 
-            risk_wait = args.risk_wait
             for idx, product in enumerate(todo, 1):
                 log(f"  ({idx}/{len(todo)}) {product['name'][:24]}  id={product['promotion_id']}")
-                got: Dict[str, Any] = {}
-                for _ in range(2):
-                    try:
-                        got = fetch_product(context, product, args)
-                        break
-                    except RiskControl as rc:
-                        log(f"      -> 风控（{rc}），退避 {risk_wait:.0f}s 后重试")
-                        time.sleep(risk_wait)
-                        risk_wait = min(risk_wait * 1.6, 600.0)
+                got = fetch_product(context, product, args)
                 if not got:
                     log("      -> 本次未取到，跳过（下次运行会重试）")
                     pause(args.delay[0], args.delay[1])
@@ -2778,6 +2843,9 @@ def main() -> int:
                 save_json(out_dir / "buyin_raw.json",
                           {"products": all_products, "details": details})
             return 0 if complete else 2
+        except (RiskControl, PlatformRetryRequired) as exc:
+            log(f"[暂停] {exc}。已保存的进度不变，请确认平台恢复后手动续采。")
+            return 2
         except KeyboardInterrupt:
             log("")
             log("已手动中断。数据已落盘，重新执行同样的命令即可续采。")

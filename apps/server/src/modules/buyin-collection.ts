@@ -520,10 +520,12 @@ async function executeBuyinCollectionRunInternal(runId: string) {
     const message = error instanceof Error ? error.message : String(error);
     loginExpired = message.includes('Buyin login required');
     const verificationRequired=/^BUYIN_VERIFICATION_REQUIRED\s*$/m.test(message);
-    const monitorCode=verificationRequired?'BUYIN_VERIFICATION_REQUIRED':loginExpired?'BUYIN_LOGIN_REQUIRED':
+    const platformRetryRequired=/^BUYIN_PLATFORM_RETRY_REQUIRED\s*$/m.test(message);
+    const monitorCode=verificationRequired?'BUYIN_VERIFICATION_REQUIRED':platformRetryRequired?'BUYIN_PLATFORM_RETRY_REQUIRED':loginExpired?'BUYIN_LOGIN_REQUIRED':
       message.match(/^BUYIN_[A-Z0-9_]+/)?.[0]??'BUYIN_COLLECTION_PAUSED_ERROR';
     buyinMonitor(run.id,{category:'business',stage:'run',severity:'error',code:monitorCode,
-      ...(verificationRequired?{suggestion:'采集器已停止。请在专用浏览器手动处理平台验证，确认登录状态后再恢复任务。'}:{})});
+      ...(verificationRequired?{suggestion:'采集器已停止。请在专用浏览器手动处理平台验证，确认登录状态后再恢复任务。'}:
+        platformRetryRequired?{suggestion:'平台提示请稍后重试，采集器已暂停。确认平台恢复后再手动恢复任务。'}:{})});
     // Keep checkpoints and committed records; retry requires an administrator.
     await updateRun(run.id, { status: 'paused', errorMessage: redactFailureText(message), logExcerpt: collectorLog || redactFailureText(message) });
   } finally {

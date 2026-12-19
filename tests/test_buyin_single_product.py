@@ -18,6 +18,19 @@ collector = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(collector)
 
 
+class CollectorPauseSignalTests(unittest.TestCase):
+    def test_cli_distinguishes_retry_from_verification(self):
+        source = SimpleNamespace(RiskControl=type('RiskControl', (Exception,), {}),
+                                 PlatformRetryRequired=type('PlatformRetryRequired', (Exception,), {}))
+        for exception, code in ((source.RiskControl, 'BUYIN_VERIFICATION_REQUIRED'),
+                                (source.PlatformRetryRequired, 'BUYIN_PLATFORM_RETRY_REQUIRED')):
+            with self.subTest(code=code), patch.dict(sys.modules, {'buyin_source': source}), \
+                    patch.object(collector, 'main', side_effect=exception('请稍后重试')), \
+                    patch.object(sys, 'stderr', new_callable=io.StringIO) as stderr:
+                self.assertEqual(collector.run_cli(), 2)
+                self.assertEqual(stderr.getvalue().splitlines(), [code, '请稍后重试'])
+
+
 class RankingCheckpointTests(unittest.TestCase):
     @staticmethod
     def fixture(plans):

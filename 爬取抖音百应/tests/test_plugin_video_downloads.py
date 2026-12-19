@@ -31,6 +31,35 @@ def located_card(x=0, y=0):
 
 
 class PluginSelectionTests(unittest.TestCase):
+    def test_late_completion_is_confirmed_without_another_click(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=1)
+            page = MagicMock(url='https://example.test/detail')
+            page.evaluate.return_value = ''
+            target = downloads.verified / f'{FIRST}.mp4'
+            guid = '00000000-0000-0000-0000-000000000001'
+            elapsed = 0
+
+            def wait(ms):
+                nonlocal elapsed
+                elapsed += ms
+                if elapsed == 1300:
+                    path = next(downloads.inbox.iterdir()) / 'download.mp4'
+                    path.write_bytes(b'video')
+                    downloads.on_download_progress({'guid': guid, 'state': 'completed',
+                        'filePath': str(path), 'receivedBytes': 5})
+
+            def start(arm):
+                arm()
+                downloads.on_download_start({'guid': guid, 'suggestedFilename': 'download.mp4'})
+
+            page.wait_for_timeout.side_effect = wait
+            activate = MagicMock(side_effect=start)
+            with patch.object(app.time, 'monotonic', side_effect=lambda: elapsed / 1000):
+                downloads.capture_download(page, FIRST, target, activate)
+            activate.assert_called_once()
+            self.assertEqual(target.read_bytes(), b'video')
+
     def test_shared_detail_page_removes_listener_without_closing(self):
         context, page = MagicMock(), MagicMock()
         args = SimpleNamespace(videos=20)
@@ -106,6 +135,7 @@ class PluginSelectionTests(unittest.TestCase):
         ):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
                 downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=0.04)
+                downloads.download_completion_grace_seconds = 0
                 downloads.download_stable_seconds = 0
                 page = MagicMock(url='https://example.test/detail')
                 target = downloads.verified / f'{FIRST}.mp4'
@@ -212,6 +242,7 @@ class PluginSelectionTests(unittest.TestCase):
                     configured_id = None
                 downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=0.05,
                                                      plugin_extension_id=configured_id)
+                downloads.download_completion_grace_seconds = 0
                 downloads.download_stable_seconds = 0
                 page = MagicMock(url='https://example.test/detail')
                 worker = MagicMock(url=f'chrome-extension://{extension_id}/service_worker.js')
@@ -496,6 +527,19 @@ class PluginSelectionTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("BUYIN_PLUGIN_TEST_CHROME"), "Set BUYIN_PLUGIN_TEST_CHROME to test with local Chrome")
 class PluginBrowserTests(unittest.TestCase):
+    def test_page_messages_distinguish_retry_from_verification(self):
+        with app.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ['BUYIN_PLUGIN_TEST_CHROME'])
+            try:
+                page = browser.new_page()
+                for text, expected in (('榜单加载失败，请稍后重试', app.PlatformRetryRequired),
+                                       ('安全验证，请稍后重试', app.RiskControl)):
+                    page.set_content(f'<p>{text}</p>')
+                    with self.subTest(text=text), self.assertRaises(expected):
+                        app.check_risk(page)
+            finally:
+                browser.close()
+
     def test_committed_video_download_continues_on_page_two_without_reopening_detail(self):
         script = Path(__file__).resolve().parents[2] / 'scripts' / 'buyin-single-product-collector.py'
         collect_sequence = runpy.run_path(str(script))['collect_sequence']
