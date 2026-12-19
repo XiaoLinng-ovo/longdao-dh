@@ -29,3 +29,21 @@ test('upload, reread, local file, and transaction failures remain distinguishabl
   ]);
   assert.doesNotMatch(JSON.stringify([denied, timeout, missing, transaction]), /private-/);
 });
+
+test('download time limits expose byte progress and bounded numeric evidence', () => {
+  const total = collectorVideoDiagnostic(productId, videoId, 'download-total-timeout', {
+    receivedBytes: 63858278, limitSeconds: 3600, completed: 0, files: 0, path: 'private-path',
+  });
+  const idle = collectorVideoDiagnostic(productId, videoId, 'download-incomplete', {
+    receivedBytes: 1024, limitSeconds: 40,
+  });
+  assert.equal(total.code, 'download-total-timeout');
+  assert.notEqual(total.conclusion, idle.conclusion);
+  assert.deepEqual(total.evidence, { completed: 0, files: 0, receivedBytes: 63858278, limitSeconds: 3600 });
+  assert.deepEqual(idle.evidence, { receivedBytes: 1024, limitSeconds: 40 });
+  assert.doesNotMatch(JSON.stringify(total), /private-/);
+  const invalid = collectorVideoDiagnostic(productId, videoId, 'download-total-timeout', {
+    receivedBytes: Infinity, limitSeconds: -1,
+  });
+  assert.equal(invalid.evidence, undefined);
+});

@@ -30,7 +30,8 @@ const collectorCodes: Record<string, Guidance> = {
   'preview-frame-not-distinct': [preview, '预览样本过于相似，无法可靠识别该视频。', '检查预览是否卡在静帧，或视频本身画面几乎不变。'],
   'download-page-changed': [download, '下载等待期间页面发生跳转。', '检查扩展弹窗、验证提示或其他操作是否切换了页面。'],
   'download-event-missing': [download, '点击后未找到本次点击对应的下载记录或落盘文件。', '检查专用浏览器的店透视下载记录，以及采集器和浏览器是否共用任务下载目录。'],
-  'download-incomplete': [download, '收到候选下载事件，但未在等待期内确认完成。', '检查服务器网络、浏览器下载状态和资源占用。'],
+  'download-incomplete': [download, '候选下载在无字节进展等待期及完成确认宽限后仍未确认完成。', '检查服务器网络、浏览器下载状态和资源占用。'],
+  'download-total-timeout': [download, '单条下载达到总时限，尚未完成归档。', '检查该视频的接收字节数、网络速度和浏览器下载状态，处理后手动恢复任务。'],
   'download-session-blocked': [download, '此前一次下载未能确认，本次任务已停止后续视频点击，以免迟到文件错挂。', '检查前一条失败及浏览器下载状态；确认没有待处理下载后再重试。'],
   'download-plugin-extension-id-missing': [verify, '文件已落盘，但无法从浏览器事件或文件名确认素材归属，且未配置可信的店透视扩展。', '在 PostgreSQL 运行时配置中填写专用浏览器实际加载的 BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID。'],
   'download-plugin-worker-unavailable': [verify, '发现候选文件，但没有找到所配置扩展的后台进程，也未收到可匹配的浏览器下载事件。', '对照专用浏览器实际加载的店透视 ID 与 BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID，并确认扩展已启用。'],
@@ -85,7 +86,7 @@ export function collectorVideoDiagnostic(productId: string, videoId: string, cod
   const result = diagnostic(productId, videoId, known, collectorCodes[known]!);
   if (status && typeof status === 'object') {
     const evidence = Object.fromEntries(['readyState', 'networkState', 'mediaCode', 'hasSource', 'players', 'matches',
-      'position', 'previewSeconds', 'fileSeconds', 'pageNumber', 'candidates', 'completed', 'files'].flatMap(key => {
+      'position', 'previewSeconds', 'fileSeconds', 'pageNumber', 'candidates', 'completed', 'files', 'receivedBytes', 'limitSeconds'].flatMap(key => {
       const value = (status as Record<string, unknown>)[key];
       return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? [[key, value]] : [];
     }));

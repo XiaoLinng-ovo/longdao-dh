@@ -31,6 +31,136 @@ def located_card(x=0, y=0):
 
 
 class PluginSelectionTests(unittest.TestCase):
+    def test_download_wait_tracks_byte_growth_from_each_source(self):
+        for source in ('cdp', 'extension', 'file'):
+            for outcome in ('complete', 'stalled', 'regression', 'total-limit', 'risk'):
+                with self.subTest(source=source, outcome=outcome), tempfile.TemporaryDirectory() as tmp:
+                    downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp))
+                    self.assertEqual(downloads.timeout, 40)
+                    self.assertEqual(downloads.maximum_download_seconds, 3600)
+                    downloads.download_completion_grace_seconds = 1
+                    downloads.download_stable_seconds = 0
+                    downloads.maximum_download_seconds = 55
+                    page = MagicMock(url='https://example.test/detail')
+                    target = downloads.verified / f'{FIRST}.mp4'
+                    guid = '00000000-0000-0000-0000-000000000001'
+                    elapsed = 0
+                    attempt = None
+                    records = {}
+                    finished = False
+
+                    def activate(arm):
+                        nonlocal attempt
+                        arm()
+                        attempt = Path(downloads.session.send.call_args.args[1]['downloadPath'])
+
+                    def wait(ms):
+                        nonlocal elapsed, finished
+                        elapsed += ms
+                        self.assertLessEqual(elapsed, 55100)
+                        if finished:
+                            return
+                        received = elapsed // 1000 + 1
+                        if outcome == 'stalled':
+                            received = 10
+                        elif outcome == 'regression':
+                            received = 10 if elapsed % 2000 < 1000 else 5
+                        complete = outcome == 'complete' and elapsed >= 50000
+                        if source == 'cdp':
+                            downloads.on_download_progress({'guid': guid, 'receivedBytes': received,
+                                'state': 'completed' if complete else 'inProgress',
+                                'filePath': str(attempt / 'download.mp4')})
+                        elif source == 'extension':
+                            records[101] = {'id': 101, 'filename': str(attempt / 'download.mp4'),
+                                'bytesReceived': received, 'state': 'complete' if complete else 'in_progress'}
+                        else:
+                            # Rename the same-size file repeatedly to exercise the byte high-water mark.
+                            for path in attempt.iterdir():
+                                path.unlink()
+                            name = 'a.crdownload' if elapsed % 2000 < 1000 else 'b.crdownload'
+                            (attempt / name).write_bytes(b'x' * received)
+                        if complete:
+                            finished = True
+                            for path in attempt.iterdir():
+                                path.unlink()
+                            name = f'{FIRST}.mp4' if source == 'file' else 'download.mp4'
+                            (attempt / name).write_bytes(b'x' * received)
+
+                    def risk_check(_page):
+                        if outcome == 'risk' and elapsed >= 2000:
+                            raise app.RiskControl('请稍后重试')
+
+                    page.wait_for_timeout.side_effect = wait
+                    activation = MagicMock(side_effect=activate)
+                    with patch.object(app, 'check_risk', side_effect=risk_check), patch.object(app, 'log'), patch.object(
+                            app.time, 'monotonic', side_effect=lambda: elapsed / 1000), patch.object(
+                            downloads, 'plugin_download_records', side_effect=lambda *_: (records.copy(), None)):
+                        if outcome == 'complete':
+                            downloads.capture_download(page, FIRST, target, activation)
+                            self.assertGreater(elapsed, 40000)
+                            self.assertEqual(target.stat().st_size, 51)
+                        elif outcome == 'risk':
+                            with self.assertRaises(app.RiskControl):
+                                downloads.capture_download(page, FIRST, target, activation)
+                            self.assertEqual(elapsed, 2000)
+                        else:
+                            reason = 'download-total-timeout' if outcome == 'total-limit' else 'download-incomplete'
+                            with self.assertRaisesRegex(app.PluginDownloadError, reason) as raised:
+                                downloads.capture_download(page, FIRST, target, activation)
+                            expected_limit = 55 if outcome == 'total-limit' else 40
+                            self.assertEqual(raised.exception.status['limitSeconds'], expected_limit)
+                            if outcome == 'total-limit':
+                                self.assertEqual(elapsed, 55000)
+                            else:
+                                self.assertGreaterEqual(elapsed, 40000)
+                                self.assertLess(elapsed, 43000)
+                            self.assertGreater(raised.exception.status['receivedBytes'], 0)
+                        if outcome != 'complete':
+                            self.assertFalse(target.exists())
+                            self.assertTrue(downloads.clicks_blocked)
+                        activation.assert_called_once()
+                        self.assertIsNone(downloads.capture)
+
+    def test_completion_grace_and_late_history_cannot_overrun_deadlines(self):
+        for total_limit in (1.25, 2):
+            with self.subTest(total_limit=total_limit), tempfile.TemporaryDirectory() as tmp:
+                downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=1)
+                downloads.maximum_download_seconds = total_limit
+                downloads.download_completion_grace_seconds = 0.5
+                page = MagicMock(url='https://example.test/detail')
+                target = downloads.verified / f'{FIRST}.mp4'
+                elapsed = 0
+
+                def wait(ms):
+                    nonlocal elapsed
+                    elapsed += ms
+                    self.assertLess(elapsed, 1700)
+
+                def history(_page, directory):
+                    nonlocal elapsed
+                    path = directory / 'download.mp4'
+                    state = 'in_progress'
+                    if elapsed >= 1000:
+                        # The outstanding query returns complete, but only at the cutoff.
+                        elapsed = max(elapsed, int(min(total_limit, 1.5) * 1000))
+                        path.write_bytes(b'video')
+                        state = 'complete'
+                    return {101: {'filename': str(path), 'bytesReceived': 5 if state == 'complete' else 0,
+                                  'state': state}}, None
+
+                page.wait_for_timeout.side_effect = wait
+                activation = MagicMock(side_effect=lambda arm: arm())
+                with patch.object(app, 'check_risk'), patch.object(app, 'log'), patch.object(
+                        app.time, 'monotonic', side_effect=lambda: elapsed / 1000), patch.object(
+                        downloads, 'plugin_download_records', side_effect=history):
+                    with self.assertRaises(app.PluginDownloadError) as raised:
+                        downloads.capture_download(page, FIRST, target, activation)
+                self.assertEqual(elapsed, int(min(total_limit, 1.5) * 1000))
+                self.assertEqual(raised.exception.reason,
+                    'download-total-timeout' if total_limit == 1.25 else 'download-unattributed')
+                self.assertFalse(target.exists())
+                activation.assert_called_once()
+
     def test_late_completion_is_confirmed_without_another_click(self):
         with tempfile.TemporaryDirectory() as tmp:
             downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=1)

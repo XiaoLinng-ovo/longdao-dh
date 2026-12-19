@@ -1246,6 +1246,7 @@ class PluginVideoDownloads:
     maximum_bytes = 250 * 1024 * 1024
     download_stable_seconds = 0.75
     download_completion_grace_seconds = 5
+    maximum_download_seconds = 60 * 60
     interaction_grace_ms = 5000
     download_interval_seconds = 10
     final_check_delay_seconds = 30
@@ -1260,7 +1261,7 @@ class PluginVideoDownloads:
         self.browser = browser
         self.inbox = out_dir / "plugin-downloads"
         self.verified = out_dir / "plugin-videos"
-        self.timeout = timeout
+        self.timeout = timeout  # Maximum idle time without received-byte growth.
         self.observed_guids = set()
         self.capture = None
         self.clicks_blocked = False
@@ -1773,6 +1774,7 @@ class PluginVideoDownloads:
         origin_page = page.url
         candidates, progress = {}, {}
         existing = set()
+        started_at = None
         armed = archived = safe_to_continue = False
         # A fresh directory per click means old files and Chrome's name-collision
         # suffixes from earlier products cannot become candidates for this video.
@@ -1795,9 +1797,10 @@ class PluginVideoDownloads:
             return claimed_id == video_id
 
         def arm():
-            nonlocal armed, existing
+            nonlocal armed, existing, started_at
             existing = self.observed_guids.copy()
             self.capture = (on_start, on_progress)
+            started_at = time.monotonic()
             armed = True
 
         def on_start(event):
@@ -1846,30 +1849,24 @@ class PluginVideoDownloads:
             activate(arm)
             if not armed:
                 raise PluginDownloadError("download-event-missing")
-            deadline = time.monotonic() + self.timeout
+            hard_deadline = started_at + self.maximum_download_seconds
+            idle_deadline = started_at + self.timeout
             seen = None
             waiting_for_rename = False
             plugin_records = {}
             history_failures = set()
             history_read = False
             next_history_check = 0
-            grace_used = False
+            peak_bytes = 0
+            grace_logged = False
             while True:
-                now = time.monotonic()
-                if now >= deadline:
-                    files, partial = check_candidate()
-                    observed = candidates or progress or plugin_records or len(partial) == 1
-                    extended = deadline + self.download_completion_grace_seconds
-                    if grace_used or not observed or now >= extended:
-                        break
-                    # Keep the original capture and directory; never click again to confirm completion.
-                    grace_used = True
-                    deadline = extended
-                    next_history_check = 0
-                    log(f"      [插件核对] video={video_id} stage=completion-grace")
-                safe_to_continue = False
                 files, partial = check_candidate()
-                if time.monotonic() >= next_history_check:
+                now = time.monotonic()
+                cutoff = min(idle_deadline + self.download_completion_grace_seconds, hard_deadline)
+                if now >= cutoff:
+                    break
+                safe_to_continue = False
+                if now >= next_history_check:
                     records, history_failure = self.plugin_download_records(page, attempt)
                     plugin_records.update(records)
                     if history_failure:
@@ -1892,6 +1889,33 @@ class PluginVideoDownloads:
                 if state == "canceled" or plugin_state == "interrupted":
                     safe_to_continue = not files and not partial
                     raise PluginDownloadError("download-canceled")
+                # Use a high-water mark, not a sum: these sources observe the same download.
+                byte_counts = [event.get("receivedBytes"), record.get("bytesReceived")]
+                if len(files) + len(partial) == 1:
+                    try:
+                        info = (files + partial)[0].lstat()
+                        if stat.S_ISREG(info.st_mode):
+                            byte_counts.append(info.st_size)
+                    except FileNotFoundError:
+                        pass  # Chrome may be renaming the temporary file.
+                observed_bytes = max((int(value) for value in byte_counts
+                    if type(value) in (int, float) and 0 <= value < float('inf')), default=0)
+                now = time.monotonic()
+                # A sample returned after the final confirmation window cannot reopen it.
+                if now >= cutoff:
+                    break
+                if observed_bytes > peak_bytes:
+                    peak_bytes = observed_bytes
+                    idle_deadline = now + self.timeout
+                    cutoff = min(idle_deadline + self.download_completion_grace_seconds, hard_deadline)
+                    grace_logged = False
+                elif now >= idle_deadline:
+                    if not (candidates or progress or plugin_records or partial or peak_bytes):
+                        break
+                    if not grace_logged:
+                        grace_logged = True
+                        next_history_check = 0
+                        log(f"      [插件核对] video={video_id} stage=completion-grace receivedBytes={peak_bytes}")
                 if len(files) == 1 and not partial:
                     path = files[0]
                     named = assert_name_identity(path.name)
@@ -1927,9 +1951,12 @@ class PluginVideoDownloads:
                             continue
                         received = record.get("bytesReceived") if history_matches else event.get("receivedBytes")
                         current = (path, signature, method)
+                        now = time.monotonic()
+                        if now >= cutoff:
+                            break
                         if seen is None or seen[0] != current:
-                            seen = (current, time.monotonic())
-                        elif time.monotonic() - seen[1] >= self.download_stable_seconds:
+                            seen = (current, now)
+                        elif now - seen[1] >= self.download_stable_seconds:
                             if (history_matches or (event_matches and isinstance(received, (int, float)) and received > 0)) and received != signature[0]:
                                 raise PluginDownloadError("download-file-size-mismatch")
                             try:
@@ -1951,7 +1978,10 @@ class PluginVideoDownloads:
                 page.wait_for_timeout(100)
             completed = int(any(event.get("state") == "completed" for event in progress.values()) or
                             any(row.get("state") == "complete" for row in plugin_records.values()))
-            if waiting_for_rename and safe_to_continue:
+            total_timeout = now >= hard_deadline
+            if total_timeout:
+                reason = "download-total-timeout"
+            elif waiting_for_rename and safe_to_continue:
                 reason = "download-file-io-error"
             elif files and not partial and (completed or not (candidates or progress or plugin_records)):
                 if not (history_read or candidates or progress or plugin_records) and history_failures:
@@ -1964,7 +1994,9 @@ class PluginVideoDownloads:
                 reason = ("download-file-not-ready" if completed else
                           "download-incomplete" if candidates or progress or partial or plugin_records
                           else "download-event-missing")
-            raise PluginDownloadError(reason, candidates=max(len(set(candidates) | set(progress)), len(plugin_records)), completed=completed, files=len(files))
+            raise PluginDownloadError(reason, candidates=max(len(set(candidates) | set(progress)), len(plugin_records)),
+                completed=completed, files=len(files), receivedBytes=peak_bytes,
+                limitSeconds=self.maximum_download_seconds if total_timeout else self.timeout)
         except PluginDownloadError as exc:
             if not exc.reason.startswith("download-button-"):
                 self.log_failure(video_id, "download-error", exc)
