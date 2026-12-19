@@ -56,6 +56,7 @@ function collectionError(error: unknown): never {
   if (message === 'BUYIN_CATEGORY_REQUIRED') throw new HttpError(400, message, '请选择平台规定的一个二级类目。');
   if (message === 'BUYIN_LEGACY_RUN_REQUIRES_NEW_SELECTION') throw new HttpError(409, message, '旧批量任务不能继续，请结束任务后重新选择二级类目。');
   if (message === 'BUYIN_COLLECTOR_DISABLED') throw new HttpError(503, message, 'The Buyin collector is disabled on this server.');
+  if (message === 'BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID_INVALID') throw new HttpError(503, message, '请配置 BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID 为专用浏览器中实际加载的店透视扩展 ID（32 位 a–p 小写字母）。');
   if (message === 'BUYIN_COLLECTOR_ROOT_MISSING') throw new HttpError(503, message, 'The Buyin collector root has not been configured.');
   if (message === 'BUYIN_COLLECTOR_FILES_UNAVAILABLE') throw new HttpError(503, message, '采集脚本缺失或不可读，请检查原始采集器目录及 scripts 下的采集、登录脚本是否完整部署。');
   if (message === 'BUYIN_COLLECTOR_OUTPUT_NOT_WRITABLE') throw new HttpError(503, message, '采集输出目录不可写，请为服务账号配置可写的数据目录；无需开放代码目录权限。');

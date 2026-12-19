@@ -33,6 +33,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
     process.env.BUYIN_COLLECTOR_RUNS_DIR = directory;
     process.env.BUYIN_COLLECTOR_PYTHON = 'py';
     process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'false';
+    process.env.BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID = 'a'.repeat(32);
     delete process.env.BUYIN_COLLECTOR_HEADLESS;
     delete process.env.BUYIN_COLLECTOR_CDP_URL;
     const workspace = randomUUID(), org = randomUUID();

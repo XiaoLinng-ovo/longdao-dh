@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { readPluginExtensionId } from '../apps/server/src/modules/buyin-plugin-browser.ts';
 import {
   DEFAULT_BUYIN_COLLECTION_CONFIG,
   nextShanghaiRun,
@@ -16,6 +17,17 @@ test('plugin collection requires the explicit local persistent browser, never th
     assert.throws(() => pluginBrowserEndpoint({ BUYIN_COLLECTOR_CDP_URL: endpoint }));
   }
   assert.throws(() => pluginBrowserEndpoint({ BUYIN_COLLECTOR_CDP_URL: 'http://127.0.0.1:9222', BUYIN_COLLECTOR_HEADLESS: 'true' }), /HEADLESS/);
+});
+
+test('plugin download history requires a deployment-supplied Chromium extension ID', () => {
+  const id = 'abcdefghijklmnop'.repeat(2);
+  assert.equal(readPluginExtensionId({}), undefined);
+  assert.equal(readPluginExtensionId({ BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID: ' ' }), undefined);
+  assert.equal(readPluginExtensionId({ BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID: ` ${id} ` }), id);
+  for (const value of [id.slice(1), id.toUpperCase(), `${id.slice(1)}q`, `chrome-extension://${id}/`]) {
+    assert.throws(() => readPluginExtensionId({ BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID: value }),
+      /BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID_INVALID/);
+  }
 });
 
 test('normalizes collector configuration without accepting invalid collection limits', () => {

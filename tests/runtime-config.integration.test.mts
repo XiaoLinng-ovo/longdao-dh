@@ -60,6 +60,16 @@ test('PostgreSQL configuration is authoritative, encrypted, repeat-import safe a
       assert.equal(row.revision, 3);
       assert.equal(decryptValue(key, row.encrypted_value, bootstrap.configEncryptionKey), '5901');
     });
+    await t.test('the collector reads its deployment extension ID from the database snapshot', async () => {
+      const key = 'BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID';
+      const id = 'abcdefghijklmnop'.repeat(2);
+      const env = { APP_BOOTSTRAP_FILE: file, [key]: 'a'.repeat(32) };
+      await loadRuntimeConfig(directory, env);
+      assert.equal(env[key], undefined);
+      await saveRuntimeConfig(bootstrap, { [key]: id });
+      await loadRuntimeConfig(directory, env);
+      assert.equal(env[key], id);
+    });
     await t.test('missing initialization is an actionable error, never env fallback',async()=>{
       await withConfigClient(bootstrap,client=>client.query('DELETE FROM commerce.runtime_configuration_state'));
       await assert.rejects(loadRuntimeConfig(directory,{APP_BOOTSTRAP_FILE:file,SMTP_PASS:'fallback'}),/NOT_INITIALIZED/);

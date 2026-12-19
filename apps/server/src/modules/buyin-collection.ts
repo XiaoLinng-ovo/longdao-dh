@@ -14,7 +14,7 @@ import { redactFailureText } from '../infrastructure/task-failure-record.js';
 import { buyinMonitor, parseBuyinMonitorLine } from './buyin-monitor.js';
 import { recordMonitor } from '../infrastructure/platform-monitor.js';
 import { buyinBrowserLogins } from './buyin-browser-login.js';
-import { acquireDedicatedBrowser, dedicatedBrowserBusy, pluginBrowserEndpoint, buyinPluginDownloadsEnabled } from './buyin-plugin-browser.js';
+import { acquireDedicatedBrowser, dedicatedBrowserBusy, pluginBrowserEndpoint, buyinPluginDownloadsEnabled, readPluginExtensionId } from './buyin-plugin-browser.js';
 export { pluginBrowserEndpoint } from './buyin-plugin-browser.js';
 
 const ACTIVE_STATUSES = ['queued', 'running', 'importing', 'paused'] as const;
@@ -478,6 +478,7 @@ async function executeBuyinCollectionRunInternal(runId: string) {
   try {
     requireBuyinCategory(run.config);
     const pluginDownloads = environmentFlag(process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS);
+    if (pluginDownloads) readPluginExtensionId();
     const archiveUserId = pluginDownloads ? readBuyinVideoArchiveConfig().serviceUserId || run.requestedBy : undefined;
     if (pluginDownloads && (!environmentFlag(process.env.BUYIN_COLLECTOR_VIDEO_ARCHIVE_CONFIRMED_RIGHTS) || !archiveUserId)) {
       throw new Error('插件视频归档需要确认下载授权，并配置有工作空间写权限的入库账号');
@@ -581,6 +582,7 @@ export async function pauseBuyinCollectionRun(workspaceId: string, runId: string
 function requireAvailablePluginBrowser() {
   if (dedicatedBrowserBusy('desktop')) throw new Error('BUYIN_DESKTOP_ACTIVE');
   pluginBrowserEndpoint();
+  readPluginExtensionId();
 }
 
 export async function resumeBuyinCollectionRun(workspaceId: string, runId: string, actorId?: string) {

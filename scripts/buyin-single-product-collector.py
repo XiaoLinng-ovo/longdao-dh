@@ -3,6 +3,8 @@ import argparse
 import contextlib
 import importlib.util
 import json
+import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -170,6 +172,9 @@ def main():
     if cli.plugin_downloads and (cli.headless or not cli.cdp_url or
                                  urlparse(cli.cdp_url).hostname not in ("localhost", "127.0.0.1", "::1")):
         parser.error("插件下载需要本机专用有界面 Chrome 的调试地址（浏览器已装插件并登录百应）")
+    plugin_extension_id = os.environ.get("BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID", "").strip()
+    if cli.plugin_downloads and plugin_extension_id and not re.fullmatch(r"[a-p]{32}", plugin_extension_id):
+        parser.error("请配置 BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID 为专用 Chrome 中实际加载的店透视扩展 ID")
     config = json.loads(cli.config)
     industry, subcategory = config["industries"], config["subcategories"]
     if not industry.isdigit() or not subcategory.isdigit():
@@ -230,7 +235,7 @@ def main():
 
         try:
             if cli.plugin_downloads:
-                downloads = source.PluginVideoDownloads(browser, out)
+                downloads = source.PluginVideoDownloads(browser, out, plugin_extension_id=plugin_extension_id)
                 def on_verified(product_id, video_id):
                     deliver_plugin_video(product_id, video_id, sys.stdin, sys.__stdout__)
                 downloads.on_verified = on_verified

@@ -97,7 +97,7 @@ class PluginSelectionTests(unittest.TestCase):
             ('source-id', None, False), ('source-id-no-event', None, False), ('source-id-start-only', None, False),
             ('path-only', None, False), ('progress-only', None, False),
             ('wrong-name-id', 'download-file-id-mismatch', True), ('wrong-path-id', 'download-file-id-mismatch', True),
-            ('no-event', 'download-unattributed', True), ('in-progress', 'download-incomplete', True),
+            ('no-event', 'download-plugin-extension-id-missing', True), ('in-progress', 'download-incomplete', True),
             ('unmatched-event', 'download-unattributed', True), ('wrong-path', 'download-unattributed', True),
             ('missing-file', 'download-file-not-ready', True), ('empty', 'download-file-size-invalid', False),
             ('wrong-guid', 'download-unattributed', True), ('multiple', 'download-multiple-candidates', True),
@@ -200,14 +200,22 @@ class PluginSelectionTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b'first')
 
     def test_extension_history_claims_generic_file_without_browser_events(self):
-        for state, second_record, expected in (('complete', False, None),
-                ('in_progress', False, 'download-incomplete'), ('complete', True, 'download-multiple-candidates')):
-            with self.subTest(state=state, second_record=second_record), tempfile.TemporaryDirectory() as tmp:
-                downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=0.05)
+        extension_id = 'a' * 32
+        for case, expected in (('complete', None), ('in_progress', 'download-incomplete'),
+                ('multiple', 'download-multiple-candidates'), ('wrong-id', 'download-plugin-worker-unavailable'),
+                ('missing-id', 'download-plugin-extension-id-missing'),
+                ('unreadable', 'download-plugin-history-unavailable'), ('no-match', 'download-unattributed'),
+                ('size-mismatch', 'download-file-size-mismatch')):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                configured_id = 'b' * 32 if case == 'wrong-id' else extension_id
+                if case == 'missing-id':
+                    configured_id = None
+                downloads = app.PluginVideoDownloads(MagicMock(), Path(tmp), timeout=0.05,
+                                                     plugin_extension_id=configured_id)
                 downloads.download_stable_seconds = 0
                 page = MagicMock(url='https://example.test/detail')
-                worker = MagicMock(url=downloads.plugin_worker_prefix + 'service_worker.js')
-                other_worker = MagicMock(url='chrome-extension://not-the-downloader/service_worker.js')
+                worker = MagicMock(url=f'chrome-extension://{extension_id}/service_worker.js')
+                other_worker = MagicMock(url=f'chrome-extension://{"c" * 32}/service_worker.js')
                 page.context.service_workers = [worker, other_worker]
                 target = downloads.verified / f'{FIRST}.mp4'
 
@@ -216,22 +224,28 @@ class PluginSelectionTests(unittest.TestCase):
                     attempt = Path(downloads.session.send.call_args.args[1]['downloadPath'])
                     path = attempt / 'download.mp4'
                     path.write_bytes(b'payload')
-                    row = {'id': 101, 'filename': str(path), 'state': state, 'bytesReceived': 7}
+                    row = {'id': 101, 'filename': str(path),
+                           'state': 'in_progress' if case == 'in_progress' else 'complete',
+                           'bytesReceived': 8 if case == 'size-mismatch' else 7}
                     rows = [row, {**row, 'id': 100, 'filename': str(downloads.inbox / 'download.mp4')}]
-                    if second_record:
+                    if case == 'multiple':
                         rows.append({**row, 'id': 102, 'filename': str(attempt / 'second.mp4')})
-                    worker.evaluate.return_value = rows
+                    worker.evaluate.return_value = None if case == 'unreadable' else rows[1:] if case == 'no-match' else rows
 
                 with patch.object(app, 'check_risk'), patch.object(app, 'log'):
                     if expected:
                         with self.assertRaisesRegex(app.PluginDownloadError, expected):
                             downloads.capture_download(page, FIRST, target, activate)
-                        self.assertTrue(downloads.clicks_blocked)
+                        self.assertEqual(downloads.clicks_blocked, case != 'size-mismatch')
                         self.assertFalse(target.exists())
                     else:
                         downloads.capture_download(page, FIRST, target, activate)
                         self.assertEqual(target.read_bytes(), b'payload')
                 other_worker.evaluate.assert_not_called()
+                if case in ('wrong-id', 'missing-id'):
+                    worker.evaluate.assert_not_called()
+                else:
+                    self.assertEqual(worker.evaluate.call_args.args[1]['extensionId'], extension_id)
 
     def test_timeout_stops_clicks_on_this_page_and_the_next_product(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -640,8 +654,8 @@ class PluginBrowserTests(unittest.TestCase):
 
     def test_chromium_extension_history_without_cdp_download_events(self):
         with tempfile.TemporaryDirectory() as tmp, app.sync_playwright() as pw:
-            if not Path(pw.chromium.executable_path).is_file():
-                self.skipTest("Install Playwright Chromium to test an unpacked download extension")
+            executable = (pw.chromium.executable_path if Path(pw.chromium.executable_path).is_file()
+                          else os.environ["BUYIN_PLUGIN_TEST_CHROME"])
             root = Path(tmp)
             extension = root / "extension"
             extension.mkdir()
@@ -652,7 +666,7 @@ class PluginBrowserTests(unittest.TestCase):
             (extension / "worker.js").write_text("chrome.runtime.onInstalled.addListener(() => {});", encoding="utf-8")
             profile = root / "profile"
             context = pw.chromium.launch_persistent_context(str(profile), headless=True,
-                executable_path=pw.chromium.executable_path, args=["--remote-debugging-port=0",
+                executable_path=executable, args=["--remote-debugging-port=0",
                     f"--disable-extensions-except={extension}", f"--load-extension={extension}"])
             try:
                 port = int((profile / "DevToolsActivePort").read_text(encoding="ascii").splitlines()[0])
@@ -662,10 +676,10 @@ class PluginBrowserTests(unittest.TestCase):
                 if worker is None:
                     worker = cdp_context.wait_for_event("serviceworker", predicate=lambda w: w.url.endswith("/worker.js"), timeout=5000)
                 page = cdp_context.pages[0]
-                with patch.object(app.PluginVideoDownloads, "plugin_worker_prefix", worker.url.rsplit("/", 1)[0] + "/"), \
-                        patch.object(app.PluginVideoDownloads, "on_download_start"), \
+                extension_id = worker.url.split("/", 3)[2]
+                with patch.object(app.PluginVideoDownloads, "on_download_start"), \
                         patch.object(app.PluginVideoDownloads, "on_download_progress"), patch.object(app, "log") as log:
-                    downloads = app.PluginVideoDownloads(browser, root, timeout=8)
+                    downloads = app.PluginVideoDownloads(browser, root, timeout=8, plugin_extension_id=extension_id)
                     try:
                         target = downloads.verified / f"{FIRST}.mp4"
 

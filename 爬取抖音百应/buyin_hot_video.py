@@ -1215,7 +1215,6 @@ class PluginVideoDownloads:
     card_selector = "div.aurora-spin-nested-loading > div > div > div > div:visible"
     guid_pattern = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
     filename_id_pattern = re.compile(r"^([0-9]{10,25})(?=$|[_.\- (])")
-    plugin_worker_prefix = "chrome-extension://ppgdlgnehnajbbngnohepfigdmjbdpfb/"
     maximum_bytes = 250 * 1024 * 1024
     download_stable_seconds = 0.75
     interaction_grace_ms = 5000
@@ -1227,7 +1226,8 @@ class PluginVideoDownloads:
         "download-session-rebind-failed",
     })
 
-    def __init__(self, browser, out_dir: Path, timeout: float = 40):
+    def __init__(self, browser, out_dir: Path, timeout: float = 40, *, plugin_extension_id=None):
+        self.plugin_extension_id = plugin_extension_id
         self.browser = browser
         self.inbox = out_dir / "plugin-downloads"
         self.verified = out_dir / "plugin-videos"
@@ -1347,24 +1347,30 @@ class PluginVideoDownloads:
     def plugin_download_records(self, page, directory):
         # Chrome does not always emit browser CDP events for extension-owned
         # downloads. Read only this extension's records for this fresh directory.
+        if not self.plugin_extension_id:
+            return {}, "download-plugin-extension-id-missing"
+        prefix = f"chrome-extension://{self.plugin_extension_id}/"
+        failure = "download-plugin-worker-unavailable"
         for worker in reversed(page.context.service_workers):
-            if not worker.url.startswith(self.plugin_worker_prefix):
+            if not worker.url.startswith(prefix):
                 continue
+            failure = "download-plugin-history-unavailable"
             try:
-                records = worker.evaluate("""async attempt => {
+                records = worker.evaluate("""async ({attempt, extensionId}) => {
                     const api = globalThis.chrome?.downloads;
-                    if (!api?.search) return [];
+                    if (!api?.search || chrome.runtime?.id !== extensionId) return null;
                     const rows = await Promise.race([api.search({query: [attempt]}),
-                        new Promise(resolve => setTimeout(() => resolve([]), 500))]);
-                    return rows.filter(row => row.byExtensionId === chrome.runtime.id && row.filename)
+                        new Promise(resolve => setTimeout(() => resolve(null), 500))]);
+                    return rows?.filter(row => row.byExtensionId === extensionId && row.filename)
                         .map(({id, filename, state, bytesReceived}) => ({id, filename, state, bytesReceived}));
-                }""", directory.name)
+                }""", {"attempt": directory.name, "extensionId": self.plugin_extension_id})
             except PWError:
                 # An idle service worker can restart while being queried.
                 continue
-            return {record['id']: record for record in records
-                    if Path(record['filename']).parent == directory}
-        return {}
+            if records is not None:
+                return {record['id']: record for record in records
+                        if Path(record['filename']).parent == directory}, None
+        return {}, failure
 
     @staticmethod
     def wait_with_risk_checks(page, seconds):
@@ -1815,12 +1821,19 @@ class PluginVideoDownloads:
             seen = None
             waiting_for_rename = False
             plugin_records = {}
+            history_failures = set()
+            history_read = False
             next_history_check = 0
             while time.monotonic() < deadline:
                 safe_to_continue = False
                 files, partial = check_candidate()
                 if time.monotonic() >= next_history_check:
-                    plugin_records.update(self.plugin_download_records(page, attempt))
+                    records, history_failure = self.plugin_download_records(page, attempt)
+                    plugin_records.update(records)
+                    if history_failure:
+                        history_failures.add(history_failure)
+                    else:
+                        history_read = True
                     next_history_check = time.monotonic() + 0.3
                     # Browser events can be dispatched during the history query.
                     files, partial = check_candidate()
@@ -1875,7 +1888,7 @@ class PluginVideoDownloads:
                         if seen is None or seen[0] != current:
                             seen = (current, time.monotonic())
                         elif time.monotonic() - seen[1] >= self.download_stable_seconds:
-                            if safe_to_continue and isinstance(received, (int, float)) and received > 0 and received != signature[0]:
+                            if (history_matches or (event_matches and isinstance(received, (int, float)) and received > 0)) and received != signature[0]:
                                 raise PluginDownloadError("download-file-size-mismatch")
                             try:
                                 path.replace(target)
@@ -1900,7 +1913,12 @@ class PluginVideoDownloads:
             if waiting_for_rename and safe_to_continue:
                 reason = "download-file-io-error"
             elif files and not partial and (completed or not (candidates or progress or plugin_records)):
-                reason = "download-unattributed"
+                if not (history_read or candidates or progress or plugin_records) and history_failures:
+                    reason = next(failure for failure in (
+                        "download-plugin-extension-id-missing", "download-plugin-history-unavailable",
+                        "download-plugin-worker-unavailable") if failure in history_failures)
+                else:
+                    reason = "download-unattributed"
             else:
                 reason = ("download-file-not-ready" if completed else
                           "download-incomplete" if candidates or progress or partial or plugin_records

@@ -14,6 +14,12 @@ export function buyinPluginDownloadsEnabled() {
   return process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS?.trim().toLowerCase() === 'true';
 }
 
+export function readPluginExtensionId(environment: NodeJS.ProcessEnv = process.env) {
+  const id = environment.BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID?.trim() ?? '';
+  if (id && !/^[a-p]{32}$/.test(id)) throw new Error('BUYIN_COLLECTOR_PLUGIN_EXTENSION_ID_INVALID');
+  return id || undefined;
+}
+
 type BrowserOwner = 'collector' | 'desktop';
 let browserOwner: BrowserOwner | undefined;
 

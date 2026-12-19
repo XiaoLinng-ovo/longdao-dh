@@ -123,7 +123,7 @@ def download_current_detail(page, args, snapshot, downloads, wanted):
             (out / 'second-download-verified').touch()
 
 class PluginVideoDownloads:
-    def __init__(self, browser, out):
+    def __init__(self, browser, out, *, plugin_extension_id):
         self.verified = out / 'plugin-videos'
         self.verified.mkdir(exist_ok=True)
         self.on_verified = None
