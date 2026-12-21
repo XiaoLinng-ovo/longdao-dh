@@ -308,6 +308,24 @@ class PaginationTests(unittest.TestCase):
         self.assertTrue(result["source_exhausted"])
         self.assertEqual(result["collected_videos"], 12)
 
+    def test_inflated_total_is_capped_to_the_actual_videos(self):
+        page = FakePage([range(12)], 20, page_size=20)
+        result = self.collect(page, 20)
+        self.assertTrue(result["source_exhausted"])
+        self.assertEqual(result["total_videos"], 12)
+        self.assertTrue(app.detail_complete(
+            {"info": {"price": 10}, "videos": [{"content_id": str(i)} for i in range(12)],
+             "collection": {"total_videos": result["total_videos"], "source_exhausted": True,
+                            "collected_videos": 12}}, 20))
+
+    def test_inflated_total_is_capped_when_pagination_ends(self):
+        page = FakePage([range(12)], 20, page_size=20)
+        result = self.collect(page, 20)
+        self.assertTrue(result["source_exhausted"])
+        self.assertEqual(result["total_videos"], 12)
+        self.assertEqual(result["collected_videos"], 12)
+        self.assertIn("不一致", result["incomplete_reason"])
+
     def test_short_page_detail_counts_as_complete(self):
         page = FakePage([range(9)], None, page_size=20)
         result = self.collect(page, 20)

@@ -1906,6 +1906,7 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
                         pages: Dict[int, Dict[str, Any]], args, product=None) -> Dict[str, Any]:
     exhausted = False
     reason = ""
+    ended = False
     downloads = getattr(args, "plugin_downloads", None)
     repair_ids = getattr(args, "repair_video_ids", None)
     while True:
@@ -1930,6 +1931,7 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
             break
         if total == count == 0:
             exhausted = True
+            ended = True
             break
 
         # 接口计数达到当前条数时，可用的下一页仍优先于计数。
@@ -1944,6 +1946,7 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
         if button is None:
             exhausted = short_last or (total is not None and count >= total)
             reason = "" if exhausted else "未找到唯一的视频下一页按钮"
+            ended = True
             break
         disabled = (button.get_attribute("aria-disabled") == "true"
                     or "pagination-disabled" in (button.get_attribute("class") or "")
@@ -1951,6 +1954,7 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
         if disabled:
             exhausted = short_last or total is None or count >= total
             reason = "" if exhausted else f"分页已结束，但只取得 {count}/{total} 条视频"
+            ended = True
             break
 
         expected = max(pages) + 1
@@ -1974,9 +1978,15 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
         if count <= before:
             exhausted = short_last
             reason = "" if exhausted else f"第 {expected} 页没有新增视频，停止以避免重复翻页"
+            ended = True
             break
 
     collected = merge_videos(payloads)
+    # 平台回传的总数与最后一页实际条数冲突时，以实际可采条数为准，
+    # 否则“不足目标”会被误判成“还有没采到的视频”。
+    if ended and short_last and isinstance(total, int) and total > len(collected):
+        reason = reason or f"平台计数 {total} 与实际可采 {len(collected)} 条不一致，按实际条数记录"
+        total = len(collected)
     if downloads is not None and product is not None:
         downloads.check_product_downloads(page, product, collected[:args.videos],
                                           completed=exhausted or len(collected) >= args.videos)
