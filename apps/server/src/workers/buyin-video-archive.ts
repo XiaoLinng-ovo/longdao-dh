@@ -3,7 +3,7 @@ import { videoBrowserLogins } from '../modules/buyin-browser-login.js';
 import { downloadBuyinVideo, VideoBrowserInteractionRequired, VideoSourceUnavailable } from '../modules/buyin-video-downloader.js';
 import { ingestDownloadBuffer } from '../modules/video-download-service.js';
 import { getObjectStorage } from '../infrastructure/storage.js';
-import { verifyIngestEnvironment } from '../infrastructure/video-ingest.js';
+import { downloadPublicVideo, verifyIngestEnvironment } from '../infrastructure/video-ingest.js';
 import { videoIdFromUrl } from '../infrastructure/douyin-player-media.js';
 import { StorageOperationError } from '../infrastructure/storage-errors.js';
 import { VideoToolError } from '../infrastructure/video-validator-environment.js';
@@ -41,7 +41,9 @@ export async function processNextBuyinArchive(deps: Omit<typeof defaults, 'skipU
       if (!job) continue;
       archiveWorkerState.state = 'working'; archiveWorkerState.detail = '正在下载并校验原视频';
       try {
-        const bytes = await deps.download(login.endpoint, job.sourceUrl);
+        const bytes = job.mode === 'direct' && job.downloadUrl
+          ? await downloadPublicVideo(job.downloadUrl)
+          : await deps.download(login.endpoint, job.sourceUrl);
         await deps.ingest(job, bytes, true);
         archiveWorkerState.state = 'ready'; archiveWorkerState.detail = '原视频已校验入库';
       } catch (error) {

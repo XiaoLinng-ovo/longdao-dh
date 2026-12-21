@@ -26,3 +26,8 @@
   .buyin-login-screen { display: block; aspect-ratio: auto; max-height: 60dvh; overflow: auto; }
   .buyin-login-screen img { width: 1000px; height: 625px; max-width: none; }
 }
+
+.buyin-desktop-pointer { position: absolute; top: 0; left: 0; z-index: 30; display: none; pointer-events: none; margin: -3px 0 0 -3px; filter: drop-shadow(0 2px 2px rgba(0,0,0,.45)); }
+.buyin-desktop-pointer.is-connected { display: block; }
+
+.buyin-desktop-screen { cursor: crosshair; }

@@ -24,6 +24,7 @@ async function desktopRequest<T>(suffix: string, identity: ReturnType<typeof cap
 function DesktopDialog({ onClose }: { onClose(): void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
+  const pointer = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState('');
@@ -32,6 +33,28 @@ function DesktopDialog({ onClose }: { onClose(): void }) {
     const element = dialog.current;
     if (element?.showModal) element.showModal(); else element?.setAttribute('open', '');
     return () => { element?.close?.(); };
+  }, []);
+
+  useEffect(() => {
+    const screen = canvas.current?.parentElement;
+    const marker = pointer.current;
+    if (!screen || !marker) return;
+    const move = (event: PointerEvent | MouseEvent) => {
+      const box = screen.getBoundingClientRect();
+      const x = Math.max(0, Math.min(box.width, event.clientX - box.left));
+      const y = Math.max(0, Math.min(box.height, event.clientY - box.top));
+      marker.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    };
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('mousemove', move, true);
+    window.addEventListener('pointerdown', move, true);
+    window.addEventListener('mousedown', move, true);
+    return () => {
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('mousemove', move, true);
+      window.removeEventListener('pointerdown', move, true);
+      window.removeEventListener('mousedown', move, true);
+    };
   }, []);
 
   useEffect(() => {
@@ -71,6 +94,7 @@ function DesktopDialog({ onClose }: { onClose(): void }) {
         const expiresAt = Date.parse(lease.expiresAt);
         const active = client = new RemoteDesktop(canvas.current, url.href);
         active.scaleViewport = true;
+        active.showDotCursor = true;
         timer = window.setTimeout(() => fail('未能建立远程画面连接，请重试'), 12_000);
         active.addEventListener('connect', () => {
           if (disposed || client !== active) return;
@@ -100,6 +124,9 @@ function DesktopDialog({ onClose }: { onClose(): void }) {
     </header>
     <div className="buyin-desktop-screen" aria-busy={!connected && !error}>
       <div ref={canvas} className="buyin-desktop-canvas" aria-label="专用浏览器画面" />
+      <div ref={pointer} className={`buyin-desktop-pointer${connected ? ' is-connected' : ''}`} aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="#ffd400" stroke="#111" strokeWidth="1.7" strokeLinejoin="round"><path d="M4 2.5 19.5 12l-7.1 1.3 4.1 7.3-3.1 1.7-4.1-7.3L4 20.1Z" /></svg>
+      </div>
       {!connected && <div className="buyin-desktop-message">
         {error ? <><p role="alert">{error}</p><button type="button" className="btn outline" onClick={() => setAttempt(value => value + 1)}><RefreshCw size={15} />重试连接</button></>
           : <p role="status">正在连接专用浏览器…</p>}

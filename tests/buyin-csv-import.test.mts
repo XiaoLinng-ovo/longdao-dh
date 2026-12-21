@@ -100,15 +100,24 @@ test('rejects empty files, duplicate IDs, unknown product references and mismatc
   assert.throws(() => build([product], [{ ...video, 视频链接: 'https://www.douyin.com/video/123' }]), /mismatch/);
 });
 
-test('video rows import without download-only URLs and do not persist them', () => {
+test('video rows derive a canonical source URL while keeping download-only URLs out of raw CSV', () => {
   const { ['视频链接']: _downloadOnlyUrl, ...withoutDownloadUrl } = video;
   const plan = buildCsvCollection([product], [withoutDownloadUrl], randomUUID());
   assert.equal(plan.videos[0]!.sourceVideoId, video['视频ID']);
-  assert.equal('sourceUrl' in plan.videos[0]!.metadata, false);
+  assert.equal(plan.videos[0]!.metadata.sourceUrl, `https://www.douyin.com/video/${video['视频ID']}`);
   assert.equal('视频链接' in (plan.videos[0]!.metadata.rawCsv as Record<string, string>), false);
   const rawCollection = plan.items[0]!.metadata.rawCollection as { videoAppearances: { videos: Array<{ videoId: string; videoUrl?: string }> } };
   assert.equal(rawCollection.videoAppearances.videos[0]!.videoId, video['视频ID']);
   assert.equal(rawCollection.videoAppearances.videos[0]!.videoUrl, undefined);
+});
+
+test('keeps media URLs for immediate archive without exposing them in raw CSV', () => {
+  const mediaUrl = 'https://v3-dy-o.zjcdn.com/video/tos/cn/tos-cn-ve-15/fixture/?mime_type=video_mp4';
+  const plan = buildCsvCollection([product], [{ ...video, 视频媒体地址: mediaUrl }], randomUUID());
+  assert.equal(plan.videos[0]!.metadata.mediaUrl, mediaUrl);
+  assert.equal(plan.videos[0]!.metadata.sourceUrl, `https://www.douyin.com/video/${video['视频ID']}`);
+  assert.equal('视频媒体地址' in (plan.videos[0]!.metadata.rawCsv as Record<string, string>), false);
+  assert.throws(() => buildCsvCollection([product], [{ ...video, 视频媒体地址: 'https://127.0.0.1/private.mp4' }], randomUUID()), /media URL invalid/);
 });
 
 test('reports products without collected videos without omitting them', () => {
@@ -169,7 +178,7 @@ test('database import is repeatable, workspace-scoped and prevents approving lin
     const rows = (await query('SELECT * FROM video_materials WHERE workspace_id=$1', [workspaceId]))!.rows;
     assert.equal(rows.length, 1);
     assert.equal(rows[0].id, before);
-    assert.equal(rows[0].metadata.sourceUrl, undefined);
+    assert.equal(rows[0].metadata.sourceUrl, `https://www.douyin.com/video/${video['视频ID']}`);
     assert.equal(rows[0].metadata.sourceVideoId, video['视频ID']);
     assert.equal(rows[0].asset_id, null);
     assert.equal(rows[0].metadata.archivedAt, undefined);
@@ -320,7 +329,7 @@ test('database import is repeatable, workspace-scoped and prevents approving lin
     assert.deepEqual((await query('SELECT * FROM product_metrics WHERE workspace_id=$1 ORDER BY id', [workspaceId]))!.rows, sourceMetricsBefore);
     assert.deepEqual((await search({ period: '近30天' }))!.items.map(row => [row.id, row.score, row.settlement]),
       monthBefore.map(row => [row.id, row.score, row.settlement]));
-    assert.equal((await searchImportedProducts({ workspaceId: randomUUID(), page: 1, pageSize: 100 })), null);
+    assert.equal((await searchImportedProducts({ workspaceId: randomUUID(), page: 1, pageSize: 100 }))?.total, 0);
   } finally {
     await app.close();
     await withTransaction(async (client) => {

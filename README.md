@@ -1,201 +1,553 @@
 # AI_DH · 智能带货平台
 
-面向品牌、电商运营和内容团队的智能带货协作平台，覆盖商品选品、内容裂变、视频素材、投流管理、数据分析、工作流审核和 AI 生成任务等核心场景。
+AI_DH 是一个面向品牌、电商运营和内容团队的智能带货协作平台，覆盖商品选品、百应素材采集、视频下载与归档、内容裂变、创作记录、投流管理、经营分析和平台管理。
 
-本仓库同时保留产品原型和正式工程：`demo/` 用于快速体验与视觉回归，`apps/web/`、`apps/server/` 和共享包用于持续建设可维护的正式系统。
+仓库包含：
 
-> 当前项目处于持续开发阶段。部分平台连接、AI 模型和对象存储能力需要配置真实服务后才能使用；未配置凭据时，开发环境会优先使用明确标记的 Mock 数据，不会伪造真实平台结果。
+- `apps/web/`：React + Vite 前端
+- `apps/server/`：Fastify + PostgreSQL 正式后端与异步 Worker
+- `apps/api/`：Cloudflare Workers/Hono 兼容 API（可选）
+- `packages/`：共享契约、领域模型和运行时配置
+- `爬取抖音百应/`：百应浏览器采集器
+- `deploy/local-linux/`：Linux Docker 一体化部署环境
+- `docs/`：架构、开发、运维和专项发布说明
 
-## 主要能力
+## 当前能力
 
-- **工作区与权限**：组织、工作区、成员、角色、品牌授权和审计日志。
-- **商品与选品**：商品目录、分类、渠道、达人、选品快照及可扩展的数据源适配器。
-- **内容与素材**：视频素材、素材处理、内容裂变、AI 生成任务和生成版本管理。
-- **投流与营销**：广告账户、投流计划、预算、规则和平台指标同步。
-- **工作流与审核**：工作流编排、步骤执行、审核中心和任务状态跟踪。
-- **经营分析**：经营概览、财务、活动表现、平台指标、导出和 AI 成本分析。
-- **基础设施**：PostgreSQL、Redis/BullMQ、Outbox 事件、S3 兼容对象存储和平台适配器。
+### 业务功能
+
+- 组织、工作区、成员、角色、品牌授权和审计日志
+- 商品选品、选品快照、榜单筛选和商品详情
+- 百应商品、视频清单、原始 MP4 下载、封面和对象存储归档
+- 视频素材库、收藏、下载任务和资源中心
+- 内容裂变、视频/图片复刻、生成任务和创作记录
+- 投流计划、预算、活动表现和平台指标同步
+- 订阅、计费、申诉、消息和平台管理
+- PostgreSQL 业务数据库、Redis 队列、Outbox 事件和 S3 兼容存储
+
+### 百应采集链路
+
+当前稳定链路为：
+
+```text
+管理员登录专用浏览器
+→ 打开百应商品详情
+→ 捕获页面自身返回的视频清单
+→ 保存视频 ID、原页链接和签名 MP4 地址
+→ 使用页面自己的浏览器请求栈即时下载 MP4
+→ ffprobe 校验
+→ 上传 S3 兼容对象存储
+→ 写入 assets 和 video_materials
+→ 前端播放和后续内容创作
+```
+
+说明：
+
+- 百应网页登录态仍需要专用 Chromium。
+- 正常情况下不再依赖店透视按钮下载。
+- 店透视只作为清单缺少媒体地址或直链失败时的备用通道。
+- `10001010A` 或“环境存在风险”会触发风控冷却，不能在冷却期间连续重试。
+- 签名媒体地址有效期很短，必须在拿到清单后立即下载，不能延迟补抓。
 
 ## 技术栈
 
-- **前端**：React 19、TypeScript、Vite、React Router、TanStack Query/Table、Zustand、React Hook Form、Zod、ECharts。
-- **正式后端**：Node.js 22.12+、TypeScript、Fastify、PostgreSQL、Redis、BullMQ、AWS SDK S3。
-- **兼容 API 层**：Cloudflare Workers、Hono、D1、Wrangler。
-- **测试**：Vitest、Testing Library、Playwright、Node.js Test Runner。
-- **工程管理**：npm workspaces、共享 TypeScript contracts/domain 包。
+- Node.js `>= 22.12.0`，npm workspaces
+- React 19、TypeScript、Vite、React Router、TanStack Query、Zustand
+- Fastify、PostgreSQL、Redis、BullMQ、AWS SDK S3
+- Playwright + Python 3 采集桥接
+- FFmpeg / FFprobe
+- Vitest、Testing Library、Node.js Test Runner、Playwright E2E
 
 ## 项目结构
 
 ```text
 .
 ├─ apps/
-│  ├─ web/                 # React + Vite 正式前端
-│  ├─ server/              # Fastify 正式业务后端
-│  └─ api/                 # Cloudflare Workers/Hono 兼容 API 层
+│  ├─ web/                     # 正式前端
+│  ├─ server/                  # 正式后端、迁移、Worker
+│  └─ api/                     # 可选 Cloudflare 兼容 API
 ├─ packages/
-│  ├─ contracts/           # 前后端共享 API 契约和类型
-│  └─ domain/              # 领域模型与业务规则
-├─ demo/                   # 纯前端产品原型和交互参考
-├─ tests/                  # 后端、领域和跨模块测试
-├─ scripts/                # 数据库、认证和本地开发辅助脚本
-├─ 爬取抖音百应/           # 百应采集器源码、依赖和测试，不含登录态与采集产物
-├─ douyin-text-extract/     # 抖音视频提取工具源码，不含本机输出
-├─ docs/                   # 需求、架构、开发、部署和维护文档
-├─ .env.example            # 仅旧环境一次性导入模板，不参与服务启动
-└─ package.json            # Workspace 根配置和常用命令
+│  ├─ contracts/               # 前后端共享契约
+│  ├─ domain/                  # 领域规则
+│  └─ runtime-config/          # PostgreSQL 运行时配置
+├─ deploy/
+│  └─ local-linux/             # Linux Docker 一体化部署
+├─ scripts/                    # 开发、迁移、导入、运维脚本
+├─ 爬取抖音百应/               # 百应采集器及 Python 测试
+├─ tests/                      # 后端和跨模块测试
+└─ docs/                       # 详细文档
 ```
 
-## 环境要求
+## 配置原则
 
-独立部署与采集脚本交付边界见 [源码交付与独立部署](docs/source-distribution.md)。拉取源码不包含原部署者的数据库、密钥、登录态或采集数据，必须配置自己的服务和账号。
+项目正式服务不读取 `.env` 作为启动配置。运行时配置分为两层：
+
+1. **Bootstrap 配置**：PostgreSQL 连接和配置解密主密钥，保存在 `.local/bootstrap/connection.json` 或外部密钥管理器。
+2. **业务运行时配置**：加密写入 PostgreSQL `commerce.runtime_configuration`，通过 `npm run config:import` / `npm run config:set` 管理。
+
+本地 Docker 验收环境会在首次启动时自动生成 bootstrap 和演示配置；生产环境禁止直接复用这套固定密码和固定密钥。
+
+---
+
+## 方式一：本地源码开发
+
+适合在本机修改代码、调试前后端和运行测试。
+
+### 1. 环境要求
 
 - Node.js `>= 22.12.0`
-- npm `11.x`（项目使用 npm workspaces）
-- 正式后端本地开发：PostgreSQL
-- 异步任务：Redis
-- 图片/视频资产：MinIO 或其他 S3 兼容对象存储（可选）
-- Cloudflare API 层开发：Wrangler 及对应 Cloudflare 资源（可选）
+- npm 11.x
+- PostgreSQL 15+
+- Redis 7+（需要 Worker、下载任务和异步生成时）
+- S3 兼容对象存储（素材入库、封面和视频播放时需要）
+- FFmpeg / FFprobe（视频校验、封面提取和媒体处理时需要）
+- Python 3.11+（百应采集桥接时需要）
 
-## 快速开始
-
-### 1. 安装依赖
+### 2. 安装依赖
 
 ```bash
 npm install
 ```
 
-### 2. 初始化 PostgreSQL 配置
+### 3. 准备运行时配置
 
-应用配置不再从 ".env" 或 Vite 环境文件读取。首次部署前，通过受信任的密钥管理器把配置以 JSON 写入标准输入，再执行一次导入：
+准备一个只在本机临时存在的 JSON 文件，例如 `secure-config-export.json`：
+
+```json
+{
+  "DATABASE_URL": "postgresql://YOUR_USER:YOUR_PASSWORD@127.0.0.1:5432/YOUR_DATABASE",
+  "SETTINGS_ENCRYPTION_KEY": "至少32字节的高强度随机值",
+  "REDIS_URL": "redis://127.0.0.1:6379/0",
+  "ENABLE_WORKERS": "true",
+  "ENABLE_VIDEO_DOWNLOADS": "true",
+  "WEB_ORIGIN": "http://127.0.0.1:5173",
+  "API_BASE_URL": "same-origin",
+  "STORAGE_PROVIDER": "minio",
+  "STORAGE_ENDPOINT": "http://127.0.0.1:9000",
+  "STORAGE_BUCKET": "longdao-assets",
+  "STORAGE_REGION": "us-east-1",
+  "STORAGE_ACCESS_KEY": "YOUR_ACCESS_KEY",
+  "STORAGE_SECRET_KEY": "YOUR_SECRET_KEY"
+}
+```
+
+首次导入：
 
 ```powershell
 Get-Content .\secure-config-export.json -Raw | npm run config:import -- --from=-
 ```
 
-导入数据中的 "DATABASE_URL" 和 "SETTINGS_ENCRYPTION_KEY" 用于建立受 ACL 保护的本机 bootstrap 文件；其余应用配置加密后写入 PostgreSQL。导入完成后，删除自行导出的临时明文文件，并用 "npm run config:list" 仅查看配置键名和更新时间。后续修改用 "npm run config:set -- --key=配置键名"，值通过标准输入传入；修改后重启服务。
-
-迁移旧环境时可显式运行 "npm run config:import -- --from=.env"。这只是一次性迁移入口，服务启动、开发服务器和前端构建都不会读取 ".env"。PostgreSQL 连接地址、配置解密主密钥及独立账号恢复材料必须留在数据库之外的受保护 bootstrap/密钥管理器中，否则数据库不可用时无法连接，数据库单独泄露时也无法解密配置。
-
-### 3. 启动前端
+导入后删除临时明文文件。查看已配置键：
 
 ```bash
-npm run dev:web
+npm run config:list
 ```
 
-### 4. 启动正式后端
-
-先准备 PostgreSQL，然后执行迁移和本地种子：
+单项修改示例：
 
 ```bash
-npm run db:ensure-local
+printf '%s' 'http://127.0.0.1:5173' | npm run config:set -- --key=WEB_ORIGIN
+```
+
+配置修改后重启服务。
+
+### 4. 数据库迁移和本地种子
+
+```bash
 npm run db:migrate:server
 npm run db:seed:server
-npm run dev:server
 ```
 
-本机已有 MinIO 数据时，后端启动会自动检查存储；也可以单独检查：
+`db:seed:server` 只适用于本地演示数据库，会创建演示工作区和本地管理员。正式服务器不要执行演示种子。
 
-```bash
-npm run dev:storage
-```
-
-后端从 PostgreSQL 读取平台存储凭据，固定使用原有 `.local/minio/data` 目录，并在监听端口前校验存储桶。服务未启动时自动启动；本项目的 MinIO 凭据不匹配时自动重启并保留数据；运行中短暂断连时合并恢复请求并重试。不会管理其他项目或远程存储，也不会创建空素材库。使用 `LOCAL_STORAGE_AUTO_START=false` 可关闭自动管理，单独执行 `npm run dev:storage` 仅检查或启动，不自动修正已运行服务。
-
-素材封面使用带工作区鉴权的固定地址，每次访问获取新签名，不依赖持久化的临时链接。播放器在签名到期前自动续期，保留播放进度；加载失败有有限自动重试，并在网络恢复或返回页面时重新检查。真实文件缺失与存储暂时不可达分别报错，不会把存储故障描述成需要重新上传。
-
-### 5. 启动兼容 API 层（可选）
-
-```bash
-npm run dev:api
-```
-
-### 6. 体验产品原型（可选）
-
-`demo/` 不依赖正式后端，可直接启动静态服务器：
-
-```bash
-python -m http.server 4173 --directory demo
-```
-
-然后访问 `http://127.0.0.1:4173`。
-
-## 常用命令
-
-```bash
-# 构建全部工作区
-npm run build
-
-# 分别构建
-npm run build:web
-npm run build:server
-npm run build:api
-
-# 类型检查
-npm run typecheck
-npm run typecheck:web
-npm run typecheck:server
-
-# 前端单元测试和 E2E 测试
-npm run test:web
-npm run test:e2e
-
-# 运行后端与跨模块测试
-npm test
-```
-
-集成测试需要隔离 PostgreSQL、Redis 或外部服务；不得将测试指向正式业务数据库。首次运行前请先阅读 `docs/local-postgres-quickstart.md` 和相关测试说明。
-
-## 数据库与服务模式
-
-正式业务数据由 `apps/server/` 管理，PostgreSQL 迁移文件位于：
+本地默认账号：
 
 ```text
-apps/server/migrations/postgres/
+admin@longdao.local
+admin123
 ```
 
-推荐的本地初始化流程：
+该账号只能用于本地验收，上线前必须创建正式管理员并停用或删除演示账号。
+
+### 5. 启动完整开发环境
 
 ```bash
-npm run db:ensure-local
-npm run db:migrate:server
-npm run db:seed:server
+npm run dev
 ```
 
-开发环境中的选品数据源可以通过以下变量控制：
+默认地址：
+
+- Web：`http://127.0.0.1:5173`
+- API：`http://127.0.0.1:4000`
+
+常用管理命令：
+
+```bash
+npm run dev:status
+npm run dev:stop
+```
+
+### 6. 本地 Object Storage
+
+可以使用 MinIO、RustFS 或其他 S3 兼容服务。必须保证：
+
+- bucket 已创建
+- `STORAGE_ENDPOINT` 可从 API 容器/进程访问
+- Access Key 有读写对象权限
+- bucket 的 CORS 或同源代理满足播放器访问要求
+
+### 7. 本地百应采集
+
+需要：
+
+- 有界面 Chromium / Chrome
+- 保持百应登录态
+- Playwright Python 依赖
+- FFmpeg / FFprobe
+- 可用对象存储
+- 专用浏览器 CDP 地址，例如 `http://127.0.0.1:9223`
+
+建议先只采集 1 个商品、20 条视频验证完整链路，再进行更大范围采集。
+
+### 8. 测试与构建
+
+```bash
+npm run typecheck
+npm run test:web
+npm run build
+```
+
+Python 采集器测试：
+
+```powershell
+cd .\爬取抖音百应
+py -m unittest discover -s tests -p "test_*.py"
+```
+
+---
+
+## 方式二：本地 Linux Docker 部署
+
+适合 Windows/macOS 开发机用 Linux 容器复现服务器环境。
+
+### 1. 准备本地文件
+
+在仓库根目录创建：
+
+```text
+.local/docker/diantoushi.crx
+```
+
+该文件可选，只在需要店透视备用下载通道时使用。不要提交到 Git。
+
+创建存储凭据：
+
+```powershell
+Copy-Item deploy/local-linux/storage.env.example deploy/local-linux/storage.env
+```
+
+编辑 `storage.env`，设置随机的 RustFS/S3 Access Key 和 Secret Key。该文件已被 `.gitignore` 忽略，不能提交。
+
+### 2. 启动
+
+```powershell
+docker compose -f deploy/local-linux/compose.yaml up -d --build
+docker compose -f deploy/local-linux/compose.yaml ps
+```
+
+默认访问地址：
+
+- 管理平台：`http://127.0.0.1:4173/`
+- 健康检查：`http://127.0.0.1:4173/api/health`
+- 就绪检查：`http://127.0.0.1:4173/api/ready`
+- 专用浏览器 VNC：`127.0.0.1:5900`（仅本机映射，无密码，禁止暴露公网）
+
+当前 Compose 包含：
+
+- PostgreSQL
+- Redis
+- RustFS
+- App（API + Web + Xvfb + Chromium + x11vnc + Python 采集环境）
+
+### 3. 首次登录和采集
+
+1. 使用本地演示管理员登录。
+2. 打开“数据选品”中的百应登录入口，完成扫码。
+3. 选择一个行业和一个二级类目。
+4. 先运行 1 个商品、20 条视频的小规模采集。
+5. 检查 `pluginReady`、素材状态、MP4 下载和播放是否正常。
+6. 验证后再启用每日采集。
+
+### 4. 本地数据保留
+
+Compose 使用命名卷保存：
+
+- PostgreSQL
+- Redis
+- RustFS 对象
+- 应用 bootstrap
+- 百应采集运行目录
+- Chromium 登录态
+
+停止服务：
+
+```powershell
+docker compose -f deploy/local-linux/compose.yaml down
+```
+
+不要加 `-v`，除非明确要清空数据库、对象存储和浏览器登录态。
+
+---
+
+## 方式三：服务器部署
+
+以下以 Linux 服务器和 Docker Compose 为例。生产环境必须使用独立随机密钥、强密码、HTTPS 和至少一个反向代理。
+
+### 1. 服务器要求
+
+最低建议：
+
+- 4 vCPU
+- 8 GB RAM（百应采集、Chromium、FFmpeg 建议 12 GB 以上）
+- 至少 50 GB 可用磁盘
+- Docker Engine 24+ 和 Compose v2
+- 可以访问 Docker Hub、ghcr.io、Debian 软件源和百应/抖音 CDN
+- 固定公网入口域名和 HTTPS 证书
+
+安全要求：
+
+- 不要向公网开放 PostgreSQL、Redis、RustFS 管理端口
+- 不要把 VNC `5900` 和 Chromium CDP `9223` 暴露到公网
+- 不要使用仓库里的本地默认密码和固定密钥
+- 不要复制其他环境的 `.local`、数据库卷或 Chromium profile
+
+### 2. 拉取代码并切换分支
+
+```bash
+git clone https://github.com/XiaoLinng-ovo/longdao-dh.git
+cd longdao-dh
+git checkout adapt
+```
+
+如已经部署过：
+
+```bash
+git fetch origin
+git checkout adapt
+git pull --ff-only origin adapt
+```
+
+### 3. 准备环境文件
+
+复制存储凭据模板：
+
+```bash
+cp deploy/local-linux/storage.env.example deploy/local-linux/storage.env
+```
+
+生成随机凭据：
+
+```bash
+openssl rand -hex 32
+```
+
+把两个不同的随机值写入：
 
 ```dotenv
-PRODUCT_SELECTION_DEFAULT_SOURCE=mock
-JULIANG_BAIYING_ENABLED=false
+RUSTFS_ACCESS_KEY=...
+RUSTFS_SECRET_KEY=...
 ```
 
-平台适配器默认使用真实模式；仅在本地演示或自动化测试中，才建议显式设置：
+不要提交 `storage.env`。
 
-```dotenv
-PLATFORM_ADAPTER_MODE=mock
+### 4. 生产 Compose 前必须修改的值
+
+复制并修改部署配置。至少调整：
+
+- PostgreSQL 密码
+- `SETTINGS_ENCRYPTION_KEY`
+- `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY`
+- `WEB_ORIGIN`
+- 域名
+- 反向代理和 HTTPS
+- 数据卷备份目录
+
+当前 `deploy/local-linux/entrypoint.sh` 包含本地验收默认值。不要在服务器直接使用这些值上线：
+
+```text
+DATABASE_URL=postgresql://longdao:longdao@postgres:5432/longdao
+SETTINGS_ENCRYPTION_KEY=local-docker-settings-key-2026-very-long
+WEB_ORIGIN=http://127.0.0.1:4173
 ```
 
-## 安全说明
+服务器上线前应修改为正式值，例如：
 
-- `.env`、`.env.*`、`.local/`、数据库文件、日志、私钥、证书和本地数据文件已加入 `.gitignore`。
-- `.env.example` 仅供旧环境一次性导入使用，不是服务运行配置文件。
-- 不要将平台 Access Token、AI API Key、数据库密码、S3 密钥或用户数据写入源码、测试快照和文档。
-- 如果凭据曾经被提交到 Git，应立即撤销并重新生成；仅删除工作区文件不能清除 Git 历史中的泄露。
+```text
+WEB_ORIGIN=https://your-domain.example
+DATABASE_URL=postgresql://longdao:STRONG_PASSWORD@postgres:5432/longdao
+SETTINGS_ENCRYPTION_KEY=<至少32字节随机值>
+```
 
-## 文档索引
+### 5. 启动
 
-- [开发任务看板](docs/development-task-board.md)
-- [实现路线图](docs/implementation-roadmap.md)
-- [开发进度与技术栈汇总](docs/项目开发进度与技术栈汇总.md)
+```bash
+docker compose -f deploy/local-linux/compose.yaml up -d --build
+docker compose -f deploy/local-linux/compose.yaml ps
+```
+
+首次启动会：
+
+- 创建 PostgreSQL、Redis、RustFS 和 App
+- 执行数据库迁移
+- 导入运行时配置
+- 启动 API、Web、Worker、Xvfb、Chromium 和 VNC
+- 执行健康检查
+
+### 6. 反向代理
+
+推荐拓扑：
+
+```text
+Internet
+  → HTTPS 反向代理（Caddy/Nginx）
+  → 127.0.0.1:4173
+  → App
+      → API 127.0.0.1:4000
+      → PostgreSQL / Redis / RustFS
+```
+
+反向代理要求：
+
+- 强制 HTTPS
+- 保留同源 `/api/*`
+- 支持 WebSocket 升级
+- 不缓存登录、任务、视频和下载接口
+- 不记录 Cookie、Authorization、视频签名 URL
+- 限制上传体积和请求超时
+
+Nginx 核心代理示例：
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name your-domain.example;
+
+    client_max_body_size 300m;
+
+    location / {
+        proxy_pass http://127.0.0.1:4173;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 300s;
+    }
+}
+```
+
+如果使用项目自带的 `scripts/serve-public-web.mjs`，它已经代理 `/api/*` 和专用浏览器 WebSocket。不要在反向代理中改写 `/api` 路径。
+
+### 7. 首次服务器初始化
+
+1. 使用正式管理员登录。
+2. 在后台配置自己的 AI、存储、邮件和平台连接。
+3. 打开百应登录入口并扫码。
+4. 用 1 个商品、20 条视频完成真实采集验收。
+5. 检查 MP4 下载、ffprobe 校验、对象存储回读和前端播放。
+6. 确认没有问题后再启用每日采集和正式用户。
+
+### 8. 备份
+
+必须分别备份：
+
+- PostgreSQL 数据库
+- RustFS/S3 对象存储
+- `.local/bootstrap/connection.json` 或其外部密钥管理器副本
+- 百应 Chromium 持久化目录
+- 采集运行目录
+- 反向代理和证书配置
+
+不要把 bootstrap、数据库备份和对象存储放在同一块磁盘且只保留一份。
+
+### 9. 升级
+
+```bash
+git fetch origin
+git checkout adapt
+git pull --ff-only origin adapt
+docker compose -f deploy/local-linux/compose.yaml build app
+docker compose -f deploy/local-linux/compose.yaml up -d --no-deps app
+docker compose -f deploy/local-linux/compose.yaml ps
+```
+
+升级前先备份数据库和对象存储。不要使用 `docker compose down -v` 清理命名卷。
+
+---
+
+## 常用运维命令
+
+```bash
+# 查看全部服务
+docker compose -f deploy/local-linux/compose.yaml ps
+
+# 查看应用日志
+docker compose -f deploy/local-linux/compose.yaml logs -f app
+
+# 重启应用
+docker compose -f deploy/local-linux/compose.yaml restart app
+
+# 只重建应用
+docker compose -f deploy/local-linux/compose.yaml up -d --no-deps --build app
+
+# 停止但不删除数据卷
+docker compose -f deploy/local-linux/compose.yaml down
+```
+
+## 百应采集排障
+
+### `10001010A` / 环境存在风险
+
+说明百应详情接口触发风控。正确做法：
+
+1. 停止当前采集任务。
+2. 进入专用 Chromium 完成登录/验证。
+3. 等待冷却时间结束。
+4. 先用 1 个商品、20 条视频做小样本验证。
+5. 不要连续快速点击“继续采集”。
+
+### 视频只有链接、没有 MP4
+
+检查：
+
+- 采集清单是否拿到 `media_info.video_url`
+- 是否在拿到签名地址后立即下载
+- FFmpeg / FFprobe 是否可用
+- 对象存储是否配置正确
+- `pluginReady` 是否等于 `committedVideos`
+
+### 页面一直自动刷新
+
+检查浏览器是否仍在运行旧前端构建，强制刷新一次；同时确认没有旧的未完成下载任务不断轮询。素材页会在存在待入库素材时定期刷新状态，这是正常行为，但不应该整页重载。
+
+## 安全
+
+- `.env`、`.local/`、数据库 dump、浏览器 profile、Cookies、storage state、日志和采集产物不得提交。
+- 真实密钥只能通过密钥管理器和 PostgreSQL 运行时配置管理。
+- 如果凭据曾进入 Git，必须立即轮换，不能只删除工作区文件。
+- 演示账号、默认密码和固定密钥不得用于生产。
+
+## 相关文档
+
+- [源码交付与独立部署](docs/source-distribution.md)
 - [Server 模式开发说明](docs/server-mode-development.md)
 - [本地 PostgreSQL 快速启动](docs/local-postgres-quickstart.md)
-- [数据库与存储决策](docs/database-storage-decision.md)
+- [公开 Web 运维](docs/public-web-operation.md)
+- [店透视远程操作](docs/buyin-plugin-desktop.md)
+- [百应 Web 登录](docs/buyin-web-login.md)
 - [维护记录](docs/maintenance-log.md)
-- [技术参考设计评审](docs/technology-reference-design-review.md)
-
-## 开发状态
-
-项目正在持续迭代中。提交功能代码时，请同步更新必要的数据库迁移、共享契约、测试和开发文档，并确认未将任何本地凭据或业务数据加入提交。
 
 ## License
 
-当前仓库尚未声明开源许可证，未经项目维护者授权请勿将其作为开源项目再分发。
+当前仓库尚未声明开源许可证，未经项目维护者授权请勿再分发。

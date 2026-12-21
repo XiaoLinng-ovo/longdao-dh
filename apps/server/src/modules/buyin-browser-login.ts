@@ -29,7 +29,8 @@ const PLUGIN_PROBE_LIFETIME = 105_000;
 const browserKey = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex');
 
 export async function startDriver(onMessage: (message: Message) => void, onExit: () => void, site: 'buyin' | 'douyin' = 'buyin', scriptPath = join(buyinRuntimePath(), 'scripts', 'buyin-browser-login.py')): Promise<Driver> {
-  const endpoint = site === 'buyin' && buyinPluginDownloadsEnabled() ? pluginBrowserEndpoint() : undefined;
+  const attachDedicatedCdp = site === 'buyin' && (buyinPluginDownloadsEnabled() || process.env.BUYIN_COLLECTOR_LOGIN_CDP?.trim().toLowerCase() === 'true');
+  const endpoint = attachDedicatedCdp ? pluginBrowserEndpoint() : undefined;
   const profile = await mkdtemp(join(tmpdir(), 'longdao-buyin-login-'));
   let child: ChildProcessWithoutNullStreams;
   try {

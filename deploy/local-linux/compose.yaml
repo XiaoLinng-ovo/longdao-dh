@@ -1,0 +1,87 @@
+name: longdao-local-linux
+services:
+  postgres:
+    restart: unless-stopped
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: longdao
+      POSTGRES_PASSWORD: longdao
+      POSTGRES_DB: longdao
+    volumes:
+      - longdao_local_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U longdao -d longdao"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  redis:
+    restart: unless-stopped
+    image: redis:7-alpine
+    volumes:
+      - longdao_local_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  rustfs:
+    restart: unless-stopped
+    image: ghcr.io/rustfs/rustfs:1.0.1-glibc
+    env_file:
+      - ./storage.env
+    environment:
+      RUSTFS_ADDRESS: :9000
+      RUSTFS_CONSOLE_ADDRESS: :9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: error
+      RUSTFS_OBS_LOG_DIRECTORY: /tmp/rustfs-logs
+    command: ["/data"]
+    volumes:
+      - longdao_local_storage:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+  app:
+    restart: unless-stopped
+    build:
+      context: ../..
+      dockerfile: deploy/local-linux/Dockerfile
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-bookworm-slim}
+    env_file:
+      - ./storage.env
+    environment:
+      LOCAL_DOCKER: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:4173:4173"
+      - "127.0.0.1:5900:5900"
+    volumes:
+      - longdao_local_app:/app/.local
+      - longdao_local_buyin:/data/buyin
+      - longdao_local_chrome:/data/chrome
+      - ./../../.local/docker:/mnt/local-assets:ro
+      - ./entrypoint.sh:/usr/local/bin/longdao-entrypoint:ro
+    shm_size: 1gb
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4000/api/health >/dev/null && curl -fsS http://127.0.0.1:4173/ >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 90s
+volumes:
+  longdao_local_postgres:
+  longdao_local_redis:
+  longdao_local_storage:
+  longdao_local_app:
+  longdao_local_buyin:
+  longdao_local_chrome:

@@ -1,0 +1,9 @@
+.git
+.local
+**/node_modules
+**/dist
+**/.venv
+**/__pycache__
+*.crx
+*.zip
+deploy/local-linux/storage.env

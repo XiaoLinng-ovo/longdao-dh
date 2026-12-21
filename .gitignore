@@ -134,3 +134,5 @@ $null
 /search-video.json
 /*.mp4
 
+
+/deploy/local-linux/storage.env

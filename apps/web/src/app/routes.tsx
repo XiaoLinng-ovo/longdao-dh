@@ -3,7 +3,7 @@ import { downloadBatchState, sameDownloadSelection } from '../services/video-dow
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { originalFissionApi } from '../services/fission-pipeline-api';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { lazy, useEffect, useRef, useState } from 'react';
+import { useCallback, lazy, useEffect, useRef, useState } from 'react';
 const ContentFissionPage = lazy(() => import('../pages/content-fission/ContentFissionPage').then(module => ({ default: module.ContentFissionPage })));
 const FissionBatchWorkspace = lazy(() => import('../pages/content-fission/FissionBatchWorkspace').then(module => ({ default: module.FissionBatchWorkspace })));
 const ProductSelectionPage = lazy(() => import('../pages/product-selection/ProductSelectionPage').then(module => ({ default: module.ProductSelectionPage })));
@@ -228,6 +228,10 @@ function ScopedVideoRoute({ state, patch, notify, queueKey }: RouteContext & { q
     }
   };
   const unfinished = downloadBatchState(downloads.batch) === 'active';
+  const clearStaleSelection = useCallback(() => {
+    patch({ selectedProductIds: [], selectedVideoIds: [], currentStep: 'product' });
+    notify('原选品已失效，已自动切回全部素材库');
+  }, [notify, patch]);
   return <>
     <VideoMaterialsPage key={location.key} searchKeyword={new URLSearchParams(location.search).get('q') ?? undefined} initialView={state.videoMaterials?.view ?? (location.state?.videoScope === 'selected' ? 'selected' : 'library')} selectedProductIds={state.selectedProductIds} selectedVideoIds={state.selectedVideoIds}
       headerActions={apiMode === 'server' ? <VideoDownloadPanel flow={downloads} /> : undefined}
@@ -237,6 +241,7 @@ function ScopedVideoRoute({ state, patch, notify, queueKey }: RouteContext & { q
       confirmWithoutSelection={apiMode === 'server' && unfinished}
       onUseApprovedForAdflow={(videoIds) => { patch({ selectedVideoIds: videoIds, currentStep: 'adflow' }); logOperation('video.approved.to.adflow', String(videoIds.length)); navigate('/adflow'); }}
       onSelectedVideoIdsChange={(ids) => { patch({ selectedVideoIds: ids, currentStep: 'video' }); logOperation('video.select', String(ids.length)); }}
+      onStaleSelection={clearStaleSelection}
       onBulkDownload={apiMode === 'server' ? () => void startBulkDownload() : undefined}
       bulkDownloadDisabled={downloads.busy || downloads.restoring || unfinished}
       bulkDownloadProgress={bulkProgress}

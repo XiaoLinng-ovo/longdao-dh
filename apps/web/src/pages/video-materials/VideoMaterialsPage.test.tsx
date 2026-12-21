@@ -399,6 +399,17 @@ describe('VideoMaterialsPage library recovery', () => {
     expect(screen.getByTestId('video.preview.external.footer')).toHaveAttribute('href', material.sourceUrl);
   });
 
+  it('选中商品失效时通知上层清除失效选择，同时保留明确错误', async () => {
+    const onStaleSelection = vi.fn();
+    const listVideos = vi.fn().mockImplementation(async (filters) => {
+      if (filters.productIds.length) throw new ServerApiError('历史商品不存在', 'PRODUCT_SELECTION_PRODUCT_NOT_FOUND', 404);
+      return [material];
+    });
+    render(<VideoMaterialsPage initialView="selected" selectedProductIds={['old-product']} selectedVideoIds={['old-video']} listVideos={listVideos} onStaleSelection={onStaleSelection} onSelectedVideoIdsChange={vi.fn()} onConfirm={vi.fn()} />);
+    await waitFor(() => expect(onStaleSelection).toHaveBeenCalledOnce());
+    expect(await screen.findByRole('alert')).toHaveTextContent('历史商品不存在');
+  });
+
   it('匹配校验报错后可主动返回全库，保留严格匹配校验', async () => {
     const listVideos = vi.fn().mockImplementation(async (filters) => {
       if (filters.productIds.length) throw new ServerApiError('历史商品不存在', 'PRODUCT_SELECTION_PRODUCT_NOT_FOUND', 404);

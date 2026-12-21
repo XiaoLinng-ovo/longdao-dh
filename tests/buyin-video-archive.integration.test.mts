@@ -41,11 +41,9 @@ test('automatic archive transaction, deduplication, three attempts, fencing, rec
       assert.equal((await query('SELECT count(*)::int AS n FROM video_download_jobs'))!.rows[0].n, 0);
       const collected = (await query('SELECT metadata FROM video_materials WHERE workspace_id=$1 AND metadata->>\'sourceVideoId\'=$2',
         [workspace, bundle().periods[0]!.videos[0]!['视频ID']]))!.rows[0].metadata;
-      assert.equal(collected.sourceUrl, undefined);
-      assert.ok(collected.coverUrl);
       const sourceUrl = `https://www.douyin.com/video/${bundle().periods[0]!.videos[0]!['视频ID']}`;
-      await query('UPDATE video_materials SET metadata=jsonb_set(metadata,\'{sourceUrl}\',$3::jsonb) WHERE workspace_id=$1 AND metadata->>\'sourceVideoId\'=$2',
-        [workspace, bundle().periods[0]!.videos[0]!['视频ID'], JSON.stringify(sourceUrl)]);
+      assert.equal(collected.sourceUrl, sourceUrl);
+      assert.ok(collected.coverUrl);
       await withTransaction(client => enqueueBuyinVideoArchive(client, workspace!, admin));
       assert.equal((await query('SELECT count(*)::int AS n FROM video_download_jobs'))!.rows[0].n, 1);
       assert.equal(await withTransaction(client => enqueueBuyinVideoArchive(client, workspace!, admin)), 0);

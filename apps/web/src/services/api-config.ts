@@ -74,7 +74,7 @@ export function resolveRuntimeApiBaseUrl(
  */
 export const apiMode: ApiMode = resolveApiMode(import.meta.env.VITE_API_MODE);
 export const apiBaseUrl = resolveRuntimeApiBaseUrl(
-  import.meta.env.VITE_API_BASE_URL,
+  import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.PROD ? 'same-origin' : undefined),
   typeof window === 'undefined' ? undefined : window.location.href,
   import.meta.env.DEV,
 );

@@ -158,7 +158,7 @@ server.on('upgrade', (req, socket, head) => {
   });
   upstream.end();
 });
-server.listen(port, '127.0.0.1', () => console.log('Public web listening at http://127.0.0.1:' + port));
+server.listen(port, process.env.PUBLIC_WEB_HOST ?? '127.0.0.1', () => console.log('Public web listening at http://127.0.0.1:' + port));
 
 process.on('message', message => {
   if (message?.type === 'public-test:shutdown') {

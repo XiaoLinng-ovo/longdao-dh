@@ -37,6 +37,7 @@ export interface VideoMaterialsPageProps {
   selectedVideoIds: string[];
   listVideos?: ListVideos;
   onSelectedVideoIdsChange(ids: string[]): void;
+  onStaleSelection?(): void;
   onConfirm(selectedVideos?: VideoMaterial[]): void;
   readyConfirmLabel?: string;
   confirmLabel?: string;
@@ -59,6 +60,7 @@ export function VideoMaterialsPage({
   selectedVideoIds,
   listVideos = apiClient.videos.list,
   onSelectedVideoIdsChange,
+  onStaleSelection,
   onConfirm,
   confirmLabel = '确认视频，开始裂变分析 ↗',
   readyConfirmLabel,
@@ -151,7 +153,13 @@ export function VideoMaterialsPage({
         const items = await listVideos({ ...filters, signal: controller.signal, onProgress: receive });
         receive(items);
       } catch (reason) {
-        if (active) setError(reason instanceof ServerApiError ? reason.message : '视频素材暂时无法加载，请稍后重试。');
+        if (active) {
+          if (matchingSelection && reason instanceof ServerApiError
+              && (reason.code === 'PRODUCT_SELECTION_PRODUCT_NOT_FOUND' || reason.code === 'PRODUCT_SELECTION_MAPPING_REQUIRED')) {
+            onStaleSelection?.();
+          }
+          setError(reason instanceof ServerApiError ? reason.message : '视频素材暂时无法加载，请稍后重试。');
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -159,7 +167,7 @@ export function VideoMaterialsPage({
 
     void loadVideos();
     return () => { active = false; controller.abort(); };
-  }, [filters, listVideos, recreationMode, scopedProductIds, reload]);
+  }, [filters, listVideos, matchingSelection, onStaleSelection, recreationMode, reload]);
 
   const hasPendingArchive = videos.some((video) => Boolean(video.sourceUrl?.trim()) && !videoReadiness(video).readyForFission);
   useEffect(() => {

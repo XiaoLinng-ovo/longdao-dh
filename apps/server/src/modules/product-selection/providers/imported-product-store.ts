@@ -6,6 +6,7 @@ import { isDatabaseConfigured, query, withTransaction } from '../../../infrastru
 import type { PoolClient } from 'pg';
 import { computeShortVideoScore } from '../scoring.js';
 import { PRODUCT_SCORE_SETTINGS_SECTION, snapshotProductScores, type ProductScoreSnapshot } from '../scoring-snapshot.js';
+import { BUYIN_CATEGORIES } from '../../buyin-categories.js';
 import type {
   ProductSelectionCategory,
   ProductSelectionCategoryLevel,
@@ -429,7 +430,9 @@ async function loadVisibleImportedProductRows(workspaceId: string, client?: Pool
   return [...rows.values()];
 }
 
-async function isImportedCollectionCleared(workspaceId: string): Promise<boolean> {
+async function isImportedCollectionActive(workspaceId: string): Promise<boolean> {
+  // Browser collection is usable before the first import produces any products.
+  if (process.env.BUYIN_COLLECTOR_ENABLED?.trim().toLowerCase() === 'true') return true;
   const result = await query<{ cleared: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM commerce.workspace_settings WHERE workspace_id=$1
        AND section='data-sources' AND values->>'selectionCollectionResetAt' IS NOT NULL) AS cleared`,
@@ -461,7 +464,7 @@ export async function searchImportedProducts(input: ProductSelectionFilters): Pr
     [input.workspaceId, scoreSection, JSON.stringify(result.snapshot)]);
     return { rows, scored: result.products, hasImportedRows, hasModeRows };
   });
-  if (!hasImportedRows && !await isImportedCollectionCleared(input.workspaceId)) return null;
+  if (!hasImportedRows && !await isImportedCollectionActive(input.workspaceId)) return null;
   const keyword = input.keyword?.trim().toLowerCase();
   const filteredRows = rows.filter((row) => {
     if (input.selectionMode && (row.metadata.selectionMode ?? 'creator') !== input.selectionMode) return false;
@@ -543,6 +546,22 @@ function categoryNodeId(path: string[], level: number): string {
   return `imported-${categoryLevels[level]}:${path.join(' / ')}`;
 }
 
+function buyinCatalogTaxonomy(): { tree: ProductSelectionCategory[]; options: Record<ProductSelectionCategoryLevel, ProductSelectionFilterOption[]> } {
+  const industries = new Map<string, ProductSelectionCategory & { children: ProductSelectionCategory[] }>();
+  const categoryOptions: ProductSelectionFilterOption[] = [];
+  for (const item of BUYIN_CATEGORIES) {
+    let industry = industries.get(item.industryName);
+    if (!industry) {
+      industry = { id: item.industryName, name: item.industryName, parentId: null, level: 'industry', sortOrder: industries.size, productCount: 0, children: [] };
+      industries.set(item.industryName, industry);
+    }
+    industry.children.push({ id: item.name, name: item.name, parentId: industry.id, level: 'category', sortOrder: industry.children.length, productCount: 0 });
+    categoryOptions.push({ id: item.name, value: item.name, label: item.name, count: 0, parentId: industry.id, level: 'category' });
+  }
+  const tree = [...industries.values()];
+  const industryOptions = tree.map(({ id, name, productCount }) => ({ id, value: name, label: name, count: productCount, parentId: null, level: 'industry' as const }));
+  return { tree, options: { industry: industryOptions, category: categoryOptions, subcategory: [], leaf: [] } };
+}
 function importedTaxonomy(rows: ImportedRow[]): {
   tree: ProductSelectionCategory[];
   options: Record<ProductSelectionCategoryLevel, ProductSelectionFilterOption[]>;
@@ -601,14 +620,14 @@ function importedTaxonomy(rows: ImportedRow[]): {
 
 export async function importedCategories(workspaceId: string): Promise<ProductSelectionCategory[] | null> {
   const rows = await loadVisibleImportedProductRows(workspaceId);
-  if (!rows.length && !await isImportedCollectionCleared(workspaceId)) return null;
-  return importedTaxonomy(rows).tree;
+  if (!rows.length && !await isImportedCollectionActive(workspaceId)) return null;
+  return rows.length ? importedTaxonomy(rows).tree : buyinCatalogTaxonomy().tree;
 }
 
 export async function importedFilterOptions(workspaceId: string): Promise<ProductSelectionFilterOptions | null> {
   const rows = await loadVisibleImportedProductRows(workspaceId);
-  if (!rows.length && !await isImportedCollectionCleared(workspaceId)) return null;
-  const taxonomy = importedTaxonomy(rows);
+  if (!rows.length && !await isImportedCollectionActive(workspaceId)) return null;
+  const taxonomy = rows.length ? importedTaxonomy(rows) : buyinCatalogTaxonomy();
   const industries = taxonomy.options.industry;
   const count = rows.length;
   const option = (value: string, label = value): ProductSelectionFilterOption => ({ value, label, count });

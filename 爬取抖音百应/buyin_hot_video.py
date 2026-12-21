@@ -57,7 +57,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -66,7 +66,7 @@ from playwright.sync_api import Error as PWError
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
-PROFILE_DIR = ROOT / ".chrome-profile"
+PROFILE_DIR = Path(os.environ.get("BUYIN_CHROME_PROFILE", str(ROOT / ".chrome-profile")))
 OUT_DIR = ROOT / DEFAULT_OUTPUT_FOLDER
 
 BUYIN_HOST = "buyin.jinritemai.com"
@@ -187,6 +187,8 @@ VIDEO_COLUMNS = [
     "下单转化率",
     "点击率",
     "视频时长(秒)",
+    "视频链接",
+    "视频媒体地址",
 ]
 
 
@@ -196,6 +198,30 @@ VIDEO_COLUMNS = [
 
 def log(msg: str) -> None:
     print(msg, flush=True)
+
+
+def risk_cooldown_path(out_dir: Path) -> Path:
+    return Path(out_dir) / "risk-cooldown.json"
+
+
+def active_risk_cooldown(out_dir: Path, now: float | None = None) -> Optional[Dict[str, Any]]:
+    data = load_json(risk_cooldown_path(out_dir))
+    if not isinstance(data, dict):
+        return None
+    until = data.get("until")
+    if not isinstance(until, (int, float)) or float(until) <= (now if now is not None else time.time()):
+        risk_cooldown_path(out_dir).unlink(missing_ok=True)
+        return None
+    return data
+
+
+def start_risk_cooldown(out_dir: Path, reason: str, seconds: float) -> Dict[str, Any]:
+    until = time.time() + max(60.0, float(seconds))
+    data = {"until": until, "reason": reason[:500],
+            "retryAt": datetime.fromtimestamp(until).astimezone().isoformat(timespec="seconds")}
+    save_json(risk_cooldown_path(out_dir), data)
+    log(f"[风控熔断] {reason[:200]}；暂停到 {data['retryAt']}，期间禁止继续请求百应")
+    return data
 
 
 class RiskControl(Exception):
@@ -882,15 +908,19 @@ def collect_products(page, industry_id: int, args,
             return
         try:
             response = request.response()
+            request_meta = request_parameters.get(number, {})
             if response is None or response.status != 200:
-                failures[number] = f"HTTP {response.status}" if response else "榜单请求没有响应"
+                status = response.status if response else None
+                failures[number] = f"榜单请求 HTTP 失败（status={status}）" if response else "榜单请求没有响应"
+                log(f"[诊断][榜单响应] page={number} params={json.dumps(request_meta, ensure_ascii=False, sort_keys=True)} status={status} outcome=transport_error")
                 return
             payload = response.json()
             if not isinstance(payload, dict) or payload.get("code", 0) not in (0, "0"):
                 message = (payload.get("msg") or payload.get("message")) if isinstance(payload, dict) else ""
                 code = payload.get("code") if isinstance(payload, dict) else None
-                failures[number] = "榜单请求触发安全验证" if str(code) == "10001010A" else str(
-                    message or f"榜单接口返回业务错误（{code}）")[:300]
+                safe_message = str(message or "未提供错误消息")[:300]
+                failures[number] = "榜单请求触发安全验证" if str(code) == "10001010A" else f"榜单接口业务失败（code={code}）：{safe_message}"
+                log(f"[诊断][榜单响应] page={number} params={json.dumps(request_meta, ensure_ascii=False, sort_keys=True)} status={response.status} code={code} message={json.dumps(safe_message, ensure_ascii=False)} outcome=business_error")
                 return
             data = payload.get("data")
             if not isinstance(data, dict) or not isinstance(data.get("video_list"), list) or not isinstance(data.get("has_more"), bool):
@@ -907,6 +937,7 @@ def collect_products(page, industry_id: int, args,
             # Keep the first validated response for each page. Duplicate callbacks cannot overwrite it.
             if number not in pages:
                 pages[number] = data
+                log(f"[诊断][榜单响应] page={number} params={json.dumps(request_meta, ensure_ascii=False, sort_keys=True)} status={response.status} code={payload.get('code', 0)} video_count={len(data['video_list'])} has_more={data['has_more']} outcome=accepted")
                 log(f"[列表] {label} · {PERIOD_NAMES[period]}：第 {number} 页返回 {len(data['video_list'])} 条视频")
             failures.pop(number, None)
         except (ValueError, TypeError, PWError):
@@ -917,7 +948,13 @@ def collect_products(page, industry_id: int, args,
         if number is not None:
             pending[number].discard(request)
             if number not in pages:
-                failures[number] = "榜单请求网络失败"
+                try:
+                    failure = request.failure
+                    error_text = failure.get("errorText") if isinstance(failure, dict) else str(failure or "未知网络错误")
+                except Exception:
+                    error_text = "无法读取浏览器网络错误详情"
+                failures[number] = f"榜单请求网络失败：{str(error_text)[:240]}"
+                log(f"[诊断][榜单网络] page={number} params={json.dumps(request_parameters.get(number, {}), ensure_ascii=False, sort_keys=True)} error={json.dumps(str(error_text)[:240], ensure_ascii=False)}")
 
     def page_failed(number):
         failure = failures.get(number)
@@ -1202,6 +1239,26 @@ class PluginVideoDownloads:
             log(f"      [插件下载] {product_id} 商品页面与采集记录不一致，本页只采集元数据")
             return
         titles = [str(item.get("content_title") or "").strip() for item in items]
+        # Prefer the exact MP4 URL in the page's own video-list response. This does
+        # not click the extension or depend on a rendered video card.
+        for item in items:
+            video_id = str(item.get("content_id") or "")
+            if video_id not in wanted_ids or not re.fullmatch(r"[0-9]{10,25}", video_id):
+                continue
+            target = self.verified / f"{video_id}.mp4"
+            if self.verified_file_exists(target):
+                continue
+            source = (item.get("media_info") or {}).get("video_url")
+            if not source:
+                continue
+            try:
+                self.native_download_url(page, source, video_id, target)
+            except (OSError, ValueError, PWTimeoutError) as exc:
+                log(f"      [媒体直下] {product_id}/{video_id} 未完成：{exc}")
+                continue
+            log(f"      [媒体直下] {product_id}/{video_id} 已校验 MP4 文件")
+            if self.on_verified is not None:
+                self.on_verified(product_id, video_id)
         candidates = []
         check_risk(page)
         for item, title in zip(items, titles):
@@ -1241,11 +1298,12 @@ class PluginVideoDownloads:
             except (OSError, ValueError, PWTimeoutError) as exc:
                 check_risk(page)
                 log(f"      [插件下载] {product_id}/{video_id} 未取得可归档文件：{exc}")
+                continue
             else:
                 log(f"      [插件下载] {product_id}/{video_id} 已按卡片和下载事件核对")
                 if self.on_verified is not None:
                     self.on_verified(product_id, video_id)
-                self.wait_with_risk_checks(page, self.download_interval_seconds)
+            self.wait_with_risk_checks(page, self.download_interval_seconds)
 
     @staticmethod
     def in_visual_order(candidates):
@@ -1259,7 +1317,7 @@ class PluginVideoDownloads:
 
     def card_for_video(self, page, video_id, title, evidence=None):
         panel = page.locator(self.panel_selector)
-        cards = panel.locator(self.card_selector)
+        cards = panel.locator('div[class*="contentCard"]')
         identity = f'[data-video-id="{video_id}"], [data-content-id="{video_id}"]'
         card = cards.and_(page.locator(identity)).or_(cards.filter(has=page.locator(identity)))
         if card.count() == 0 and title:
@@ -1319,11 +1377,97 @@ class PluginVideoDownloads:
             if preview is not None:
                 preview.dispose()
 
+    def require_plugin_account(self, page):
+        probe = page.evaluate("""() => {
+            const root = document.querySelector('#DTS_ENTRY__dy_detail');
+            const modal = root?.querySelector('.user-login-modal');
+            if (!modal || getComputedStyle(modal).display === 'none') return null;
+            return (modal.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+        }""")
+        if probe:
+            raise RuntimeError('店透视插件未登录：请先打开“登录店透视”，完成账号登录后继续采集')
+
+    def native_download(self, page, card, video_id, target):
+        """Fallback when the extension button produces no download event."""
+        target = Path(target)
+        if self.verified_file_exists(target):
+            return
+        if not hasattr(card, 'evaluate'):
+            raise ValueError('卡片不支持原生下载核对')
+        source = card.evaluate("""el => {
+            const video = el.querySelector('video');
+            return video ? (video.currentSrc || video.src || '') : '';
+        }""", timeout=2500)
+        parsed = urlparse(source) if isinstance(source, str) and source else None
+        if not parsed or parsed.scheme not in ('http', 'https') or not parsed.hostname or not parsed.hostname.endswith('zjcdn.com'):
+            raise ValueError('卡片没有可验证的 MP4 视频地址')
+        headers = {'Referer': 'https://buyin.jinritemai.com/',
+                   'User-Agent': page.evaluate('() => navigator.userAgent')}
+        response = page.request.get(source, headers=headers, timeout=max(120000, self.timeout * 1000))
+        try:
+            if response.status not in (200, 206):
+                raise ValueError(f'原生媒体地址 HTTP {response.status}')
+            content_type = (response.headers.get('content-type') or '').lower()
+            if content_type and 'video' not in content_type and 'octet-stream' not in content_type:
+                raise ValueError('原生下载返回的不是视频文件')
+            body = response.body()
+        finally:
+            response.dispose()
+        if not 0 < len(body) <= self.maximum_bytes:
+            raise ValueError('原生下载文件为空或超过 250MB')
+        temporary = target.with_suffix('.mp4.part')
+        try:
+            temporary.write_bytes(body)
+            probe = json.loads(self.media_command("ffprobe", ["-v", "error", "-show_entries", "format=format_name,duration", "-of", "json", str(temporary)]))["format"]
+            if "mp4" not in probe.get("format_name", "").split(","):
+                raise ValueError('原生下载返回的不是有效 MP4')
+            temporary.replace(target)
+        finally:
+            if temporary.exists():
+                temporary.unlink(missing_ok=True)
+
+    def native_download_url(self, page, source, video_id, target):
+        """Download the exact MP4 URL returned in media_info, without relying on the card button."""
+        target = Path(target)
+        if self.verified_file_exists(target):
+            return
+        parsed = urlparse(source) if isinstance(source, str) and source else None
+        allowed = ("zjcdn.com", "douyinvod.com", "bytecdn.cn", "byteimg.com")
+        if not parsed or parsed.scheme not in ("http", "https") or not parsed.hostname or not any(
+                parsed.hostname == host or parsed.hostname.endswith("." + host) for host in allowed):
+            raise ValueError("视频清单没有可验证的媒体地址")
+        headers = {'Referer': 'https://buyin.jinritemai.com/',
+                   'User-Agent': page.evaluate('() => navigator.userAgent')}
+        response = page.request.get(source, headers=headers, timeout=max(120000, self.timeout * 1000))
+        try:
+            if response.status not in (200, 206):
+                raise ValueError(f'媒体地址 HTTP {response.status}')
+            content_type = (response.headers.get('content-type') or '').lower()
+            if content_type and 'video' not in content_type and 'octet-stream' not in content_type:
+                raise ValueError('媒体地址返回的不是视频文件')
+            body = response.body()
+        finally:
+            response.dispose()
+        if not 0 < len(body) <= self.maximum_bytes:
+            raise ValueError('媒体文件为空或超过 250MB')
+        temporary = target.with_suffix('.mp4.part')
+        try:
+            temporary.write_bytes(body)
+            probe = json.loads(self.media_command('ffprobe', ['-v', 'error', '-show_entries',
+                'format=format_name,duration', '-of', 'json', str(temporary)]))['format']
+            if 'mp4' not in probe.get('format_name', '').split(','):
+                raise ValueError('媒体地址返回的不是有效 MP4')
+            temporary.replace(target)
+        finally:
+            if temporary.exists():
+                temporary.unlink(missing_ok=True)
+
     def wait_for_download_button(self, page, card, video_id, title, evidence):
         video = card.locator("video:visible")
         origin = page.url
         hover_target = video if video.count() == 1 else card
         try:
+            self.require_plugin_account(page)
             hover_target.hover(timeout=2500 + self.interaction_grace_ms)
         except PWTimeoutError:
             # The player controls can sit above the video and intercept pointer
@@ -1771,8 +1915,13 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
             return
         if not isinstance(data, dict):
             return
+        top_code = data.get("code", data.get("st", 0))
+        top_message = str(data.get("msg") or data.get("message") or top_code or "")
+        if str(top_code) == "10001010A" or any(marker in top_message for marker in RISK_MARKERS):
+            api_errors.append(top_message or str(top_code))
+            return
         if data.get("st", 0) not in (0, "0") or data.get("code", 0) not in (0, "0"):
-            api_errors.append(str(data.get("msg") or data.get("message") or data.get("st")))
+            api_errors.append(top_message or str(data.get("st")))
             return
         model = pick(data, "data", "model") or {}
         if "sale_content_data" not in model:
@@ -2152,6 +2301,8 @@ def build_video_rows(products: List[Dict[str, Any]],
                 "点击率": item.get("click_rate"),
                 "视频时长(秒)": round(duration / 1000, 2)
                 if isinstance(duration, (int, float)) else "",
+                "视频链接": f"https://www.douyin.com/video/{item.get('content_id') or ''}",
+                "视频媒体地址": media.get("video_url") or "",
             })
     return rows
 
@@ -2344,7 +2495,7 @@ def main() -> int:
         else:
             PROFILE_DIR.mkdir(parents=True, exist_ok=True)
             context = pw.chromium.launch_persistent_context(
-                str(PROFILE_DIR), channel="chrome", headless=args.headless,
+                str(PROFILE_DIR), channel=os.environ.get("BUYIN_CHROME_CHANNEL", "chrome"), headless=args.headless,
                 viewport=None, slow_mo=60,
                 args=["--disable-popup-blocking", "--start-maximized", "--remote-debugging-port=0"],
             )

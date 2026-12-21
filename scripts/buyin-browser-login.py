@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import base64
 import json
+import os
 import re
 import sys
 import time
@@ -127,6 +128,7 @@ async def main():
     parser.add_argument("--profile", required=True)
     parser.add_argument("--site", choices=("buyin", "douyin"), default="buyin")
     parser.add_argument("--cdp-url")
+    parser.add_argument("--visible", action="store_true")
     args = parser.parse_args()
     if args.cdp_url:
         endpoint = urlparse(args.cdp_url)
@@ -160,7 +162,7 @@ async def main():
             context = browser.contexts[0]
         else:
             context = await pw.chromium.launch_persistent_context(
-                args.profile, channel="chrome", headless=True,
+                args.profile, channel=os.environ.get("BUYIN_CHROME_CHANNEL", "chrome"), headless=not args.visible,
                 viewport={"width": WIDTH, "height": HEIGHT},
                 args=["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--disable-popup-blocking"],
             )
@@ -189,6 +191,7 @@ async def main():
             next_login_entry = 0
             unsupported_since = None
             login_prompt_url = None
+            tried_buyin_login_entry = False
             async def stream_frames():
                 while True:
                     frame_url = page.url
@@ -257,6 +260,17 @@ async def main():
                         emit({"type": "state", "status": "ready"})
                     else:
                         host = urlparse(page.url).hostname
+                        if args.cdp_url and host == "www.douyinec.com" and not tried_buyin_login_entry:
+                            # An unauthenticated dashboard visit can land on the commerce homepage.
+                            tried_buyin_login_entry = True
+                            login_prompt_url = None
+                            unsupported_since = None
+                            try:
+                                await page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
+                            except PlaywrightError:
+                                # The login page can initiate a redirect before navigation finishes.
+                                pass
+                            continue
                         if host not in LOGIN_HOSTS:
                             # Redirects may briefly expose a blank/intermediate URL.
                             # Never send input there, but allow navigation to settle.

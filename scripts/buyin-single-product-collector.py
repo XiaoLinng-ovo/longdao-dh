@@ -6,6 +6,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from datetime import datetime
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
@@ -151,8 +152,13 @@ def main():
     sys.modules[spec.name] = source
     with contextlib.redirect_stdout(sys.stderr):
         spec.loader.exec_module(source)
+    global _RISK_OUT_DIR
     out = Path(cli.out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    _RISK_OUT_DIR = out
+    cooldown = source.active_risk_cooldown(out)
+    if cooldown:
+        raise RuntimeError(f"BUYIN_RISK_COOLDOWN: {cooldown.get('reason')}；重试时间 {cooldown.get('retryAt')}")
     pending = out / "pending.json"
     completed = set(source.load_json(out / "committed.json") or [])
     skipped = set(source.load_json(out / "skipped.json") or [])
@@ -199,12 +205,27 @@ def main():
             detail_sessions.clear()
 
         try:
+            verified_pending = set()
+            verified_sent = set()
             if cli.plugin_downloads:
                 downloads = source.PluginVideoDownloads(browser, out)
                 def on_verified(product_id, video_id):
-                    print(json.dumps({"type": "plugin-video-ready", "productId": product_id,
-                                      "videoId": video_id}), file=sys.__stdout__, flush=True)
+                    # A product is committed a moment after its files are downloaded.
+                    # Buffer the receipt until commit succeeds so the server can resolve
+                    # the source row instead of racing product delivery.
+                    verified_pending.add((str(product_id), str(video_id)))
                 downloads.on_verified = on_verified
+            def flush_verified(product_id=None):
+                for pid, video_id in sorted(verified_pending):
+                    if product_id is not None and pid != str(product_id):
+                        continue
+                    key = (pid, video_id)
+                    if key in verified_sent:
+                        continue
+                    verified_sent.add(key)
+                    print(json.dumps({"type": "plugin-video-ready", "productId": pid,
+                                      "videoId": video_id}), file=sys.__stdout__, flush=True)
+                    verified_pending.discard(key)
 
             source.load_category_catalog(page, first, out, industry_id=industry)
             for args in args_by_period.values():
@@ -236,7 +257,8 @@ def main():
                         snapshot = {}
                         detail_sessions[promotion] = (detail_page, args, snapshot, None)
                         detail = source.fetch_product(context, current,
-                            SimpleNamespace(**vars(args), video_page_snapshot=snapshot), page=detail_page)
+                            SimpleNamespace(**vars(args), video_page_snapshot=snapshot,
+                                            plugin_downloads=downloads), page=detail_page)
                         detail_sessions[promotion] = (detail_page, args, snapshot, detail.copy())
                     if not source.detail_complete(detail, args.videos):
                         incomplete = detail if isinstance(detail, dict) else {}
@@ -291,6 +313,8 @@ def main():
                                          repair_video_ids=missing), page=page)
 
             def download_after_commit(_product, bundle):
+                # The server has now persisted this product and its source rows.
+                flush_verified(bundle["productId"])
                 try:
                     wanted = {video["视频ID"] for period in bundle["periods"] for video in period["videos"]
                               if video.get("视频ID")}
@@ -305,6 +329,30 @@ def main():
                             detail_page.bring_to_front()
                         source.download_current_detail(detail_page, args, snapshot, downloads, missing)
                         missing = {vid for vid in missing if not downloads.verified_file_exists(downloads.verified / f"{vid}.mp4")}
+                        # The extension can expose a card button while its download pipeline
+                        # produces no Chrome download event. Use the card's own MP4 URL as a
+                        # verified fallback before reporting the item as missing.
+                        entries = {}
+                        for items in (snapshot.get("pages") or {}).values():
+                            for entry in items:
+                                entries.setdefault(str(entry.get("content_id") or ""), entry)
+                        for vid in sorted(missing):
+                            entry = entries.get(vid)
+                            if not entry:
+                                continue
+                            title = str(entry.get("content_title") or "").strip()
+                            try:
+                                card = downloads.card_for_video(detail_page, vid, title)
+                                if card.count() != 1:
+                                    raise ValueError("无法唯一定位视频卡片")
+                                downloads.native_download(detail_page, card, vid,
+                                                          downloads.verified / f"{vid}.mp4")
+                            except Exception as error:
+                                print(f"[native] {vid}: {error}", file=sys.stderr, flush=True)
+                                continue
+                            if downloads.verified_file_exists(downloads.verified / f"{vid}.mp4"):
+                                on_verified(bundle["productId"], vid)
+                        missing = {vid for vid in missing if not downloads.verified_file_exists(downloads.verified / f"{vid}.mp4")}
                 finally:
                     close_detail_sessions()
 
@@ -313,6 +361,7 @@ def main():
             previously_committed = completed.copy()
             collect_sequence(selected, completed, collect, commit, checkpoint, skipped, skip,
                              after_commit=download_after_commit if downloads is not None else None)
+            flush_verified()
             if downloads is not None:
                 print(json.dumps({"type": "plugin-repair-plan"}), file=sys.__stdout__, flush=True)
                 plan = json.loads(sys.stdin.readline())
@@ -337,9 +386,18 @@ def main():
     return 0
 
 
+_RISK_OUT_DIR = None
+
+
 if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as exc:
-        print(str(exc), file=sys.stderr, flush=True)
+        message = str(exc)
+        if _RISK_OUT_DIR is not None and ("RiskControl" in type(exc).__name__ or any(
+                marker in message for marker in ("环境存在风险", "请稍后重试", "安全验证", "操作过于频繁"))):
+            source = sys.modules.get("buyin_source")
+            if source is not None:
+                source.start_risk_cooldown(Path(_RISK_OUT_DIR), message, 30 * 60)
+        print(message, file=sys.stderr, flush=True)
         sys.exit(2)

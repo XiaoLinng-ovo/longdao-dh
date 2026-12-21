@@ -4,31 +4,46 @@ import ast
 import asyncio
 import importlib.metadata
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
 
 
-async def check_browser():
+async def check_browser(cdp_url=None, channel="chrome"):
     from playwright.async_api import async_playwright
 
-    with tempfile.TemporaryDirectory(prefix="longdao-buyin-probe-") as profile:
-        async with async_playwright() as pw:
-            context = await pw.chromium.launch_persistent_context(
-                profile, channel="chrome", headless=True,
-                args=["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"],
-                timeout=20000,
-            )
+    async with async_playwright() as pw:
+        if cdp_url:
+            # Match server mode: attach to its already running, persistent Chromium.
+            browser = await pw.chromium.connect_over_cdp(cdp_url, timeout=10000)
+            if not browser.contexts:
+                raise RuntimeError("CDP_BROWSER_HAS_NO_CONTEXT")
+            context = browser.contexts[0]
+            owns_context = False
+        else:
+            profile_context = tempfile.TemporaryDirectory(prefix="longdao-buyin-probe-")
             try:
-                port = int((Path(profile) / "DevToolsActivePort").read_text().splitlines()[0])
-                browser = await pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=10000)
-                page = await browser.contexts[0].new_page()
-                await page.goto("data:text/html,<title>Buyin runtime probe</title><main>runtime-ready</main>")
-                if await page.locator("main").inner_text() != "runtime-ready":
-                    raise RuntimeError("BROWSER_PROBE_FAILED")
-                await page.close()
-            finally:
+                context = await pw.chromium.launch_persistent_context(
+                    profile_context.name, channel=channel, headless=True,
+                    args=["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"],
+                    timeout=20000,
+                )
+            except Exception:
+                profile_context.cleanup()
+                raise
+            owns_context = True
+
+        page = await context.new_page()
+        try:
+            await page.goto("data:text/html,<title>Buyin runtime probe</title><main>runtime-ready</main>")
+            if await page.locator("main").inner_text() != "runtime-ready":
+                raise RuntimeError("BROWSER_PROBE_FAILED")
+        finally:
+            await page.close()
+            if owns_context:
                 await context.close()
+                profile_context.cleanup()
 
 
 def main():
@@ -37,6 +52,8 @@ def main():
     parser.add_argument("--runs-dir", required=True)
     parser.add_argument("--scripts-root", default=str(Path(__file__).resolve().parent))
     parser.add_argument("--skip-browser", action="store_true")
+    parser.add_argument("--cdp-url", default=os.environ.get("BUYIN_COLLECTOR_CDP_URL"))
+    parser.add_argument("--chrome-channel", default=os.environ.get("BUYIN_CHROME_CHANNEL", "chrome"))
     args = parser.parse_args()
     checks = []
 
@@ -77,7 +94,8 @@ def main():
     if args.skip_browser:
         checks.append({"name": "headless-chrome-and-cdp", "status": "skipped"})
     elif dependencies:
-        check("headless-chrome-and-cdp", lambda: asyncio.run(asyncio.wait_for(check_browser(), timeout=45)))
+        check("configured-chromium-cdp" if args.cdp_url else "headless-chrome-and-cdp",
+              lambda: asyncio.run(asyncio.wait_for(check_browser(args.cdp_url, args.chrome_channel), timeout=45)))
     else:
         checks.append({"name": "headless-chrome-and-cdp", "status": "blocked"})
     passed = all(item["status"] == "passed" for item in checks)

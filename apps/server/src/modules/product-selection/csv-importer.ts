@@ -50,7 +50,17 @@ export function buildCsvCollection(productRows: Row[], videoRows: Row[], workspa
       try { url = new URL(sourceUrl); } catch { throw new Error(`Video URL/ID mismatch: ${identity}`); }
       if (url.protocol !== 'https:' || url.hostname !== 'www.douyin.com' || url.pathname !== `/video/${row['视频ID']}`) throw new Error(`Video URL/ID mismatch: ${identity}`);
     }
-    const { ['视频链接']: _downloadOnlyUrl, ...collectedFields } = row;
+    const mediaUrl = row['视频媒体地址']?.trim();
+    if (mediaUrl) {
+      let url: URL;
+      try { url = new URL(mediaUrl); } catch { throw new Error(`Video media URL invalid: ${identity}`); }
+      const host = url.hostname.toLowerCase();
+      const allowed = ['zjcdn.com', 'douyinvod.com', 'bytecdn.cn', 'byteimg.com'];
+      if (url.protocol !== 'https:' || url.username || url.password || !allowed.some(domain => host === domain || host.endsWith('.' + domain))) {
+        throw new Error(`Video media URL invalid: ${identity}`);
+      }
+    }
+    const { ['视频链接']: _downloadOnlyUrl, ['视频媒体地址']: _mediaOnlyUrl, ...collectedFields } = row;
     const publishedAt = new Date(row['发布时间'].replace(' ', 'T') + '+08:00');
     if (!Number.isFinite(publishedAt.getTime())) throw new Error(`Invalid publish time: ${identity}`);
     const views = number(row['播放量']);
@@ -65,6 +75,8 @@ export function buildCsvCollection(productRows: Row[], videoRows: Row[], workspa
         collectionFormat: CSV_COLLECTION_FORMAT, importedFrom: 'buyin_videos.csv', importedAt,
         dataPeriod, collectionPeriodDays: dataPeriod === '近7天' ? 7 : 30,
         sourceVideoId: row['视频ID'], sourceProductId: row['商品ID'],
+        sourceUrl: sourceUrl || `https://www.douyin.com/video/${row['视频ID']}`,
+        ...(mediaUrl ? { mediaUrl } : {}),
         productName: row['商品标题'], productUrl: productUrl(row['商品ID']),
         categoryPath: [row['行业类目'], row['二级类目']].filter(Boolean).join(' / '),
         coverUrl: row['视频封面'], creatorLevelRaw: row['达人等级'], creatorFollowers: number(row['达人粉丝数']),

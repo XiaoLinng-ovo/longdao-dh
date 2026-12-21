@@ -394,6 +394,11 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
     uploadsStopped = true;
     child.kill();
     await Promise.all([closed, drainUploads()]);
+    if (await isCollectionRunPaused(run.id)) {
+      const pauseNote = error instanceof Error ? error.message : String(error);
+      await query(`UPDATE buyin_collection_runs SET log_excerpt=$2, error_message=$3, updated_at=now()
+        WHERE id=$1 AND status='paused'`, [run.id, log.slice(-MAX_LOG_LENGTH), pauseNote.slice(0, 4000)]);
+    }
     throw error;
   } finally {
     clearTimeout(timer);

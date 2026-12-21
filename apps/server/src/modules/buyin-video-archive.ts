@@ -8,7 +8,7 @@ import type { DownloadJob } from './video-download-service.js';
 
 export const ARCHIVE_PURPOSE = 'buyin-auto-archive';
 export const archiveWorkerState = {online: false, state: 'offline', detail: '原视频后台服务尚未启动'};
-type Source = { id: string; productId: string; sourceUrl: string; title: string };
+type Source = { id: string; productId: string; sourceUrl: string; mediaUrl: string | null; title: string };
 
 /** Called inside the product transaction: no browser, storage or network I/O. */
 export async function enqueueBuyinVideoArchive(client: PoolClient, workspaceId: string, actorId: string,
@@ -16,16 +16,17 @@ export async function enqueueBuyinVideoArchive(client: PoolClient, workspaceId: 
   // One queue entry per collected row, including concurrent deliveries/backfills.
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`buyin-video-archive:${workspaceId}`]);
   const sources = await client.query<Source>(`SELECT v.id,v.product_id AS "productId",v.title,
-      v.metadata->>'sourceUrl' AS "sourceUrl"
+      COALESCE(NULLIF(v.metadata->>'sourceUrl',''),'https://www.douyin.com/video/'||(v.metadata->>'sourceVideoId')) AS "sourceUrl",
+      NULLIF(v.metadata->>'mediaUrl','') AS "mediaUrl"
     FROM video_materials v JOIN products p ON p.id=v.product_id AND p.workspace_id=v.workspace_id
     LEFT JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id
     WHERE v.workspace_id=$1 AND v.metadata->>'collectionFormat'='buyin-csv-v1'
       AND v.metadata->>'archivedAt' IS NULL AND p.status='active'
       AND ($2::text IS NULL OR v.metadata->>'sourceProductId'=$2)
       AND NOT (a.id IS NOT NULL AND a.status='ready' AND a.deleted_at IS NULL AND a.byte_size>0 AND a.mime_type LIKE 'video/%')
-      AND v.metadata->>'sourceUrl' ~ '^https://www[.]douyin[.]com/video/[0-9]+([/?#].*)?$'
+      AND v.metadata->>'sourceVideoId' ~ '^[0-9]{10,25}$'
       AND NOT EXISTS (SELECT 1 FROM video_download_jobs dead WHERE dead.workspace_id=v.workspace_id
-        AND dead.source_url=v.metadata->>'sourceUrl' AND dead.source_metadata->>'sourceUnavailable'='true')
+        AND dead.source_id=v.id::text AND dead.source_metadata->>'sourceUnavailable'='true')
       AND NOT EXISTS (SELECT 1 FROM video_download_jobs j JOIN video_download_batches b ON b.id=j.batch_id
         WHERE j.workspace_id=v.workspace_id AND j.source_id=v.id::text AND j.status<>'cancelled'
           AND (b.selection->>'purpose'='buyin-auto-archive' OR j.status<>'failed'))
@@ -34,9 +35,13 @@ export async function enqueueBuyinVideoArchive(client: PoolClient, workspaceId: 
   const batch = await client.query<{id: string}>(`INSERT INTO video_download_batches(workspace_id,created_by,request_key,selection)
     VALUES($1,$2,$3,$4::jsonb) RETURNING id`, [workspaceId, actorId, randomUUID(), JSON.stringify({purpose: ARCHIVE_PURPOSE})]);
   for (const [ordinal, source] of sources.rows.entries()) {
-    await client.query(`INSERT INTO video_download_jobs(batch_id,workspace_id,ordinal,source_id,source_url,source_metadata,product_id,mode,status)
-      VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,'browser','awaiting_rpa')`,
-    [batch.rows[0].id, workspaceId, ordinal, source.id, source.sourceUrl, JSON.stringify({...source, attachToSource: true, autoArchive: true}), source.productId]);
+    const mediaUrl = source.mediaUrl?.trim();
+    const direct = Boolean(mediaUrl && /^https:\/\//.test(mediaUrl) && /(?:^|\.)(?:zjcdn\.com|douyinvod\.com|bytecdn\.cn|byteimg\.com)$/i.test(new URL(mediaUrl).hostname));
+    await client.query(`INSERT INTO video_download_jobs(batch_id,workspace_id,ordinal,source_id,source_url,source_metadata,product_id,mode,status,download_url)
+      VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)`,
+    [batch.rows[0].id, workspaceId, ordinal, source.id, source.sourceUrl,
+      JSON.stringify({...source, attachToSource: true, autoArchive: true, ...(direct ? {mediaUrl} : {})}), source.productId,
+      direct ? 'direct' : 'browser', direct ? 'queued' : 'awaiting_rpa', direct ? mediaUrl : null]);
     await client.query(`UPDATE video_materials SET metadata=metadata || '{"downloadStatus":"queued","mediaValidated":false}'::jsonb,
       updated_at=now() WHERE workspace_id=$1 AND id=$2`, [workspaceId, source.id]);
   }
@@ -65,9 +70,9 @@ export async function claimBuyinArchiveJob(workspaceId: string, actorId: string)
       j.source_metadata->>'title' AS title,j.attempts,j.mode,j.status,j.download_url AS "downloadUrl"
       FROM video_download_jobs j JOIN video_download_batches b ON b.id=j.batch_id
       WHERE b.workspace_id=$1 AND b.selection->>'purpose'=$2
-        AND b.selection->>'pausedAt' IS NULL AND j.status='awaiting_rpa' AND j.attempts<3
-        AND j.updated_at<=now()-interval '8 seconds'
-      ORDER BY j.created_at,j.ordinal FOR UPDATE OF j SKIP LOCKED LIMIT 1`, [workspaceId, ARCHIVE_PURPOSE]);
+        AND b.selection->>'pausedAt' IS NULL AND j.status IN ('queued','awaiting_rpa') AND j.attempts<3
+        AND (j.status='queued' OR j.updated_at<=now()-interval '8 seconds')
+      ORDER BY CASE WHEN j.mode='direct' THEN 0 ELSE 1 END,j.created_at,j.ordinal FOR UPDATE OF j SKIP LOCKED LIMIT 1`, [workspaceId, ARCHIVE_PURPOSE]);
     const job = found.rows[0];
     if (!job) return;
     const leaseToken = randomUUID();
