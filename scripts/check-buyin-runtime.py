@@ -9,6 +9,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from buyin_memory import require_collector_memory
+
 
 async def check_browser(cdp_url=None, channel="chrome"):
     from playwright.async_api import async_playwright
@@ -86,6 +89,7 @@ def main():
         if sys.version_info < (3, 10):
             raise RuntimeError("PYTHON_310_REQUIRED")
 
+    check("available-memory", require_collector_memory)
     check("python-runtime", python_runtime)
     check("collector-and-bridge-scripts", scripts)
     dependencies = check("python-playwright", lambda: importlib.metadata.version("playwright"))

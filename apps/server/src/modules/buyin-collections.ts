@@ -38,7 +38,7 @@ const configSchema = {
     subcategories: { type: 'string', minLength: 1, maxLength: 200 },
     productsPerTarget: { type: 'integer', minimum: 1, maximum: 100 },
     videosPerProduct: { type: 'integer', minimum: 1, maximum: 100 },
-    creatorLevel: { type: 'string', minLength: 1, maxLength: 20 },
+    creatorLevel: { type: 'string', pattern: '^[0-7]$' },
     timeRanges: { type: 'array', minItems: 1, maxItems: 2, uniqueItems: true, items: { type: 'string', enum: ['3', '4'] } },
     timeRange: { type: 'string', enum: ['3', '4'] },
     sort: { type: 'string', enum: ['1', '2'] },

@@ -12,7 +12,7 @@ import { logOperation } from '../../services/operation-log';
 import { collectLeaderboardProductIds } from './product-selection-bulk';
 import { useWorkflowDraft } from '../../app/useWorkflowDraft';
 import { defaultProductSelectionDraft } from '../../app/workflow-drafts';
-import { BuyinCollectionDialog } from './BuyinCollectionDialog';
+import { BuyinCollectionDialog, type BuyinCollectionParams } from './BuyinCollectionDialog';
 import type { BuyinCollectionCategory, BuyinCollectionConfig } from '../../features/workspace/types';
 import { SelectionSnapshotReview } from './SelectionSnapshotReview';
 import { useOptionalPlatformState } from '../../app/usePlatformState';
@@ -70,7 +70,9 @@ function collectionProgressLabel(overview: BuyinCollectionOverview | undefined) 
   if (!run || run.config.deliveryMode !== 'per-product-v1') return '';
   const skipped = Number(run.importSummary?.skippedCount ?? 0);
   const playable = run.importSummary?.pluginReady;
-  return `已入库 ${Number(run.importSummary?.committedProducts ?? 0)}/${run.config.productsPerTarget} 条商品 · ${Number(run.importSummary?.committedVideos ?? 0)} 条视频资料${typeof playable === 'number' ? ` · ${playable} 条原视频已入库` : ''}${skipped ? ` · 已跳过 ${skipped} 条商品` : ''}`;
+  const periods = run.config.timeRanges.map((period) => period === '3' ? '近7天' : '近30天').join('、');
+  const sortLabel = run.config.sort === '1' ? '新增播放量' : '新增结算金额';
+  return `已入库 ${Number(run.importSummary?.committedProducts ?? 0)}/${run.config.productsPerTarget} 条商品 · ${Number(run.importSummary?.committedVideos ?? 0)} 条视频资料${typeof playable === 'number' ? ` · ${playable} 条原视频已入库` : ''}${skipped ? ` · 已跳过 ${skipped} 条商品` : ''} · 口径 ${periods} · 作者 Lv${run.config.creatorLevel} · ${sortLabel}排序`;
 }
 
 export interface ProductSelectionPageProps {
@@ -423,6 +425,7 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
     setLeafCategory('全部三级类目');
     logOperation('product.filter.category', value);
   };
+  const collectionParamsSeed = collectionOverview?.schedule?.config ?? collectionOverview?.latestRun?.config;
   const collectionActive = activeCollectionStatuses.has(collectionOverview?.latestRun?.status ?? '');
   const collectionPaused = collectionOverview?.latestRun?.status === 'paused';
   const collectionLabel = canViewCollectionState ? collectionStatusLabel(collectionOverview) : null;
@@ -486,12 +489,12 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
     }
   };
 
-  const submitCollection = async (category: BuyinCollectionCategory) => {
+  const submitCollection = async (category: BuyinCollectionCategory, params: BuyinCollectionParams) => {
     if (!collectionOverview?.canManage || !collectionStart || collectionLoading || collectionBlocked) return;
     setCollectionLoading(true);
     setCollectionError('');
     try {
-      const nextRun = await collectionStart({ config: { industries: category.industryId, subcategories: category.id } });
+      const nextRun = await collectionStart({ config: { ...params, industries: category.industryId, subcategories: category.id } });
       if (!nextRun) throw new Error('采集任务创建失败');
       setCollectionOverview((current) => current ? { ...current, latestRun: nextRun } : current);
       setCollectionDialogOpen(false);
@@ -515,7 +518,7 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
   };
 
   return <div className="product-selection-page">
-    {canViewCollectionState && collectionDialogOpen && collectionOverview?.canManage && <BuyinCollectionDialog loadCategories={buyinCollections?.categories} busy={collectionLoading} error={collectionError} onClose={() => setCollectionDialogOpen(false)} onSubmit={submitCollection} />}
+    {canViewCollectionState && collectionDialogOpen && collectionOverview?.canManage && <BuyinCollectionDialog loadCategories={buyinCollections?.categories} busy={collectionLoading} error={collectionError} config={collectionParamsSeed} onClose={() => setCollectionDialogOpen(false)} onSubmit={submitCollection} />}
     <div className="buyin-view-toolbar"><div><div className="product-selection-title-row"><div className="product-selection-mode-switch" role="group" aria-label="选品模式">
       <button type="button" className={`product-selection-mode-button${selectionMode === 'creator' ? ' active' : ''}`} aria-pressed={selectionMode === 'creator'} data-testid="product.mode.creator" onClick={() => changeSelectionMode('creator')}>达人</button>
       <button type="button" className={`product-selection-mode-button${selectionMode === 'merchant' ? ' active' : ''}`} aria-pressed={selectionMode === 'merchant'} data-testid="product.mode.merchant" onClick={() => changeSelectionMode('merchant')}>商家</button>

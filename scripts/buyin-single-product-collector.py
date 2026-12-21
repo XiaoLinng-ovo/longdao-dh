@@ -3,12 +3,24 @@ import argparse
 import contextlib
 import importlib.util
 import json
+import os
 import sys
 import time
 from pathlib import Path
 from datetime import datetime
 from types import SimpleNamespace
 from urllib.parse import urlparse
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+from buyin_memory import describe_memory, require_collector_memory
+
+
+def configure_playwright_node_options():
+    options = os.environ.get('NODE_OPTIONS', '').strip()
+    if 'max-old-space-size' not in options:
+        os.environ['NODE_OPTIONS'] = (options + ' --max-old-space-size=512').strip()
 
 
 class ProductCollectionIncomplete(RuntimeError):
@@ -131,6 +143,9 @@ def collect_ranking_index(source, page, out, industry, subcategory, args_by_peri
 
 
 def main():
+    configure_playwright_node_options()
+    memory = require_collector_memory()
+    print(f'[资源] {describe_memory(memory)}', file=sys.stderr, flush=True)
     parser = argparse.ArgumentParser()
     parser.add_argument("--collector-root", required=True)
     parser.add_argument("--config", required=True)
@@ -187,13 +202,20 @@ def main():
         if endpoint:
             browser = pw.chromium.connect_over_cdp(endpoint)
             context = browser.contexts[0]
+            if cli.plugin_downloads:
+                try:
+                    closed = source.close_stale_collector_pages(context)
+                    if closed:
+                        print(f'[浏览器] 已清理 {closed} 个上次异常中断遗留的采集页', file=sys.stderr, flush=True)
+                except Exception:
+                    pass
             page = context.new_page()
         else:
             # Attached web-login browsers own their profiles outside the source tree.
             source.PROFILE_DIR.mkdir(parents=True, exist_ok=True)
             context = pw.chromium.launch_persistent_context(
                 str(source.PROFILE_DIR), channel="chrome", headless=cli.headless,
-                viewport=None, slow_mo=60, args=["--disable-popup-blocking", "--start-maximized", "--remote-debugging-port=0"])
+                viewport=None, slow_mo=60, args=["--disable-popup-blocking", "--disable-dev-shm-usage", "--disable-gpu", "--disable-software-rasterizer", "--start-maximized", "--remote-debugging-port=0"])
             page = context.pages[0] if context.pages else context.new_page()
         downloads = None
         detail_sessions = {}
@@ -248,24 +270,28 @@ def main():
                     promotion = str(current["promotion_id"])
                     if downloads is None:
                         detail = source.fetch_product(context, current, args, page=page)
-                    elif promotion in detail_sessions:
-                        # Detail requests depend on promotion, not the ranking's period.
-                        # The period's own ranking fields are still used to build its rows.
-                        detail = detail_sessions[promotion][3].copy()
                     else:
+                        # 统计窗口与排序现在会驱动详情页视频列表，因此每个周期都要单独取详情。
+                        session = (promotion, period)
                         detail_page = context.new_page() if detail_sessions else page
                         snapshot = {}
-                        detail_sessions[promotion] = (detail_page, args, snapshot, None)
+                        detail_sessions[session] = (detail_page, args, snapshot, None)
                         detail = source.fetch_product(context, current,
                             SimpleNamespace(**vars(args), video_page_snapshot=snapshot,
                                             plugin_downloads=downloads), page=detail_page)
-                        detail_sessions[promotion] = (detail_page, args, snapshot, detail.copy())
+                        detail_sessions[session] = (detail_page, args, snapshot, detail.copy())
                     if not source.detail_complete(detail, args.videos):
                         incomplete = detail if isinstance(detail, dict) else {}
                         info = incomplete.get("info") or {}
                         count = len({str(v.get("content_id")) for v in incomplete.get("videos") or []
                                      if isinstance(v, dict) and v.get("content_id")})
                         missing = not any(info.get(k) is not None for k in ("sales", "sales_amount", "price")) and not info.get("daily_series")
+                        if not missing:
+                            meta = incomplete.get("collection") or {}
+                            print(f'[detail] period={period}; product={current["product_id"]}; count={count}; '
+                                  f'target={args.videos}; total={meta.get("total_videos")}; '
+                                  f'exhausted={meta.get("source_exhausted")}; '
+                                  f'reason={meta.get("incomplete_reason") or "-"}', file=sys.stderr, flush=True)
                         raise ProductCollectionIncomplete(period, "product metrics missing" if missing else
                                                          f"video metadata incomplete: valid={count}, target={args.videos}")
                     details = {current["promotion_id"]: detail}
@@ -274,6 +300,10 @@ def main():
                     rows[0]["平台视频总数"] = meta.get("total_videos")
                     rows[0]["已采视频数"] = min(args.videos, len(detail.get("videos") or []))
                     rows[0]["视频采集状态"] = "达到目标" if rows[0]["已采视频数"] >= args.videos else "平台视频已采完"
+                    if rows[0]["已采视频数"] < args.videos:
+                        print(f'[detail] period={period}; product={current["product_id"]}; '
+                              f'平台该窗口只有 {rows[0]["已采视频数"]} 条视频（目标 {args.videos}），按实际数量交付',
+                              file=sys.stderr, flush=True)
                     detail["videos"] = (detail.get("videos") or [])[:args.videos]
                     videos = source.build_video_rows([current], details)
                     stringify = lambda row: {k: "" if v is None else str(v) for k, v in row.items()}
@@ -303,11 +333,11 @@ def main():
                     if not missing:
                         return
                     current = next((p for p in index[period] if p["product_id"] == product["product_id"]), product)
-                    # The detail URL and video query are keyed by promotion, not ranking period.
                     promotion_id = str(current["promotion_id"])
-                    if promotion_id in visited_details:
+                    session = (promotion_id, period)
+                    if session in visited_details:
                         continue
-                    visited_details.add(promotion_id)
+                    visited_details.add(session)
                     source.fetch_product(context, current,
                         SimpleNamespace(**vars(args), plugin_downloads=downloads,
                                          repair_video_ids=missing), page=page)
@@ -394,6 +424,8 @@ if __name__ == "__main__":
         sys.exit(main())
     except Exception as exc:
         message = str(exc)
+        if 'Connection closed while reading from the driver' in message or 'Playwright connection closed' in message or 'Target page, context or browser has been closed' in message:
+            print('BUYIN_COLLECTOR_BROWSER_DRIVER_LOST: Playwright 浏览器驱动已异常退出，常见原因是运行环境内存不足。请增加 Docker/服务器可用内存后重试。', file=sys.stderr, flush=True)
         if _RISK_OUT_DIR is not None and ("RiskControl" in type(exc).__name__ or any(
                 marker in message for marker in ("环境存在风险", "请稍后重试", "安全验证", "操作过于频繁"))):
             source = sys.modules.get("buyin_source")

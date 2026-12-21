@@ -32,6 +32,37 @@ test('bundle must include each selected period exactly once and never another ca
   assert.throws(() => validateProductBundle(outside, config), /SCOPE_MISMATCH/);
 });
 
+test('fewer than target videos are accepted once the source confirms exhaustion', () => {
+  const wide = { ...config, videosPerProduct: 3 };
+  const input = bundle();
+  for (const period of input.periods) {
+    period.sourceExhausted = true; period.totalVideos = null;
+    period.videos = [{ ...period.videos[0] }];
+  }
+  assert.equal(validateProductBundle(input, wide).periods[0].videos.length, 1);
+  input.periods[0].videos.push({ ...input.periods[0].videos[0], '视频ID': '7690847101840456064' });
+  assert.equal(validateProductBundle(input, wide).periods[0].videos.length, 2);
+  input.periods[0].totalVideos = 3;
+  assert.throws(() => validateProductBundle(input, wide), /VIDEO_INCOMPLETE/);
+  input.periods[0].totalVideos = 2;
+  assert.equal(validateProductBundle(input, wide).periods[0].videos.length, 2);
+  input.periods[0].sourceExhausted = false;
+  assert.throws(() => validateProductBundle(input, wide), /VIDEO_INCOMPLETE/);
+});
+
+test('fewer than the configured target are kept as-is when the source is exhausted', () => {
+  const wide = { ...config, videosPerProduct: 20 };
+  const input = bundle();
+  for (const period of input.periods) {
+    period.sourceExhausted = true; period.totalVideos = null;
+    period.videos = [{ ...period.videos[0], '视频ID': '7690847101840456063' }];
+  }
+  const accepted = validateProductBundle(input, wide);
+  assert.equal(accepted.periods[0].videos.length, 1);
+  assert.equal(accepted.periods[0].totalVideos, null);
+  assert.equal(accepted.periods[0].sourceExhausted, true);
+});
+
 test('incomplete or unconfirmed empty videos cannot be committed', () => {
   const input = bundle(); input.periods[0].videos = []; input.periods[0].totalVideos = null;
   assert.throws(() => validateProductBundle(input, config), /EMPTY_UNCONFIRMED/);

@@ -131,7 +131,7 @@ export function normalizeBuyinCollectionConfig(value: unknown): BuyinCollectionC
     subcategories: asLimitedText(input.subcategories, DEFAULT_BUYIN_COLLECTION_CONFIG.subcategories),
     productsPerTarget: asBoundedInteger(input.productsPerTarget, DEFAULT_BUYIN_COLLECTION_CONFIG.productsPerTarget, 1, 100),
     videosPerProduct: asBoundedInteger(input.videosPerProduct, DEFAULT_BUYIN_COLLECTION_CONFIG.videosPerProduct, 1, 100),
-    creatorLevel: asLimitedText(input.creatorLevel, DEFAULT_BUYIN_COLLECTION_CONFIG.creatorLevel, 20),
+    creatorLevel: typeof input.creatorLevel === 'string' && /^[0-7]$/.test(input.creatorLevel) ? input.creatorLevel : DEFAULT_BUYIN_COLLECTION_CONFIG.creatorLevel,
     timeRanges,
     sort,
     refreshList: typeof input.refreshList === 'boolean' ? input.refreshList : DEFAULT_BUYIN_COLLECTION_CONFIG.refreshList,
@@ -187,6 +187,49 @@ function environmentFlag(value: string | undefined) { return value?.trim().toLow
 function environmentPositiveInteger(value: string | undefined) {
   const number = Number(value);
   return Number.isInteger(number) && number > 0 ? number : undefined;
+}
+
+const COLLECTOR_NODE_HEAP_MB = 512;
+const COLLECTOR_MEMORY_MARKERS = [
+  /Zone Allocation failed/i,
+  /process out of memory/i,
+  /JavaScript heap out of memory/i,
+  /Reached heap limit Allocation failed/i,
+  /FATAL ERROR:.*out of memory/i,
+];
+const COLLECTOR_DRIVER_LOST_MARKERS = [
+  /Playwright connection closed/i,
+  /Connection closed while reading from the driver/i,
+  /Target page, context or browser has been closed/i,
+];
+
+export function isBuyinCollectorMemoryFailure(log: string) {
+  return COLLECTOR_MEMORY_MARKERS.some(pattern => pattern.test(log));
+}
+
+/** Limit the bundled Playwright driver's V8 heap so a small container does not let it grow into OS OOM. */
+export function buyinCollectorChildEnv(environment: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const options = environment.NODE_OPTIONS?.trim() ?? '';
+  return {
+    ...environment,
+    PYTHONUTF8: '1',
+    ...(options && /max[-_]old[-_]space[-_]size/i.test(options) ? {} : {
+      NODE_OPTIONS: [options, `--max-old-space-size=${COLLECTOR_NODE_HEAP_MB}`].filter(Boolean).join(' '),
+    }),
+    ...(environment.MALLOC_ARENA_MAX ? {} : { MALLOC_ARENA_MAX: '2' }),
+  };
+}
+
+export function buyinCollectorProcessFailure(log: string, exitCode: number | null, done: boolean): Error | undefined {
+  if (exitCode === 0 && done) return undefined;
+  const attach = (message: string) => Object.assign(new Error(message), { collectorLog: log });
+  if (isBuyinCollectorMemoryFailure(log)) {
+    return attach('BUYIN_COLLECTOR_MEMORY_EXHAUSTED: 运行采集的 Playwright 浏览器驱动因内存不足退出，任务已暂停。请增加服务器或 Docker 容器的可用内存（建议至少 8 GB，推荐 12 GB 以上），关闭其他占用内存的程序并重启应用后再继续采集。');
+  }
+  if (COLLECTOR_DRIVER_LOST_MARKERS.some(pattern => pattern.test(log))) {
+    return attach('BUYIN_COLLECTOR_BROWSER_DRIVER_LOST: 采集浏览器驱动异常退出（常见原因是内存不足或 Chromium 崩溃），任务已暂停。请检查服务器内存和 Chromium 状态后继续采集。');
+  }
+  return attach('BUYIN_COLLECTOR_INCOMPLETE: ' + log);
 }
 
 
@@ -283,7 +326,7 @@ function runCommand(root: string, config: BuyinCollectionConfig, destination: st
 
 async function executeProductProcess(run: RunRow, executable: string, args: string[], cwd: string,
   pluginArchive?: { runDirectory: string; userId: string }) {
-  const child = spawn(executable, args, { cwd, shell: false, windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } });
+  const child = spawn(executable, args, { cwd, shell: false, windowsHide: true, env: buyinCollectorChildEnv(process.env) });
   activeCollectorChildren.set(run.id, child);
   let log = '';
   let protocolError: Error | undefined;
@@ -380,7 +423,8 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
     }
     const exitCode = await closed;
     if (protocolError) throw protocolError;
-    if (exitCode !== 0 || !done) throw new Error('BUYIN_COLLECTOR_INCOMPLETE: ' + log);
+    const processFailure = buyinCollectorProcessFailure(log, exitCode, done);
+    if (processFailure) throw processFailure;
     await drainUploads();
     const count = await query<{ count: number }>('SELECT count(*)::int AS count FROM buyin_collection_receipts WHERE run_id=$1', [run.id]);
     if (count?.rows[0]?.count !== doneCount) throw new Error('BUYIN_RECEIPT_COUNT_MISMATCH');
@@ -474,9 +518,10 @@ async function executeBuyinCollectionRunInternal(runId: string) {
   } catch (error) {
     if (await isCollectionRunPaused(run.id)) return;
     const message = error instanceof Error ? error.message : String(error);
+    const collectorLog = error && typeof error === 'object' && 'collectorLog' in error && typeof error.collectorLog === 'string' ? error.collectorLog : message;
     loginExpired = message.includes('Buyin login required');
     // Keep checkpoints and committed records; retry requires an administrator.
-    await updateRun(run.id, { status: 'paused', errorMessage: message.slice(0, 4000), logExcerpt: message });
+    await updateRun(run.id, { status: 'paused', errorMessage: message.slice(0, 4000), logExcerpt: collectorLog });
   } finally {
     releasePluginBrowser?.();
     login?.release();

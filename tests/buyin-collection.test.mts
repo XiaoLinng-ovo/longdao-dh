@@ -7,6 +7,9 @@ import {
   normalizeBuyinCollectionConfig,
   readBuyinVideoArchiveConfig,
   pluginBrowserEndpoint,
+  buyinCollectorChildEnv,
+  buyinCollectorProcessFailure,
+  isBuyinCollectorMemoryFailure,
 } from '../apps/server/src/modules/buyin-collection.ts';
 
 test('plugin collection requires the explicit local persistent browser, never the temporary login', () => {
@@ -106,4 +109,23 @@ test('reads optional video archive settings without enabling media capture by de
     confirmedRights: true,
     serviceUserId: 'operator-id',
   });
+});
+
+
+test('classifies Playwright driver OOM and caps the collector driver heap', () => {
+  const oomLog = 'FATAL ERROR: Zone Allocation failed - process out of memory\nPlaywright connection closed';
+  assert.equal(isBuyinCollectorMemoryFailure(oomLog), true);
+  const oom = buyinCollectorProcessFailure(oomLog, 1, false);
+  assert.match(String(oom?.message), /^BUYIN_COLLECTOR_MEMORY_EXHAUSTED:/);
+  assert.equal((oom as Error & { collectorLog?: string })?.collectorLog, oomLog);
+  const plain = buyinCollectorProcessFailure('collector exited before done', 1, false);
+  assert.match(String(plain?.message), /^BUYIN_COLLECTOR_INCOMPLETE:/);
+  assert.equal(buyinCollectorProcessFailure('ok', 0, true), undefined);
+
+  const inherits = buyinCollectorChildEnv({ NODE_OPTIONS: '--trace-warnings', MALLOC_ARENA_MAX: '4' });
+  assert.equal(inherits.PYTHONUTF8, '1');
+  assert.match(inherits.NODE_OPTIONS ?? '', /--trace-warnings --max-old-space-size=512/);
+  assert.equal(inherits.MALLOC_ARENA_MAX, '4');
+  const explicit = buyinCollectorChildEnv({ NODE_OPTIONS: '--max-old-space-size=1024' });
+  assert.equal(explicit.NODE_OPTIONS, '--max-old-space-size=1024');
 });

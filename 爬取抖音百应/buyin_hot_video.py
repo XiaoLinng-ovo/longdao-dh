@@ -87,6 +87,62 @@ DETAIL_URL = (
 LIST_API = "/api/anchor/creative/search_videos"
 CATEGORY_API = "/api/anchor/creative/get_video_search_option"
 PERIOD_NAMES = {"3": "上1周", "4": "近1个月"}
+
+# 商品详情“带货视频”面板自带统计窗口与排序参数（time_range/sort_field）。
+# 榜单筛选用 3/4，详情视频用 7/30，两者不是同一套枚举。
+VIDEO_PERIOD_LABELS = {"7": ("近7天", "近一周", "近1周"),
+                       "30": ("近30天", "近一个月", "近1个月")}
+VIDEO_SORT_LABELS = {"sales_amount": ("成交金额", "结算金额"),
+                     "play_count": ("播放量",)}
+
+
+def detail_video_query(args) -> Dict[str, str]:
+    """把榜单统计窗口与排序映射为商品详情视频接口参数。"""
+    return {"time_range": "7" if str(getattr(args, "time_range", "3")) == "3" else "30",
+            "sort_field": "sales_amount" if str(getattr(args, "sort", "2")) == "2" else "play_count"}
+
+
+def matches_video_query(params, wanted: Dict[str, str]) -> bool:
+    return all(str((params or {}).get(key) or "") == value for key, value in wanted.items())
+
+
+def click_video_query_option(page, wanted: Dict[str, str], require_panel: bool = False) -> List[str]:
+    """点击详情页视频面板自带的时间/排序控件，返回已点击标签。
+
+    require_panel=True 时只在视频面板已经渲染出来时才点击，避免在整页范围里
+    误点同名文字。
+    """
+    clicked: List[str] = []
+    try:
+        panel = page.locator(PluginVideoDownloads.panel_selector)
+        if panel.count() == 1:
+            scope = panel.first
+        elif require_panel:
+            return clicked
+        else:
+            scope = page
+    except (PWError, ValueError, AttributeError, TypeError):
+        return clicked
+    groups = (("time_range", VIDEO_PERIOD_LABELS.get(wanted["time_range"], ())),
+              ("sort_field", VIDEO_SORT_LABELS.get(wanted["sort_field"], ())))
+    for _, labels in groups:
+        for label in labels:
+            try:
+                node = scope.get_by_text(label, exact=True)
+                if not node.count():
+                    continue
+                target = node.first
+                if not target.is_visible():
+                    continue
+                target.click(timeout=3000)
+            except (PWTimeoutError, PWError, ValueError, AttributeError):
+                continue
+            clicked.append(label)
+            page.wait_for_timeout(600)
+            break
+    return clicked
+
+
 PERIOD_SELECTOR = "button[class*='timeSelect_item'][aria-pressed]:visible"
 LIST_FILTER_TIMEOUT_MS = 15000
 DETAIL_API = "/pc/selection/decision/pack_detail"
@@ -686,6 +742,27 @@ def existing_chrome_endpoint() -> Optional[str]:
         if endpoint:
             return endpoint
     return None
+
+
+def close_stale_collector_pages(context) -> int:
+    """Close collector tabs left behind by a killed Playwright process.
+
+    Only the dedicated plugin browser is passed here.  Restricting this to the
+    two collector routes avoids closing a login tab or an unrelated browser
+    page while still preventing abandoned tabs from accumulating after crashes.
+    """
+    closed = 0
+    for existing in list(getattr(context, 'pages', []) or []):
+        try:
+            parsed = urlparse(existing.url)
+            if parsed.hostname == BUYIN_HOST and parsed.path.rstrip('/') in (
+                    HOT_VIDEO_PATH.rstrip('/'), '/dashboard/merch-picking-library/merch-promoting'):
+                if not existing.is_closed():
+                    existing.close()
+                    closed += 1
+        except Exception:
+            continue
+    return closed
 
 
 def update_category_catalog(payload: Any) -> None:
@@ -1803,6 +1880,28 @@ class PluginVideoDownloads:
                 self.requires_preview = True
 
 
+DEFAULT_VIDEO_PAGE_SIZE = 20
+
+
+def last_page_is_short(pages: Dict[int, Dict[str, Any]]) -> bool:
+    """接口单页返回条数少于请求条数，说明当前筛选已经没有下一页。
+
+    平台通常会回传 count 请求条数；缺失时仅在总数也未知的情况按页面默认
+    20 条兜底，避免拿不可靠的推断覆盖接口给出的总数。
+    """
+    if not pages:
+        return False
+    entry = pages[max(pages)]
+    size, page_size = entry.get("size"), entry.get("page_size")
+    try:
+        page_size = int(page_size or 0)
+    except (TypeError, ValueError):
+        page_size = 0
+    if page_size <= 0 and entry.get("total") is None and len(pages) == 1:
+        page_size = DEFAULT_VIDEO_PAGE_SIZE
+    return page_size > 0 and isinstance(size, int) and size < page_size
+
+
 def collect_video_pages(page, payloads: List[Dict[str, Any]],
                         pages: Dict[int, Dict[str, Any]], args, product=None) -> Dict[str, Any]:
     exhausted = False
@@ -1815,6 +1914,7 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
         totals = [p["total"] for p in pages.values() if p["total"] is not None]
         total = max(totals) if totals else None
         contiguous = bool(pages) and sorted(pages) == list(range(1, max(pages) + 1))
+        short_last = contiguous and last_page_is_short(pages)
         if downloads is not None and contiguous and product is not None:
             current = merge_videos([pages[max(pages)]["payload"]])
             wanted_ids = repair_ids if repair_ids is not None else {str(v["content_id"]) for v in collected[:args.videos]}
@@ -1823,7 +1923,7 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
                                               for vid in repair_ids):
                 break
         if (repair_ids is None or not getattr(args, "repair_all_pages", True)) and count >= args.videos:
-            exhausted = contiguous and total is not None and count == total
+            exhausted = contiguous and (short_last or (total is not None and count == total))
             break
         if not contiguous:
             reason = "未收到有效的视频首页响应"
@@ -1842,14 +1942,14 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
             check_risk(page)
             button = video_next_button(page)
         if button is None:
-            exhausted = total is not None and count >= total
+            exhausted = short_last or (total is not None and count >= total)
             reason = "" if exhausted else "未找到唯一的视频下一页按钮"
             break
         disabled = (button.get_attribute("aria-disabled") == "true"
                     or "pagination-disabled" in (button.get_attribute("class") or "")
                     or button.locator("button:disabled").count() > 0)
         if disabled:
-            exhausted = total is None or count >= total
+            exhausted = short_last or total is None or count >= total
             reason = "" if exhausted else f"分页已结束，但只取得 {count}/{total} 条视频"
             break
 
@@ -1872,7 +1972,8 @@ def collect_video_pages(page, payloads: List[Dict[str, Any]],
         count = len(merge_videos(payloads))
         log(f"      [视频] 第 {expected} 页，去重后 {count} 条，目标 {args.videos} 条")
         if count <= before:
-            reason = f"第 {expected} 页没有新增视频，停止以避免重复翻页"
+            exhausted = short_last
+            reason = "" if exhausted else f"第 {expected} 页没有新增视频，停止以避免重复翻页"
             break
 
     collected = merge_videos(payloads)
@@ -1891,6 +1992,7 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
     video_pages: Dict[int, Dict[str, Any]] = {}
     api_errors: List[str] = []
     header: Dict[str, Any] = {}
+    active_query: Dict[str, Any] = {"value": None}
     owns_page = page is None
     if owns_page:
         page = context.new_page()
@@ -1931,6 +2033,8 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
         content = model["sale_content_data"]
         if params is None or not isinstance(content, dict):
             return
+        if active_query["value"] is not None and not matches_video_query(params, active_query["value"]):
+            return
         if content.get("code", 0) not in (0, "0"):
             api_errors.append(str(content.get("msg") or content.get("code")))
             return
@@ -1943,8 +2047,13 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
             return
         if page_no < 1 or (total is not None and total < 0):
             return
+        try:
+            page_size = int(params.get("count"))
+        except (TypeError, ValueError):
+            page_size = 0
         videos.append(data)
-        video_pages[page_no] = {"total": total, "payload": data}
+        video_pages[page_no] = {"total": total, "payload": data, "params": dict(params),
+                                "size": len(content.get("content_list") or []), "page_size": page_size}
 
     page.on("response", on_response)
     try:
@@ -1976,9 +2085,42 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
                 page.wait_for_timeout(800)
         check_risk(page)
 
+        wanted_query = detail_video_query(args)
+        if not any(matches_video_query(entry.get("params"), wanted_query)
+                   for entry in video_pages.values()):
+            current = next(iter(video_pages.values()), {}).get("params") or {}
+            log(f"      [视频参数] 目标 {wanted_query}；页面当前 "
+                f"{ {key: current.get(key) for key in wanted_query} }，尝试切换")
+            clicked = click_video_query_option(page, wanted_query, require_panel=not video_pages)
+            if clicked:
+                deadline = time.time() + min(10, max(4, int(getattr(args, "video_page_timeout", 10))))
+                while time.time() < deadline:
+                    if any(matches_video_query(entry.get("params"), wanted_query) for entry in video_pages.values()):
+                        break
+                    page.wait_for_timeout(400)
+                    check_risk(page)
+            if not clicked:
+                log("      [视频参数] 详情页未找到时间/排序控件，沿用页面默认")
+            kept = {number: entry for number, entry in video_pages.items()
+                    if matches_video_query(entry.get("params"), wanted_query)}
+            if kept:
+                active_query["value"] = dict(wanted_query)
+                videos[:] = [entry["payload"] for _, entry in sorted(kept.items())]
+                video_pages.clear()
+                video_pages.update(kept)
+                log(f"      [视频参数] 已切换（点击 {clicked}）：{wanted_query}")
+            elif video_pages:
+                log(f"      [视频参数] 未能切换（点击 {clicked}），沿用页面默认")
+            else:
+                log(f"      [视频参数] 尚未收到视频列表响应（点击 {clicked}），先按页面默认口径继续")
+
         diagnostic_stage(f"开始处理视频，共 {len(videos)} 个响应")
 
         collection = collect_video_pages(page, videos, video_pages, args, product)
+        observed_params = next(iter(video_pages.values()), {}).get("params") or {}
+        collection["video_query"] = active_query["value"] or {
+            key: str(observed_params.get(key) or "") for key in ("time_range", "sort_field")}
+        collection["video_query_aligned"] = matches_video_query(observed_params, wanted_query)
         snapshot = getattr(args, "video_page_snapshot", None)
         if snapshot is not None and video_pages:
             snapshot.update(product=product, pages={n: merge_videos([entry["payload"]])
@@ -2490,6 +2632,8 @@ def main() -> int:
         if endpoint:
             browser = pw.chromium.connect_over_cdp(endpoint)
             context = browser.contexts[0]
+            if not args.login:
+                close_stale_collector_pages(context)
             page = context.new_page()
             log("[浏览器] 复用已打开的 Chrome 登录态，新建采集标签页")
         else:
@@ -2497,7 +2641,7 @@ def main() -> int:
             context = pw.chromium.launch_persistent_context(
                 str(PROFILE_DIR), channel=os.environ.get("BUYIN_CHROME_CHANNEL", "chrome"), headless=args.headless,
                 viewport=None, slow_mo=60,
-                args=["--disable-popup-blocking", "--start-maximized", "--remote-debugging-port=0"],
+                args=["--disable-popup-blocking", "--disable-dev-shm-usage", "--disable-gpu", "--disable-software-rasterizer", "--start-maximized", "--remote-debugging-port=0"],
             )
             page = context.pages[0] if context.pages else context.new_page()
 

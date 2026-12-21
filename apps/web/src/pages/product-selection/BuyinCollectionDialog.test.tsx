@@ -22,8 +22,46 @@ it('searches approved categories and submits exactly one selected item', async (
   expect(screen.queryByRole('radio', { name: '服装 服装' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('radio', { name: '休闲食品 食品饮料' }));
   fireEvent.click(submit);
-  expect(onSubmit).toHaveBeenCalledWith(categories[1]);
+  expect(onSubmit).toHaveBeenCalledWith(categories[1], { timeRanges: ['3', '4'], sort: '2', creatorLevel: '3', productsPerTarget: 20, videosPerProduct: 20 });
   expect(onSubmit).toHaveBeenCalledTimes(1);
+});
+
+it('submits every collection parameter the platform needs', async () => {
+  const onSubmit = vi.fn();
+  render(<BuyinCollectionDialog busy={false} error="" loadCategories={async () => categories} onClose={vi.fn()} onSubmit={onSubmit} />);
+  await screen.findByRole('radio', { name: '休闲食品 食品饮料' });
+  fireEvent.click(screen.getByRole('radio', { name: '休闲食品 食品饮料' }));
+  fireEvent.click(screen.getByTestId('buyin.collection.period.3'));
+  fireEvent.change(screen.getByTestId('buyin.collection.sort'), { target: { value: '1' } });
+  fireEvent.change(screen.getByTestId('buyin.collection.level'), { target: { value: '5' } });
+  fireEvent.change(screen.getByTestId('buyin.collection.products'), { target: { value: '12' } });
+  fireEvent.change(screen.getByTestId('buyin.collection.videos'), { target: { value: '8' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始采集' }));
+  expect(onSubmit).toHaveBeenCalledWith(categories[1], { timeRanges: ['4'], sort: '1', creatorLevel: '5', productsPerTarget: 12, videosPerProduct: 8 });
+});
+
+it('keeps at least one statistics window selected', async () => {
+  const onSubmit = vi.fn();
+  render(<BuyinCollectionDialog busy={false} error="" loadCategories={async () => categories} onClose={vi.fn()} onSubmit={onSubmit} />);
+  await screen.findByRole('radio', { name: '休闲食品 食品饮料' });
+  fireEvent.click(screen.getByRole('radio', { name: '休闲食品 食品饮料' }));
+  fireEvent.click(screen.getByTestId('buyin.collection.period.3'));
+  fireEvent.click(screen.getByTestId('buyin.collection.period.4'));
+  expect(screen.getByTestId('buyin.collection.period.4')).toBeChecked();
+  fireEvent.click(screen.getByRole('button', { name: '开始采集' }));
+  expect(onSubmit).toHaveBeenCalledWith(categories[1], expect.objectContaining({ timeRanges: ['4'] }));
+});
+
+it('seeds the form from the last run configuration', async () => {
+  const onSubmit = vi.fn();
+  render(<BuyinCollectionDialog busy={false} error="" config={{ industries: '13', subcategories: '1000000724', timeRanges: ['3'], sort: '1', creatorLevel: '6', productsPerTarget: 5, videosPerProduct: 3, refreshList: true }} loadCategories={async () => categories} onClose={vi.fn()} onSubmit={onSubmit} />);
+  await screen.findByRole('radio', { name: '休闲食品 食品饮料' });
+  expect(screen.getByTestId('buyin.collection.sort')).toHaveValue('1');
+  expect(screen.getByTestId('buyin.collection.level')).toHaveValue('6');
+  expect(screen.getByTestId('buyin.collection.products')).toHaveValue(5);
+  expect(screen.getByTestId('buyin.collection.videos')).toHaveValue(3);
+  expect(screen.getByTestId('buyin.collection.period.3')).toBeChecked();
+  expect(screen.getByTestId('buyin.collection.period.4')).not.toBeChecked();
 });
 
 it('shows category load failure and retries without enabling an empty selection', async () => {
@@ -44,7 +82,7 @@ it('opens the selector before creating a run and sends only the selected categor
   expect(start).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByRole('radio', { name: '休闲食品 食品饮料' }));
   fireEvent.click(screen.getByRole('button', { name: '开始采集' }));
-  await waitFor(() => expect(start).toHaveBeenCalledWith({ config: { industries: '13', subcategories: '1000000724' } }));
+  await waitFor(() => expect(start).toHaveBeenCalledWith({ config: { industries: '13', subcategories: '1000000724', timeRanges: ['3', '4'], sort: '2', creatorLevel: '3', productsPerTarget: 20, videosPerProduct: 20 } }));
 });
 
 it('does not expose collection controls or fetch collector categories for ordinary users', async () => {

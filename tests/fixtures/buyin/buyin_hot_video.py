@@ -45,6 +45,9 @@ class Browser:
 
 def sync_playwright(): return nullcontext(Browser())
 def existing_chrome_endpoint(): return None
+def active_risk_cooldown(out_dir, now=None): return None
+def start_risk_cooldown(out_dir, reason, seconds): return {}
+def close_stale_collector_pages(context): return 0
 def wait_for_login(*args, **kwargs): return os.environ.get('BUYIN_FIXTURE_LOGIN_EXPIRED') != '1'
 def load_category_catalog(page, args, out, industry_id=4):
     if not wait_for_login(page):

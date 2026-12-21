@@ -26,6 +26,22 @@ def detail(count, total=None, exhausted=False):
                            "collected_videos": count}}
 
 
+class DetailVideoQueryTests(unittest.TestCase):
+    def test_maps_ranking_window_and_sort_to_detail_query(self):
+        self.assertEqual(app.detail_video_query(SimpleNamespace(time_range="3", sort="2")),
+                         {"time_range": "7", "sort_field": "sales_amount"})
+        self.assertEqual(app.detail_video_query(SimpleNamespace(time_range="4", sort="1")),
+                         {"time_range": "30", "sort_field": "play_count"})
+
+    def test_matches_video_query_requires_every_field(self):
+        wanted = {"time_range": "7", "sort_field": "sales_amount"}
+        self.assertTrue(app.matches_video_query(
+            {"time_range": "7", "sort_field": "sales_amount", "page_no": 1}, wanted))
+        self.assertFalse(app.matches_video_query(
+            {"time_range": "30", "sort_field": "sales_amount"}, wanted))
+        self.assertFalse(app.matches_video_query({}, wanted))
+
+
 class FakeNext:
     def __init__(self, page):
         self.page = page
@@ -47,19 +63,30 @@ class FakeNext:
     def click(self, **kwargs):
         self.page.current += 1
         if self.page.deliver:
-            self.page.payloads.append(payload(self.page.batches[self.page.current - 1], self.page.total))
-            self.page.pages[self.page.current] = {"total": self.page.total}
+            index = self.page.current - 1
+            self.page.payloads.append(payload(self.page.batches[index], self.page.total))
+            self.page.pages[self.page.current] = self.page.entry(index)
 
 
 class FakePage:
-    def __init__(self, batches, total, deliver=True):
+    def __init__(self, batches, total, deliver=True, page_size=None):
         self.current = 1
         self.batches, self.total, self.deliver = batches, total, deliver
+        self.page_size = page_size
         self.payloads = [payload(batches[0], total)]
-        self.pages = {1: {"total": total}}
+        self.pages = {1: self.entry(0)}
+
+    def entry(self, index):
+        data = {"total": self.total}
+        if self.page_size:
+            data.update(size=len(self.batches[index]), page_size=self.page_size)
+        return data
 
     def wait_for_timeout(self, ms):
         pass
+
+    def evaluate(self, script):
+        return None
 
 
 class ChromeEndpointTests(unittest.TestCase):
@@ -249,6 +276,45 @@ class PaginationTests(unittest.TestCase):
     def test_less_than_target_is_complete_only_when_exhausted(self):
         page = FakePage([range(7)], 7)
         self.assertTrue(self.collect(page, 30)["source_exhausted"])
+
+    def test_short_first_page_without_total_is_exhausted(self):
+        page = FakePage([range(7)], None, page_size=20)
+        result = self.collect(page, 20)
+        self.assertTrue(result["source_exhausted"])
+        self.assertEqual(result["collected_videos"], 7)
+        self.assertEqual(result["incomplete_reason"], "")
+
+    def test_short_later_page_without_total_is_exhausted(self):
+        page = FakePage([range(20), range(20, 27)], None, page_size=20)
+        result = self.collect(page, 30)
+        self.assertTrue(result["source_exhausted"])
+        self.assertEqual(result["collected_videos"], 27)
+        self.assertEqual(result["pages"], [1, 2])
+
+    def test_full_page_without_total_does_not_claim_exhaustion(self):
+        page = FakePage([range(20)], None, page_size=20)
+        with patch.object(app, "video_next_button", return_value=None), \
+                patch.object(app, "human_delay"), patch.object(app, "check_risk"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            args = app.parse_args(["--videos", "30"])
+            args.video_page_timeout = 0
+            result = app.collect_video_pages(page, page.payloads, page.pages, args)
+        self.assertFalse(result["source_exhausted"])
+        self.assertIn("未找到唯一的视频下一页按钮", result["incomplete_reason"])
+
+    def test_single_page_without_total_or_page_size_is_exhausted(self):
+        page = FakePage([range(12)], None)
+        result = self.collect(page, 20)
+        self.assertTrue(result["source_exhausted"])
+        self.assertEqual(result["collected_videos"], 12)
+
+    def test_short_page_detail_counts_as_complete(self):
+        page = FakePage([range(9)], None, page_size=20)
+        result = self.collect(page, 20)
+        self.assertTrue(app.detail_complete(
+            {"info": {"price": 10}, "videos": [{"content_id": str(i)} for i in range(9)],
+             "collection": {"total_videos": result["total_videos"], "source_exhausted": result["source_exhausted"],
+                            "collected_videos": result["collected_videos"]}}, 20))
 
     def test_disabled_button_cannot_override_known_total(self):
         page = FakePage([range(12)], 31)
@@ -778,6 +844,28 @@ class MainTests(unittest.TestCase):
 
     def test_empty_detail_cannot_complete(self):
         self.assertEqual(self.run_main(20, {"info": {}, "videos": []})[0], 2)
+
+
+class StaleCollectorPageCleanupTests(unittest.TestCase):
+    def test_closes_only_known_collector_pages(self):
+        class FakePage:
+            def __init__(self, url, closed=False):
+                self.url, self.closed, self.close_calls = url, closed, 0
+            def is_closed(self):
+                return self.closed
+            def close(self):
+                self.close_calls += 1
+                self.closed = True
+
+        pages = [
+            FakePage('https://buyin.jinritemai.com/dashboard/inspiration-center/hot-video?category_id=4'),
+            FakePage('https://buyin.jinritemai.com/dashboard/merch-picking-library/merch-promoting?id=123'),
+            FakePage('https://buyin.jinritemai.com/mpa/account/login?type=24'),
+            FakePage('https://example.com/'),
+            FakePage('https://buyin.jinritemai.com/dashboard/inspiration-center/hot-video', closed=True),
+        ]
+        self.assertEqual(app.close_stale_collector_pages(SimpleNamespace(pages=pages)), 2)
+        self.assertEqual([page.close_calls for page in pages], [1, 1, 0, 0, 0])
 
 
 if __name__ == "__main__":
