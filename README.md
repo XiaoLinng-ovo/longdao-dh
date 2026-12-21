@@ -103,6 +103,8 @@ AI_DH 是一个面向品牌、电商运营和内容团队的智能带货协作�
 - FFmpeg / FFprobe（视频校验、封面提取和媒体处理时需要）
 - Python 3.11+（百应采集桥接时需要）
 
+> 如果只想最快看到界面并确认项目可用，优先使用下面的 **方式二：本地 Linux Docker 部署**。方式一需要自己准备 PostgreSQL、Redis、对象存储和采集浏览器。
+
 ### 2. 安装依赖
 
 ```bash
@@ -153,12 +155,19 @@ printf '%s' 'http://127.0.0.1:5173' | npm run config:set -- --key=WEB_ORIGIN
 
 ### 4. 数据库迁移和本地种子
 
+如果已经通过 `config:import` 导入配置，迁移通常已经随首次导入执行；显式重跑迁移是安全的：
+
 ```bash
 npm run db:migrate:server
+```
+
+本地演示数据库再执行：
+
+```bash
 npm run db:seed:server
 ```
 
-`db:seed:server` 只适用于本地演示数据库，会创建演示工作区和本地管理员。正式服务器不要执行演示种子。
+`db:seed:server` 只适用于本地演示数据库，会创建演示工作区、商品、素材和本地管理员。正式服务器不要执行演示种子。
 
 本地默认账号：
 
@@ -228,7 +237,7 @@ py -m unittest discover -s tests -p "test_*.py"
 
 ## 方式二：本地 Linux Docker 部署
 
-适合 Windows/macOS 开发机用 Linux 容器复现服务器环境。
+适合 Windows/macOS 开发机用 Linux 容器复现服务器环境，也是第一次体验项目的推荐方式。它会启动 PostgreSQL、Redis、RustFS、API、Web、Chromium 和 Python 采集环境。
 
 ### 1. 准备本地文件
 
@@ -271,12 +280,16 @@ docker compose -f deploy/local-linux/compose.yaml ps
 
 ### 3. 首次登录和采集
 
-1. 使用本地演示管理员登录。
+1. 使用本地演示管理员登录：
+   - 邮箱：`admin@longdao.local`
+   - 密码：`admin123`
 2. 打开“数据选品”中的百应登录入口，完成扫码。
 3. 选择一个行业和一个二级类目。
 4. 先运行 1 个商品、20 条视频的小规模采集。
 5. 检查 `pluginReady`、素材状态、MP4 下载和播放是否正常。
 6. 验证后再启用每日采集。
+
+> 本地 Compose 使用独立的命名卷和演示凭据。不要把这个数据库或浏览器登录态复制到正式服务器。
 
 ### 4. 本地数据保留
 
@@ -360,27 +373,27 @@ RUSTFS_SECRET_KEY=...
 
 不要提交 `storage.env`。
 
-### 4. 生产 Compose 前必须修改的值
+### 4. 生产配置：必须在首次启动前修改
 
-复制并修改部署配置。至少调整：
+`deploy/local-linux/entrypoint.sh` 当前包含本地演示密码和固定密钥，仅供本机验收。**服务器上不要在未修改这些值的情况下首次启动。**
 
-- PostgreSQL 密码
-- `SETTINGS_ENCRYPTION_KEY`
-- `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY`
-- `WEB_ORIGIN`
-- 域名
-- 反向代理和 HTTPS
-- 数据卷备份目录
+首次启动前先修改 `deploy/local-linux/entrypoint.sh`：
 
-当前 `deploy/local-linux/entrypoint.sh` 包含本地验收默认值。不要在服务器直接使用这些值上线：
+- `DATABASE_URL`：改成强密码
+- `SETTINGS_ENCRYPTION_KEY`：改成至少 32 字节随机值
+- `WEB_ORIGIN`：改成正式 HTTPS 域名
+- `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY`：改成 `storage.env` 中的随机值
+- 演示种子：正式环境不要执行 `db:seed:server`
 
-```text
-DATABASE_URL=postgresql://longdao:longdao@postgres:5432/longdao
-SETTINGS_ENCRYPTION_KEY=local-docker-settings-key-2026-very-long
-WEB_ORIGIN=http://127.0.0.1:4173
+直接编辑 `deploy/local-linux/entrypoint.sh` 中的 bootstrap JSON 和启动配置。不要把修改后的真实密钥再提交回 Git。
+
+生成随机值：
+
+```bash
+openssl rand -hex 32
 ```
 
-服务器上线前应修改为正式值，例如：
+生产配置示例：
 
 ```text
 WEB_ORIGIN=https://your-domain.example
@@ -388,7 +401,15 @@ DATABASE_URL=postgresql://longdao:STRONG_PASSWORD@postgres:5432/longdao
 SETTINGS_ENCRYPTION_KEY=<至少32字节随机值>
 ```
 
+另外，正式服务器需要先创建自己的管理员账号。不要在公网继续使用：
+
+```text
+admin@longdao.local / admin123
+```
+
 ### 5. 启动
+
+确认配置已经修改后执行：
 
 ```bash
 docker compose -f deploy/local-linux/compose.yaml up -d --build
@@ -402,6 +423,12 @@ docker compose -f deploy/local-linux/compose.yaml ps
 - 导入运行时配置
 - 启动 API、Web、Worker、Xvfb、Chromium 和 VNC
 - 执行健康检查
+
+如果启动失败，先看：
+
+```bash
+docker compose -f deploy/local-linux/compose.yaml logs app
+```
 
 ### 6. 反向代理
 
@@ -451,14 +478,28 @@ server {
 
 ### 7. 首次服务器初始化
 
-1. 使用正式管理员登录。
+1. 使用修改后的正式管理员账号登录；若演示账号仍在，立即修改密码或停用。
 2. 在后台配置自己的 AI、存储、邮件和平台连接。
 3. 打开百应登录入口并扫码。
 4. 用 1 个商品、20 条视频完成真实采集验收。
 5. 检查 MP4 下载、ffprobe 校验、对象存储回读和前端播放。
 6. 确认没有问题后再启用每日采集和正式用户。
 
-### 8. 备份
+### 8. 新手最短验收路径
+
+如果你只想确认项目是否可用，建议按下面顺序操作：
+
+1. 启动本地 Linux Docker。
+2. 登录演示管理员。
+3. 打开数据选品，选择一个行业和一个二级类目。
+4. 只采集 1 个商品，视频数填 20。
+5. 等待任务从“采集中”变成“成功”。
+6. 进入短视频素材筛选，选择该商品，周期选“全部周期”。
+7. 确认 20 条视频显示为“已入库，可播放”。
+8. 抽查几条视频播放和封面。
+9. 只有以上步骤都通过，才算真实采集链路可用；仅容器 healthy 不算通过。
+
+### 9. 备份
 
 必须分别备份：
 
@@ -471,7 +512,7 @@ server {
 
 不要把 bootstrap、数据库备份和对象存储放在同一块磁盘且只保留一份。
 
-### 9. 升级
+### 10. 升级
 
 ```bash
 git fetch origin

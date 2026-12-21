@@ -19,6 +19,12 @@ docker compose -f deploy/local-linux/compose.yaml up -d --build
 docker compose -f deploy/local-linux/compose.yaml ps
 ```
 
+查看启动失败原因：
+
+```powershell
+docker compose -f deploy/local-linux/compose.yaml logs app
+```
+
 访问：
 
 - 管理后台：<http://127.0.0.1:4173/>
@@ -45,7 +51,7 @@ docker compose -f deploy/local-linux/compose.yaml ps
 
 ### 生产服务器强制修改项
 
-当前 `entrypoint.sh` 是为本地验收准备的一键启动脚本，包含固定演示密码和固定密钥。服务器上线前必须至少替换：
+当前 `entrypoint.sh` 是为本地验收准备的一键启动脚本，包含固定演示密码和固定密钥。**服务器首次启动前**必须至少替换：
 
 - `DATABASE_URL` 的 PostgreSQL 密码
 - `SETTINGS_ENCRYPTION_KEY`
@@ -54,6 +60,8 @@ docker compose -f deploy/local-linux/compose.yaml ps
 - 管理员账号与演示种子
 
 不要把本地默认账号 `admin@longdao.local / admin123` 用于公网。生产环境还必须在 `127.0.0.1:4173` 前配置 HTTPS 反向代理，不能直接暴露 4173、4000、5432、6379、9000、9001、5900、9223。
+
+完整服务器部署、Nginx 示例、备份和升级步骤见仓库根目录 [README.md](../../README.md)。
 5. 登录、重新扫码，选择目标行业/二级类目并设置调度。换环境不会复制百应的有效登录状态。
 
 ## 常用运维命令
