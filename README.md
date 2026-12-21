@@ -169,6 +169,8 @@ npm run db:seed:server
 
 `db:seed:server` 只适用于本地演示数据库，会创建演示工作区、商品、素材和本地管理员。正式服务器不要执行演示种子。
 
+> 说明：`db:seed:server` 会写入可登录的平台管理员演示账号；如果生产部署选择不执行该命令，需先按自己的管理员开户流程创建首个可登录账号，再按平台管理员授权流程授予平台管理身份，不能将演示账号直接用于公网。
+
 本地默认账号：
 
 ```text
@@ -377,7 +379,7 @@ RUSTFS_SECRET_KEY=...
 
 `deploy/local-linux/entrypoint.sh` 当前包含本地演示密码和固定密钥，仅供本机验收。**服务器上不要在未修改这些值的情况下首次启动。**
 
-首次启动前先修改 `deploy/local-linux/entrypoint.sh`：
+当前 Compose 的 `entrypoint.sh` 会写入固定演示凭据并执行 `db:seed:server`。为保证能直接首次启动，生产服务器目前仍需先修改该脚本：
 
 - `DATABASE_URL`：改成强密码
 - `SETTINGS_ENCRYPTION_KEY`：改成至少 32 字节随机值
@@ -386,6 +388,8 @@ RUSTFS_SECRET_KEY=...
 - 演示种子：正式环境不要执行 `db:seed:server`
 
 直接编辑 `deploy/local-linux/entrypoint.sh` 中的 bootstrap JSON 和启动配置。不要把修改后的真实密钥再提交回 Git。
+
+若正式环境改为不执行 `db:seed:server`，首次启动后不能直接复用本地演示管理员；应先在空库中创建自己的正式账号、授予平台管理员身份，再关闭演示种子入口并重启验证。
 
 生成随机值：
 
@@ -401,7 +405,7 @@ DATABASE_URL=postgresql://longdao:STRONG_PASSWORD@postgres:5432/longdao
 SETTINGS_ENCRYPTION_KEY=<至少32字节随机值>
 ```
 
-另外，正式服务器需要先创建自己的管理员账号。不要在公网继续使用：
+另外，正式服务器需要在首次登录前准备自己的管理员账号。不要继续使用演示账号：
 
 ```text
 admin@longdao.local / admin123
