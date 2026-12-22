@@ -111,7 +111,7 @@ python buyin_hot_video.py --industries 7 --subcategories 1000004471 --products 2
 
 `--subcategories all` 遍历所选行业下全部二级类目，也可以传逗号分隔的二级类目 ID。
 需要采集行业整体时，使用 `--subcategories none`，或把顶部 `DEFAULT_SUBCATEGORIES` 设为空字符串。
-筛选通过可见 DOM 控件点击，逐条核对实际请求中的一级/二级ID、达人等级、时间范围和排序；
+筛选通过可见 DOM 控件点击，逐条核对实际请求中的一级/二级ID、达人等级、时间范围和排序；首屏渲染慢时最多等 45 秒（`BUYIN_LIST_FILTER_TIMEOUT_MS` 可调），筛选栏未出现会自动刷新榜单重试一次；登录态失效跳转抖音电商官网时明确报 `Buyin login required`，不再误报“统计周期尚未初始化”；
 未收到匹配的成功响应时记录失败，保留其他结果并以退出码 2 提示续采。
 合法空类目、接口明确返回列表结束时记为完成，不会因少于目标数量而反复重抓。
 

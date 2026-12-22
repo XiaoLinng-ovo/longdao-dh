@@ -532,6 +532,26 @@ class SecondaryCollectionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "未进入百应爆款视频榜单"):
                 app.require_hot_video_page(page, "筛选")
 
+    def test_public_site_redirect_reports_login_required(self):
+        page = MagicMock()
+        page.url = "https://www.douyinec.com/"
+        with patch.object(app, "check_risk"):
+            with self.assertRaisesRegex(RuntimeError, "Buyin login required"):
+                app.require_hot_video_page(page, "筛选")
+
+    def test_period_bar_timeout_message_names_the_real_problem(self):
+        page = MagicMock()
+        page.url = f"https://{app.BUYIN_HOST}{app.HOT_VIDEO_PATH}"
+        empty = MagicMock()
+        empty.count.return_value = 0
+        page.locator.return_value = empty
+        page.wait_for_timeout.return_value = None
+        with patch.object(app, "check_risk"), \
+                patch.object(app, "LIST_FILTER_TIMEOUT_MS", 100), \
+                patch.object(app.time, "monotonic", side_effect=[0.0, 10.0, 10.1]):
+            with self.assertRaisesRegex(RuntimeError, "未渲染筛选栏"):
+                app.wait_for_period_bar(page)
+
     def test_list_listener_removed_after_selection_failure(self):
         page = MagicMock()
         page.url = f"https://{app.BUYIN_HOST}{app.HOT_VIDEO_PATH}"

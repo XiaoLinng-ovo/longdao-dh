@@ -162,7 +162,19 @@ def click_video_query_option(page, wanted: Dict[str, str], require_panel: bool =
 
 
 PERIOD_SELECTOR = "button[class*='timeSelect_item'][aria-pressed]:visible"
-LIST_FILTER_TIMEOUT_MS = 15000
+PERIOD_ANY_SELECTOR = "button[class*='timeSelect_item']:visible"
+
+
+def _list_filter_timeout_ms() -> int:
+    try:
+        value = int(os.environ.get("BUYIN_LIST_FILTER_TIMEOUT_MS", "45000"))
+    except (TypeError, ValueError):
+        value = 45000
+    return max(5000, min(value, 180000))
+
+
+# 服务器首屏加载百应 SPA 可能超过 15 秒，默认放宽到 45 秒，可用环境变量调整。
+LIST_FILTER_TIMEOUT_MS = _list_filter_timeout_ms()
 DETAIL_API = "/pc/selection/decision/pack_detail"
 
 INDUSTRIES: Dict[int, str] = {
@@ -817,9 +829,10 @@ def require_hot_video_page(page, stage: str) -> None:
     if is_hot_video_page(page):
         return
     url = urlparse(page.url)
-    if is_buyin_login_page(page):
+    host = url.hostname or ""
+    if is_buyin_login_page(page) or host == "douyinec.com" or host.endswith(".douyinec.com"):
         raise RuntimeError("Buyin login required")
-    raise RuntimeError(f"{stage}：未进入百应爆款视频榜单，当前页面 {url.hostname or ''}{url.path}")
+    raise RuntimeError(f"{stage}：未进入百应爆款视频榜单，当前页面 {host}{url.path}")
 
 
 def open_hot_video_page(page, industry_id, args) -> None:
@@ -889,6 +902,43 @@ def period_button(page, period: str, *, selected=False):
     return page.locator(selector).filter(has_text=exact_filter_text(PERIOD_NAMES[period]))
 
 
+def page_state(page) -> str:
+    try:
+        url = page.url
+    except Exception:
+        url = "?"
+    try:
+        title = page.title()
+    except Exception:
+        title = "?"
+    try:
+        buttons = page.locator("button[class*='timeSelect_item']").count()
+    except Exception:
+        buttons = -1
+    return f"url={url} title={title!r} 统计周期按钮={buttons}"
+
+
+def wait_for_period_bar(page, stage: str = "统计周期尚未初始化") -> None:
+    """等筛选栏渲染出来即可；不要求页面已经存在选中态。
+
+    首屏较慢时只等到按钮出现，再由 ensure_list_selection 点击目标周期，
+    避免“按钮已渲染但尚未标记选中”被误判为失败。
+    """
+    deadline = time.monotonic() + LIST_FILTER_TIMEOUT_MS / 1000
+    while time.monotonic() < deadline:
+        require_hot_video_page(page, stage)
+        try:
+            if page.locator(PERIOD_ANY_SELECTOR).count():
+                return
+        except PWError:
+            if page.is_closed():
+                raise
+        page.wait_for_timeout(500)
+    log(f"[列表诊断] {stage}：{page_state(page)}")
+    require_hot_video_page(page, stage)
+    raise RuntimeError(f"爆款视频榜单筛选失败：{stage}（{LIST_FILTER_TIMEOUT_MS // 1000} 秒内页面未渲染筛选栏）")
+
+
 def wait_for_list_control(page, control, stage: str) -> None:
     try:
         control.wait_for(state="visible", timeout=LIST_FILTER_TIMEOUT_MS)
@@ -915,8 +965,8 @@ def ensure_list_selection(page, control, selected, name: str) -> None:
 def select_list_filters(page, industry_id, subcategory_id, args) -> None:
     # URL 参数只是初始值，切换后还要确认页面控件的真实选中状态。
     period = str(args.time_range)
+    wait_for_period_bar(page)
     selected_time = period_button(page, period, selected=True)
-    wait_for_list_control(page, page.locator(PERIOD_SELECTOR + "[aria-pressed='true']"), "统计周期尚未初始化")
     ensure_list_selection(page, period_button(page, period), selected_time,
                           f"统计周期「{PERIOD_NAMES[period]}」")
 
@@ -1117,7 +1167,14 @@ def collect_products(page, industry_id: int, args,
             require_hot_video_page(page, "切换榜单筛选")
         else:
             open_hot_video_page(page, industry_id, args)
-        select_list_filters(page, industry_id, subcategory_id, args)
+        try:
+            select_list_filters(page, industry_id, subcategory_id, args)
+        except RuntimeError as exc:
+            if "统计周期尚未初始化" not in str(exc) or page.is_closed():
+                raise
+            log(f"[列表] 筛选栏未渲染，刷新榜单后重试一次：{exc}")
+            open_hot_video_page(page, industry_id, args)
+            select_list_filters(page, industry_id, subcategory_id, args)
         wait_for_page(1, args.video_page_timeout)
         if 1 not in pages:
             page_failed(1)
@@ -2055,6 +2112,10 @@ def fetch_product(context, product: Dict[str, Any], args, page=None) -> Dict[str
         diagnostic_stage("开始导航")
         page.goto(DETAIL_URL.format(pid=product["promotion_id"]),
                   wait_until="domcontentloaded", timeout=60000)
+        if isinstance(page.url, str):
+            detail_host = urlparse(page.url).hostname or ""
+            if detail_host == "douyinec.com" or detail_host.endswith(".douyinec.com") or is_buyin_login_page(page):
+                raise RuntimeError("Buyin login required")
         diagnostic_stage("DOM 已加载")
         try:
             page.wait_for_load_state("networkidle", timeout=30000)
