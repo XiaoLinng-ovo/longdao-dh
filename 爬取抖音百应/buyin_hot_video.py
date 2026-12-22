@@ -835,14 +835,44 @@ def require_hot_video_page(page, stage: str) -> None:
     raise RuntimeError(f"{stage}：未进入百应爆款视频榜单，当前页面 {host}{url.path}")
 
 
+def ranking_playwright_reason(exc: PWError) -> str:
+    # Report known causes, not the complete Playwright message (which can contain URLs or DOM).
+    if isinstance(exc, PWTimeoutError):
+        return "超时 (TimeoutError)"
+    message = str(exc).lower()
+    for marker in ("Connection closed while reading from the driver", "Playwright connection closed",
+                   "Target page, context or browser has been closed"):
+        if marker.lower() in message:
+            return marker  # Preserve the server's browser-driver failure classification.
+    if "strict mode violation" in message:
+        return "定位器匹配多个元素 (strict mode violation)"
+    if "execution context was destroyed" in message or "interrupted by another navigation" in message:
+        return "页面上下文因导航失效"
+    network_error = re.search(r"\bnet::ERR_[A-Z0-9_]+\b", str(exc))
+    return network_error.group() if network_error else type(exc).__name__
+
+
 def open_hot_video_page(page, industry_id, args) -> None:
-    page.goto(HOT_VIDEO_URL.format(industry=industry_id, level=args.level,
-              time_range=args.time_range, sort=args.sort, page_id=args.page_id),
-              wait_until="domcontentloaded", timeout=60000)
+    try:
+        response = page.goto(HOT_VIDEO_URL.format(industry=industry_id, level=args.level,
+                             time_range=args.time_range, sort=args.sort, page_id=args.page_id),
+                             wait_until="domcontentloaded", timeout=60000)
+    except PWError as exc:
+        raise RuntimeError(f"爆款视频榜单导航失败：等待 DOMContentLoaded（{ranking_playwright_reason(exc)}）") from exc
     if is_buyin_login_page(page):
         if not wait_for_login(page, timeout_s=120):
             raise RuntimeError("Buyin login required")
-    require_hot_video_page(page, "打开榜单")
+        response = None  # The current document is no longer the first navigation's response.
+    require_hot_video_page(page, "爆款视频榜单导航失败：打开榜单")
+    if response is not None and response.status >= 400:
+        raise RuntimeError(f"爆款视频榜单导航失败：HTTP {response.status}")
+
+
+def can_reuse_ranking_page(page, industry_id: int) -> bool:
+    # On the intended industry's page, wait for controls instead of resetting initialization.
+    # The remaining filters must still be verified in the UI and in the captured API request.
+    return (is_hot_video_page(page)
+            and parse_qs(urlparse(page.url).query).get("category_id") == [str(industry_id)])
 
 
 def load_category_catalog(page, args, out_dir: Path, industry_id=4) -> None:
@@ -904,18 +934,19 @@ def period_button(page, period: str, *, selected=False):
 
 def page_state(page) -> str:
     try:
-        url = page.url
+        parsed = urlparse(page.url)
+        location = (parsed.hostname or "") + parsed.path
     except Exception:
-        url = "?"
-    try:
-        title = page.title()
-    except Exception:
-        title = "?"
+        location = "?"
     try:
         buttons = page.locator("button[class*='timeSelect_item']").count()
     except Exception:
         buttons = -1
-    return f"url={url} title={title!r} 统计周期按钮={buttons}"
+    return f"page={location} 统计周期按钮={buttons}"
+
+
+class RankingFilterBarTimeout(RuntimeError):
+    pass
 
 
 def wait_for_period_bar(page, stage: str = "统计周期尚未初始化") -> None:
@@ -936,80 +967,107 @@ def wait_for_period_bar(page, stage: str = "统计周期尚未初始化") -> Non
         page.wait_for_timeout(500)
     log(f"[列表诊断] {stage}：{page_state(page)}")
     require_hot_video_page(page, stage)
-    raise RuntimeError(f"爆款视频榜单筛选失败：{stage}（{LIST_FILTER_TIMEOUT_MS // 1000} 秒内页面未渲染筛选栏）")
+    raise RankingFilterBarTimeout(
+        f"爆款视频榜单筛选失败：{stage}（{LIST_FILTER_TIMEOUT_MS / 1000:g} 秒内页面未渲染筛选栏）")
+
+
+def raise_list_control_failure(page, stage: str, action: str, exc: PWError):
+    reason = ranking_playwright_reason(exc)
+    if isinstance(exc, PWTimeoutError):
+        kind = "控件超时"
+    elif reason == "页面上下文因导航失效":
+        kind = "导航中断"
+    else:
+        kind = "定位器异常"
+    message = f"爆款视频榜单{kind}：{stage}（{action}；{reason}）"
+    log(f"[诊断][榜单{kind}] {message}")
+    if not page.is_closed():
+        require_hot_video_page(page, stage)
+    raise RuntimeError(message) from exc
 
 
 def wait_for_list_control(page, control, stage: str) -> None:
     try:
         control.wait_for(state="visible", timeout=LIST_FILTER_TIMEOUT_MS)
     except PWError as exc:
-        if page.is_closed():
-            raise
-        require_hot_video_page(page, stage)
-        raise RuntimeError(f"爆款视频榜单筛选失败：{stage}") from exc
+        raise_list_control_failure(page, stage, f"等待可见 {LIST_FILTER_TIMEOUT_MS / 1000:g} 秒", exc)
 
 
-def ensure_list_selection(page, control, selected, name: str) -> None:
+def ensure_list_selection(page, control, selected, name: str) -> bool:
     wait_for_list_control(page, control, f"找不到{name}控件")
-    if not selected.is_visible():
-        try:
+    action = "检查选中状态"
+    try:
+        changed = not selected.is_visible()
+        if changed:
+            action = "点击控件"
             control.click(timeout=LIST_FILTER_TIMEOUT_MS)
-        except PWError as exc:
-            if page.is_closed():
-                raise
-            require_hot_video_page(page, f"切换{name}")
-            raise RuntimeError(f"爆款视频榜单筛选失败：无法点击{name}") from exc
+    except PWError as exc:
+        raise_list_control_failure(page, f"切换{name}", action, exc)
     wait_for_list_control(page, selected, f"{name}未进入选中状态")
+    return changed
 
 
-def select_list_filters(page, industry_id, subcategory_id, args) -> None:
+def select_list_filters(page, industry_id, subcategory_id, args) -> bool:
     # URL 参数只是初始值，切换后还要确认页面控件的真实选中状态。
     period = str(args.time_range)
     wait_for_period_bar(page)
     selected_time = period_button(page, period, selected=True)
-    ensure_list_selection(page, period_button(page, period), selected_time,
-                          f"统计周期「{PERIOD_NAMES[period]}」")
+    changed = ensure_list_selection(page, period_button(page, period), selected_time,
+                                    f"统计周期「{PERIOD_NAMES[period]}」")
 
     level_name = re.compile(r"^Lv\s*" + re.escape(str(args.level)) + r"$")
     level = page.locator("div[class*='__valueItem___']:visible").filter(has_text=level_name)
     selected_level = page.locator("div[class*='__valueItemAllSelected___']:visible").filter(has_text=level_name)
-    ensure_list_selection(page, level, selected_level, f"作者等级「Lv {args.level}」")
+    changed |= ensure_list_selection(page, level, selected_level, f"作者等级「Lv {args.level}」")
 
     sort_text = "新增结算金额" if str(args.sort) == "2" else "新增播放量"
     sort = page.locator("div[class*='sortOptions_item']:visible").filter(has_text=exact_filter_text(sort_text))
     selected_sort = page.locator("div[class*='sortOptions_item_selected']:visible").filter(has_text=exact_filter_text(sort_text))
-    ensure_list_selection(page, sort, selected_sort, f"排序「{sort_text}」")
+    changed |= ensure_list_selection(page, sort, selected_sort, f"排序「{sort_text}」")
 
     parent = page.locator("span[class*='valueItem']:visible").filter(
         has_text=exact_filter_text(INDUSTRIES[industry_id]))
     if subcategory_id is None:
         wait_for_list_control(page, parent, f"找不到行业「{INDUSTRIES[industry_id]}」")
-        parent.click(timeout=LIST_FILTER_TIMEOUT_MS)
+        try:
+            parent.click(timeout=LIST_FILTER_TIMEOUT_MS)
+        except PWError as exc:
+            raise_list_control_failure(page, f"选择行业「{INDUSTRIES[industry_id]}」", "点击控件", exc)
     else:
         child_name = SUBCATEGORIES[industry_id][subcategory_id]
         child = page.locator("section[class*='childrenMenuItem']:visible").filter(
             has_text=exact_filter_text(child_name))
+        last_timeout = None
         for _ in range(4):
             try:
                 parent.hover(timeout=10000)
                 child.wait_for(state="visible", timeout=4000)
-                if child.evaluate("""el => {
-                    if (!el.getBoundingClientRect().width) return false;
-                    if (!el.className.includes('childrenItemSelected')) el.click();
+                clicked = child.evaluate("""el => {
+                    if (!el.getBoundingClientRect().width) return null;
+                    if (el.className.includes('childrenItemSelected')) return false;
+                    el.click();
                     return true;
-                }""", timeout=4000):
+                }""", timeout=4000)
+                if clicked is not None:
+                    changed |= clicked
                     break
-            except PWError:
+            except PWTimeoutError as exc:
                 if page.is_closed():
-                    raise
+                    raise_list_control_failure(page, f"选择二级类目「{child_name}」", "查找类目菜单", exc)
+                last_timeout = exc
+            except PWError as exc:
+                raise_list_control_failure(page, f"选择二级类目「{child_name}」", "操作类目菜单", exc)
             page.wait_for_timeout(300)
         else:
+            if last_timeout is not None:
+                raise_list_control_failure(page, f"选择二级类目「{child_name}」", "等待类目菜单（已重试）", last_timeout)
             require_hot_video_page(page, "选择二级类目")
             raise RuntimeError(f"二级类目菜单未能稳定显示：{child_name}")
 
     wait_for_list_control(page, selected_time, "切换类目后统计周期不匹配")
     wait_for_list_control(page, selected_level, "切换类目后作者等级不匹配")
     wait_for_list_control(page, selected_sort, "切换类目后排序不匹配")
+    return changed
 
 
 def collect_products(page, industry_id: int, args,
@@ -1162,19 +1220,31 @@ def collect_products(page, industry_id: int, args,
     page.on("requestfailed", capture_failed)
     log(f"[列表] {label} · {PERIOD_NAMES[period]} · Lv {args.level}")
     try:
-        previous_period = "4" if period == "3" else "3"
-        if is_hot_video_page(page) and period_button(page, previous_period, selected=True).is_visible():
+        reuse = can_reuse_ranking_page(page, industry_id)
+        if reuse:
             require_hot_video_page(page, "切换榜单筛选")
+            log(f"[列表] 复用当前榜单页面 · 目标周期 {PERIOD_NAMES[period]}")
         else:
             open_hot_video_page(page, industry_id, args)
         try:
-            select_list_filters(page, industry_id, subcategory_id, args)
-        except RuntimeError as exc:
-            if "统计周期尚未初始化" not in str(exc) or page.is_closed():
+            changed = select_list_filters(page, industry_id, subcategory_id, args)
+        except RankingFilterBarTimeout as exc:
+            if page.is_closed():
                 raise
             log(f"[列表] 筛选栏未渲染，刷新榜单后重试一次：{exc}")
             open_hot_video_page(page, industry_id, args)
-            select_list_filters(page, industry_id, subcategory_id, args)
+            reuse = False
+            changed = select_list_filters(page, industry_id, subcategory_id, args)
+        if reuse and changed is False and not request_counts.get(1):
+            # Already-selected filters can be no-ops. Require a fresh page 1 without reopening.
+            wait_for_page(1, min(1, args.video_page_timeout), request_only=True)
+            if not request_counts.get(1):
+                alternate = "4" if period == "3" else "3"
+                log("[列表] 筛选已选中但无新首页请求，在当前页重新应用目标周期")
+                ensure_list_selection(page, period_button(page, alternate),
+                                      period_button(page, alternate, selected=True),
+                                      f"统计周期「{PERIOD_NAMES[alternate]}」")
+                select_list_filters(page, industry_id, subcategory_id, args)
         wait_for_page(1, args.video_page_timeout)
         if 1 not in pages:
             page_failed(1)

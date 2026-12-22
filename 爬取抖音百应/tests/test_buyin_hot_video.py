@@ -552,9 +552,24 @@ class SecondaryCollectionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "未渲染筛选栏"):
                 app.wait_for_period_bar(page)
 
+    def test_missing_period_bar_refreshes_only_once(self):
+        page = MagicMock()
+        page.url = f"https://{app.BUYIN_HOST}{app.HOT_VIDEO_PATH}?category_id=7"
+        page.is_closed.return_value = False
+        args = app.parse_args([])
+        failure = app.RankingFilterBarTimeout("未渲染筛选栏")
+        with patch.object(app, "check_risk"), patch.object(app, "log"), \
+                patch.object(app, "open_hot_video_page") as refresh, \
+                patch.object(app, "select_list_filters", side_effect=failure) as select:
+            with self.assertRaises(app.RankingFilterBarTimeout):
+                app.collect_products(page, 7, args, 1000004471)
+        refresh.assert_called_once_with(page, 7, args)
+        self.assertEqual(select.call_count, 2)
+        self.assertEqual(page.remove_listener.call_args_list, page.on.call_args_list)
+
     def test_list_listener_removed_after_selection_failure(self):
         page = MagicMock()
-        page.url = f"https://{app.BUYIN_HOST}{app.HOT_VIDEO_PATH}"
+        page.url = f"https://{app.BUYIN_HOST}{app.HOT_VIDEO_PATH}?category_id=7"
         with patch.object(app, "check_risk"), patch.object(app, "select_list_filters", side_effect=RuntimeError("menu failed")):
             with self.assertRaisesRegex(RuntimeError, "menu failed"):
                 app.collect_products(page, 7, app.parse_args([]), 1000004471)
@@ -563,7 +578,7 @@ class SecondaryCollectionTests(unittest.TestCase):
     def test_list_waits_for_matching_success_not_default_response(self):
         args = app.parse_args(["--products", "1", "--max-scroll", "0"])
         page = MagicMock()
-        page.url = "https://buyin.jinritemai.com/dashboard/inspiration-center/hot-video"
+        page.url = f"https://{app.BUYIN_HOST}{app.HOT_VIDEO_PATH}?category_id=7"
         good = MagicMock()
         good.url = "https://buyin.jinritemai.com" + app.LIST_API + "?industry_id=7&first_category_id=1000004471&level=3&time_range_id=3&sort_id=2&sort_type=2&page=1"
         good.status = 200
@@ -600,6 +615,50 @@ class SecondaryCollectionTests(unittest.TestCase):
             with self.subTest(field=old):
                 self.assertFalse(app.list_request_matches(url.replace(old, new), 7, 1000004471, args))
         self.assertFalse(app.list_request_matches(url.replace(app.BUYIN_HOST, "example.test"), 7, 1000004471, args))
+
+    def test_ranking_reuse_checks_industry_and_path_not_period(self):
+        url = f"https://{app.BUYIN_HOST}{app.HOT_VIDEO_PATH}"
+        self.assertTrue(app.can_reuse_ranking_page(SimpleNamespace(url=url + "?category_id=7&time_range_id=3"), 7))
+        self.assertTrue(app.can_reuse_ranking_page(SimpleNamespace(url=url + "?category_id=7&time_range_id=4"), 7))
+        for other in (url, url + "?category_id=4", url.replace(app.BUYIN_HOST, "example.test") + "?category_id=7"):
+            with self.subTest(url=other):
+                self.assertFalse(app.can_reuse_ranking_page(SimpleNamespace(url=other), 7))
+
+    def test_navigation_errors_are_distinct_and_do_not_log_urls(self):
+        for error, detail in ((app.PWTimeoutError("https://example.test/?token=secret"), "TimeoutError"),
+                              (app.PWError("net::ERR_ABORTED https://example.test/?token=secret"), "net::ERR_ABORTED")):
+            page = MagicMock()
+            page.goto.side_effect = error
+            with self.assertRaisesRegex(RuntimeError, f"榜单导航失败.*{detail}") as raised:
+                app.open_hot_video_page(page, 7, app.parse_args([]))
+            self.assertIs(raised.exception.__cause__, error)
+            self.assertNotIn("secret", str(raised.exception))
+
+    def test_navigation_http_error(self):
+        page = MagicMock()
+        page.url = f"https://{app.BUYIN_HOST}{app.HOT_VIDEO_PATH}?category_id=7"
+        page.goto.return_value.status = 503
+        with patch.object(app, "check_risk"), self.assertRaisesRegex(RuntimeError, "榜单导航失败：HTTP 503"):
+            app.open_hot_video_page(page, 7, app.parse_args([]))
+
+    def test_filter_failure_names_stage_action_and_sanitized_reason(self):
+        cases = ((app.PWTimeoutError("waiting for URL token=secret"), "控件超时", "TimeoutError"),
+                 (app.PWError("strict mode violation matches secret"), "定位器异常", "strict mode violation"),
+                 (app.PWError("Execution context was destroyed"), "导航中断", "页面上下文因导航失效"),
+                 (app.PWError("Target page, context or browser has been closed secret"), "定位器异常",
+                  "Target page, context or browser has been closed"))
+        for exc, kind, reason in cases:
+            with self.subTest(kind=kind, reason=reason):
+                page = MagicMock()
+                page.is_closed.return_value = "has been closed" in reason
+                control = MagicMock()
+                control.wait_for.side_effect = exc
+                with patch.object(app, "require_hot_video_page"), patch.object(app, "log") as log:
+                    with self.assertRaisesRegex(RuntimeError, f"榜单{kind}.*统计周期尚未初始化.*{reason}") as raised:
+                        app.wait_for_list_control(page, control, "统计周期尚未初始化")
+                self.assertIs(raised.exception.__cause__, exc)
+                self.assertNotIn("secret", str(raised.exception))
+                self.assertIn(f"[诊断][榜单{kind}]", log.call_args.args[0])
 
     def test_unexpected_page_does_not_wait_for_login(self):
         page = MagicMock()
@@ -727,11 +786,14 @@ class ListFilterBrowserTests(unittest.TestCase):
                     app.load_category_catalog(page, args("3", "3"), Path(out), industry_id=7)
                     self.assertTrue((Path(out) / "category_catalog.json").is_file())
                     self.assertEqual(len(navigations), 1)
-                    for period, level, expected_navigations in [("3", "3", 2), ("4", "4", 2), ("4", "4", 3)]:
-                        with self.subTest(period=period, level=level, navigations=expected_navigations):
+                    # Reuse the first document while it hydrates, when switching periods, and
+                    # on an identical repeat where only reapplying the period can start a request.
+                    for period, level in [("3", "3"), ("4", "4"), ("4", "4"), ("3", "3")]:
+                        with self.subTest(period=period, level=level):
                             products = app.collect_products(page, 7, args(period, level), 1000004471)
                             self.assertEqual(products[0]["promotion_id"], f"{period}:{level}:1000004471")
-                            self.assertEqual(len(navigations), expected_navigations)
+                            self.assertTrue(products.collection["validated"])
+                            self.assertEqual(len(navigations), 1)
                 self.assertEqual(errors, [])
             finally:
                 browser.close()
