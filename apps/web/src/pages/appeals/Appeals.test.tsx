@@ -53,8 +53,31 @@ it('消息中心仅显示一个我的申诉入口并保留页面切换保护',as
     fireEvent.click(link);
     expect(await screen.findByRole('alert')).toHaveTextContent('请先保存当前编辑');
     expect(guard).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('heading',{name:'消息中心'})).toBeInTheDocument();
+    expect(screen.getByRole('heading',{name:'消息列表'})).toBeInTheDocument();
+    expect(screen.queryByRole('heading',{name:'消息中心'})).not.toBeInTheDocument();
   } finally {unregister();}
+});
+it('空消息列表不显示分页，全部已读不可用',async()=>{
+  vi.mocked(appealsApi.notifications).mockResolvedValue({items:[],unread:0,total:0,page:1});
+  open(<MessageCenter/>,'/messages');await screen.findByText('暂无消息');
+  expect(screen.queryByRole('button',{name:'上一页'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:'下一页'})).not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'全部已读'})).toBeDisabled();
+});
+it('多页消息可以翻页，切换未读筛选后回到第一页并按未读数分页',async()=>{
+  const item={id:'n1',appealId:'appeal',title:'申诉进度已更新',readAt:null,createdAt:'2026-11-23T01:00:00Z'};
+  vi.mocked(appealsApi.notifications).mockImplementation(async(page=1)=>({
+    items:[page===1?item:{...item,id:'n2',title:'第二页通知'}],unread:1,total:21,page,
+  }));
+  open(<MessageCenter/>,'/messages');await screen.findByRole('button',{name:/申诉进度已更新/});
+  expect(screen.getByRole('button',{name:'上一页'})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+  await screen.findByRole('button',{name:/第二页通知/});
+  expect(screen.getByRole('button',{name:'下一页'})).toBeDisabled();
+  fireEvent.change(screen.getByRole('combobox',{name:'消息筛选'}),{target:{value:'unread'}});
+  await screen.findByRole('button',{name:/申诉进度已更新/});
+  expect(appealsApi.notifications).toHaveBeenLastCalledWith(1,'unread');
+  expect(screen.queryByRole('button',{name:'下一页'})).not.toBeInTheDocument();
 });
 it('小铃铛消息保留全部消息入口，不重复展示我的申诉',async()=>{
   open(<NotificationInbox compact/>,'/messages');
@@ -93,3 +116,19 @@ it('我的申诉列表支持状态筛选并保留独立详情地址',async()=>{
   fireEvent.change(screen.getByLabelText('状态'),{target:{value:'processing'}});await waitFor(()=>expect(appealsApi.list).toHaveBeenLastCalledWith(false,expect.objectContaining({status:'processing'})));
 });
 
+
+it('我的申诉去掉重复标题，空状态横跨表格并保留消息中心入口',async()=>{
+  open(<AppealsPage/>,'/test');
+  expect(await screen.findByRole('cell',{name:'暂无申诉'})).toHaveAttribute('colspan','5');
+  expect(screen.queryByRole('heading',{name:'我的申诉'})).not.toBeInTheDocument();
+  expect(screen.getByRole('link',{name:'消息中心'})).toHaveAttribute('href','/messages');
+});
+it('管理员申诉列表去掉重复标题，空状态横跨表格并保留异常记录和筛选',async()=>{
+  open(<AppealsPage admin/>,'/test');
+  expect(await screen.findByRole('cell',{name:'暂无申诉'})).toHaveAttribute('colspan','5');
+  expect(screen.queryByRole('heading',{name:'异常申诉'})).not.toBeInTheDocument();
+  expect(screen.getByText('自动发现的异常记录（0）')).toBeInTheDocument();
+  expect(screen.getByRole('link',{name:'消息中心'})).toHaveAttribute('href','/messages');
+  fireEvent.change(screen.getByLabelText('错误码'),{target:{value:'PAYMENT_FAILED'}});
+  await waitFor(()=>expect(appealsApi.list).toHaveBeenLastCalledWith(true,expect.objectContaining({errorCode:'PAYMENT_FAILED'})));
+});

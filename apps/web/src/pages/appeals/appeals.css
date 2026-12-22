@@ -28,3 +28,151 @@
 .appeal-message-heading { margin-bottom:12px; }
 @media(max-width:480px) { .appeal-facts { grid-template-columns:75px minmax(0,1fr); } .appeal-page h1 { font-size:20px; } .appeal-dialog { padding:16px; } }
 
+
+/* Full-page inbox only; the header notification popover keeps its compact layout. */
+.message-center {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  width: 100%;
+  --inbox-padding: clamp(16px, 2vw, 28px);
+}
+.message-center-summary,
+.message-center-panel {
+  border: 1px solid var(--surface-border, #e7e9ed);
+  border-radius: 12px;
+  background: var(--surface-card, #fff);
+}
+.message-center-summary,
+.message-center-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 18px var(--inbox-padding);
+}
+.message-center-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.message-center-heading h1 { margin: 0; font-size: 20px; line-height: 1.4; }
+.message-center-count,
+.message-center-item-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: #eef1f5;
+  color: #4b5563;
+}
+.message-center-count[data-unread="true"],
+.message-center-item-badge { background: #dff5ee; color: #076550; }
+.message-center-link { text-decoration: none; }
+.message-center-toolbar {
+  background: #f8fafc;
+  border-radius: 11px 11px 0 0;
+  border-bottom: 1px solid var(--surface-border, #e7e9ed);
+}
+.message-center-toolbar label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.message-center-toolbar select {
+  width: 148px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--select-border, #cdd4da);
+  border-radius: 6px;
+  background: var(--surface-card, #fff);
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+.message-center .message-center-link,
+.message-center .message-center-toolbar .btn { min-height: 36px; }
+.message-center .appeal-message {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 24px;
+  min-height: 62px;
+  padding: 16px var(--inbox-padding);
+  font-size: 14px;
+}
+.message-center .appeal-message:last-child { border-bottom: 0; border-radius: 0 0 11px 11px; }
+.message-center-panel:has(.message-center-pagination) .appeal-message:last-child { border-radius: 0; }
+.message-center .appeal-message:not(.unread) strong { font-weight: 500; }
+.message-center .appeal-message:hover:not(:disabled) { background: #f4f7fa; }
+.message-center .appeal-message.unread:hover:not(:disabled) { background: #e4f4ef; }
+.message-center .appeal-message:focus-visible { outline-offset: -3px; }
+.message-center-item-badge { display: inline-block; margin-inline-end: 8px; }
+.message-center-panel > p {
+  margin: 0;
+  padding: 16px var(--inbox-padding);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message-center-panel > p .btn { margin-inline-start: 8px; }
+.message-center-empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  min-height: 190px;
+  padding: 28px var(--inbox-padding);
+  text-align: center;
+  color: #4b5563;
+}
+.message-center-empty p { margin: 0; font-size: 14px; font-weight: 600; }
+.message-center-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: #f1f5f9;
+  color: #526276;
+}
+.message-center-pagination {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px var(--inbox-padding);
+  border-top: 1px solid var(--surface-border, #e7e9ed);
+  font-size: 13px;
+}
+@media (max-width: 600px) {
+  .message-center { gap: 14px; }
+  .message-center .appeal-message { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Use the full workspace width for appeal lists, not detail pages. */
+.appeal-page.appeal-list-page { max-width: none; margin: 0; }
+.appeal-list-page .appeal-filters label { margin-bottom: 0; }
+.appeal-list-messages-link { margin-inline-start: auto; text-decoration: none; }
+.appeal-list-page .table-panel td.appeal-list-empty {
+  height: 132px;
+  padding: 24px 12px;
+  text-align: center;
+  vertical-align: middle;
+  color: #626c76;
+}
+.appeal-list-page > footer { margin-top: 16px; }
+.appeal-list-page .table-panel > table:has(.appeal-list-empty) { min-width: 0; }
+@media (max-width: 600px) {
+  .appeal-list-page .table-panel > table:has(.appeal-list-empty) th {
+    padding-inline: 8px;
+    white-space: normal;
+  }
+}

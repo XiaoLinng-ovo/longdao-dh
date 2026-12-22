@@ -11,15 +11,18 @@ const time=(value:string)=>new Date(value).toLocaleString('zh-CN');
 export function AppealsPage({admin=false}:{admin?:boolean}){
   const {session}=useAuthSession(),[status,setStatus]=useState(''),[category,setCategory]=useState(''),[page,setPage]=useState(1),[errorCode,setErrorCode]=useState(''),[assigneeId,setAssigneeId]=useState(''),[from,setFrom]=useState('');
   const query=useQuery({queryKey:['appeals',session?.id,admin,status,category,page,errorCode,assigneeId,from],queryFn:()=>appealsApi.list(admin,{status,category,page,...(admin?{errorCode,assigneeId,from:from?new Date(from).toISOString():''}:{})}),refetchInterval:15000});
-  return <div className="appeal-page"><header><h1>{admin?'异常申诉':'我的申诉'}</h1><Link to="/messages">消息中心</Link></header>
+  return <div className="appeal-page appeal-list-page">
     <div className="appeal-filters"><label>状态<select value={status} onChange={e=>{setStatus(e.target.value);setPage(1);}}><option value="">全部状态</option>{Object.entries(appealStatuses).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
       <label>问题类型<select value={category} onChange={e=>{setCategory(e.target.value);setPage(1);}}><option value="">全部类型</option>{Object.entries(appealCategories).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
       {admin&&<><label>错误码<input value={errorCode} onChange={e=>{setErrorCode(e.target.value);setPage(1);}}/></label><label>负责人<select value={assigneeId} onChange={e=>{setAssigneeId(e.target.value);setPage(1);}}><option value="">全部负责人</option><option value={session?.id}>我负责的</option></select></label><label>起始日期<input type="date" value={from} onChange={e=>{setFrom(e.target.value);setPage(1);}}/></label></>}
       <button type="button" className="btn outline icon" aria-label="刷新申诉" onClick={()=>void query.refetch()}><RefreshCw size={16}/></button>
+      <Link className="btn outline small appeal-list-messages-link" to="/messages">消息中心</Link>
     </div>
     {admin&&<GenerationAnomalies/>}
     {query.isPending&&<p role="status">正在读取申诉…</p>}{query.isError&&<p role="alert">{query.error.message}</p>}
-    {query.data&&<><div className="table-panel"><table><thead><tr><th>任务</th><th>问题</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody>{query.data.items.map(item=><tr key={item.id}><td className="appeal-id">{item.taskId}</td><td>{appealCategories[item.category]}</td><td>{appealStatuses[item.status]}</td><td>{time(item.updatedAt)}</td><td><Link to={(admin?'/admin/appeals/':'/appeals/')+item.id}>查看详情</Link></td></tr>)}</tbody></table></div>{!query.data.items.length&&<p>暂无申诉</p>}<footer><button className="btn outline small" disabled={page===1} onClick={()=>setPage(p=>p-1)}>上一页</button><span>第 {page} 页 · 共 {query.data.total} 条</span><button className="btn outline small" disabled={page*20>=query.data.total} onClick={()=>setPage(p=>p+1)}>下一页</button></footer></>}
+    {query.data&&<><div className="table-panel"><table><thead><tr><th>任务</th><th>问题</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody>{query.data.items.map(item=><tr key={item.id}><td className="appeal-id">{item.taskId}</td><td>{appealCategories[item.category]}</td><td>{appealStatuses[item.status]}</td><td>{time(item.updatedAt)}</td><td><Link to={(admin?'/admin/appeals/':'/appeals/')+item.id}>查看详情</Link></td></tr>)}
+      {!query.data.items.length&&<tr><td className="appeal-list-empty" colSpan={5}>暂无申诉</td></tr>}
+      </tbody></table></div><footer><button className="btn outline small" disabled={page===1} onClick={()=>setPage(p=>p-1)}>上一页</button><span>第 {page} 页 · 共 {query.data.total} 条</span><button className="btn outline small" disabled={page*20>=query.data.total} onClick={()=>setPage(p=>p+1)}>下一页</button></footer></>}
   </div>;
 }
 function GenerationAnomalies(){
