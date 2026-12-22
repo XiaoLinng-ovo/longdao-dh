@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { assertAssetNotGenerating } from './generation-input-snapshot.js';
 import { archiveAsset } from './resource-center-service.js';
 import {recordVideoFingerprint,joinPersonalVideoGroup} from './resource-video-identity.js';
-import {MAX_VIDEO_BYTES,inspectVideoFile} from '../infrastructure/video-ingest.js';
+import {MAX_VIDEO_BYTES,MAX_VIDEO_MINUTES,inspectVideoFile} from '../infrastructure/video-ingest.js';
 import {VideoToolError} from '../infrastructure/video-validator-environment.js';
 import { saveImageUpload } from './image-upload.js';
 import { commitUploadAttempt,replayUploadAttempt,uploadAttemptId,type UploadAttempt } from './resource-upload-attempt.js';
@@ -226,7 +226,7 @@ export async function registerAssetRoutes(app: FastifyInstance) {
         verifiedBody={...body,durationSeconds:media.durationSeconds,width:media.width,height:media.height,checksum:media.checksum};
       }catch(error){
         if(error instanceof VideoToolError)throw new HttpError(503,error.code,'视频校验工具暂不可用，请稍后重试登记');
-        throw new HttpError(400,'VIDEO_MEDIA_INVALID','视频不能完整解码、超过10分钟或4096分辨率，或不是兼容MP4/H.264/AAC；请检查后重新上传');
+        throw new HttpError(400,'VIDEO_MEDIA_INVALID',`视频不能完整解码、超过${MAX_VIDEO_MINUTES}分钟或4096分辨率，或不是兼容MP4/H.264/AAC；请检查后重新上传`);
       }
     }
     const outcome = await registerUploadedAsset(user.workspaceId, user.id, verifiedBody, request.requestId,attempt,videoBytes);

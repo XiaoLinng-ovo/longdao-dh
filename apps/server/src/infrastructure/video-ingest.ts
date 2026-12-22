@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { createVideoEnvironmentVerifier, VideoToolError } from './video-validator-environment.js';
 
 export const MAX_VIDEO_BYTES = 250 * 1024 * 1024;
+export const MAX_VIDEO_MINUTES = 30;
 export const MAX_POSTER_BYTES = 8 * 1024 * 1024;
 const deniedV4 = new BlockList();
 const deniedV6 = new BlockList();
@@ -111,7 +112,7 @@ export async function inspectVideoFile(buffer:Buffer, options: { requireCompatib
   const info=JSON.parse(await run(process.env.FFPROBE_PATH?.trim()||'ffprobe',['-v','error','-protocol_whitelist','file,pipe','-show_streams','-show_format','-of','json',input],30000));
   const video=info.streams?.find((s:{codec_type:string})=>s.codec_type==='video');
   const duration=Number(info.format?.duration ?? video?.duration);
-  if (!video || !Number.isFinite(duration) || duration<=0 || duration>600 || !video.width || !video.height || video.width>4096 || video.height>4096) throw new Error('文件没有有效视频轨道，或时长超过 10 分钟、分辨率超过 4096');
+  if (!video || !Number.isFinite(duration) || duration<=0 || duration>MAX_VIDEO_MINUTES*60 || !video.width || !video.height || video.width>4096 || video.height>4096) throw new Error(`文件没有有效视频轨道，或时长超过 ${MAX_VIDEO_MINUTES} 分钟、分辨率超过 4096`);
   await run(process.env.FFMPEG_PATH?.trim()||'ffmpeg',['-v','error','-xerror','-protocol_whitelist','file,pipe','-i',input,'-map','0:v:0','-map','0:a?','-f','null','-'],120000);
   let output=buffer;
   const audio=info.streams?.find((s:{codec_type:string})=>s.codec_type==='audio');

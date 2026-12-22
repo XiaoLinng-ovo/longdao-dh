@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { classifyVideoUrl, downloadPublicVideo, extractVideoPoster, inspectVideoFile, isPublicAddress } from '../apps/server/src/infrastructure/video-ingest.ts';
 import { renderProductVideo } from '../apps/server/src/infrastructure/media-renderer.ts';
 
@@ -24,4 +29,20 @@ test('actual MP4 passes full decode and checksum while HTML, random bytes and tr
  assert.equal(checked.byteSize,checked.buffer.length);
  assert.equal(checked.checksum,createHash('sha256').update(checked.buffer).digest('hex'));
  for (const bytes of [Buffer.alloc(0),Buffer.from('<html>Login required</html>'),Buffer.from('not a video'),media.buffer.subarray(0,Math.floor(media.buffer.length/2))]) await assert.rejects(()=>inspectVideoFile(bytes));
+});
+
+test('video ingestion accepts exactly 30 minutes and rejects 30 minutes plus one second', { timeout:60000 }, async () => {
+ const directory=await mkdtemp(join(tmpdir(),'longdao-duration-test-'));
+ try {
+  for (const seconds of [1800,1801]) {
+   const file=join(directory,`${seconds}.mp4`);
+   await promisify(execFile)(process.env.FFMPEG_PATH?.trim()||'ffmpeg',[
+    '-v','error','-f','lavfi','-i','color=black:s=16x16:r=1','-t',String(seconds),
+    '-c:v','libx264','-pix_fmt','yuv420p',file,
+   ],{timeout:20000,windowsHide:true});
+   const bytes=await readFile(file);
+   if(seconds===1800) assert.equal((await inspectVideoFile(bytes)).durationSeconds,1800);
+   else await assert.rejects(()=>inspectVideoFile(bytes),/时长超过 30 分钟/);
+  }
+ } finally { await rm(directory,{recursive:true,force:true}); }
 });
