@@ -81,7 +81,7 @@ export interface BuyinConnection {
 export interface BuyinCollectionCategory { id: string; name: string; industryId: string; industryName: string }
 
 export interface BuyinCollectionConfig {
-  deliveryMode?: 'per-product-v1';
+  deliveryMode?: 'per-product-v1' | 'per-ranking-product-v2';
   industries: string;
   subcategories: string;
   productsPerTarget: number;

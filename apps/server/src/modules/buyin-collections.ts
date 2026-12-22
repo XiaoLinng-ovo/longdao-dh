@@ -13,7 +13,7 @@ import {
 } from './buyin-collection.js';
 
 type CollectionConfigBody = {
-  deliveryMode?: 'per-product-v1';
+  deliveryMode?: 'per-product-v1' | 'per-ranking-product-v2';
   industries?: string;
   subcategories?: string;
   productsPerTarget?: number;
@@ -33,7 +33,7 @@ const configSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    deliveryMode: { type: 'string', enum: ['per-product-v1'] },
+    deliveryMode: { type: 'string', enum: ['per-product-v1', 'per-ranking-product-v2'] },
     industries: { type: 'string', minLength: 1, maxLength: 200 },
     subcategories: { type: 'string', minLength: 1, maxLength: 200 },
     productsPerTarget: { type: 'integer', minimum: 1, maximum: 100 },

@@ -72,7 +72,7 @@ _ref/                        参考项目（只读）
 使用本机 Python 3.12 安装依赖：
 
 ```powershell
-py -3.12 -m pip install playwright
+py -3.12 -m pip install playwright -r ../scripts/buyin-video-requirements.txt
 ```
 
 脚本最上方的“常用参数”可以直接修改。例如每类目 20 个商品、每商品 30 条视频：

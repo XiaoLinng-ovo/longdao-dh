@@ -20,11 +20,15 @@ Xvfb :99 -screen 0 1440x900x24 -ac +extension RANDR >/tmp/xvfb.log 2>&1 &
 Xvfb_PID=$!
 trap 'kill "${WEB_PID:-}" "${SERVER_PID:-}" "$Xvfb_PID" "${CHROME_PID:-}" "${VNC_PID:-}" 2>/dev/null || true' EXIT TERM INT
 sleep 1
+set --
+if [ -f /opt/diantoushi/manifest.json ]; then
+  set -- --load-extension=/opt/diantoushi --disable-extensions-except=/opt/diantoushi
+fi
 chromium --no-sandbox --disable-dev-shm-usage --disable-gpu --disable-software-rasterizer \
   --disable-background-networking --disable-component-update --disable-default-apps --disable-sync \
   --disable-features=Translate,BackForwardCache,AcceptCHFrame,MediaRouter,OptimizationHints \
   --window-size=1440,900 \
-  --user-data-dir=/data/chrome --load-extension=/opt/diantoushi --disable-extensions-except=/opt/diantoushi --remote-debugging-address=127.0.0.1 --remote-debugging-port=9223 \
+  --user-data-dir=/data/chrome --remote-debugging-address=127.0.0.1 --remote-debugging-port=9223 "$@" \
   about:blank >/tmp/chromium.log 2>&1 &
 CHROME_PID=$!
 x11vnc -display :99 -rfbport 5900 -forever -shared -nopw -cursor arrow -quiet >/tmp/x11vnc.log 2>&1 &

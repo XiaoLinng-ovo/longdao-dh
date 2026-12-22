@@ -1124,7 +1124,7 @@ export function createMockApi(): MockApi {
         schedule: buyinSchedule,
         progress: {
           completedCount: Number(buyinRuns[0]?.importSummary?.committedProducts ?? 0),
-          totalCount: buyinRuns[0]?.config.productsPerTarget ?? 0,
+          totalCount: buyinRuns[0] ? buyinRuns[0].config.productsPerTarget * (buyinRuns[0].config.deliveryMode === 'per-ranking-product-v2' ? buyinRuns[0].config.timeRanges.length : 1) : 0,
           nextStart: Number(buyinRuns[0]?.importSummary?.committedProducts ?? 0) + 1,
           nextEnd: Number(buyinRuns[0]?.importSummary?.committedProducts ?? 0) + 1,
         },
@@ -1133,6 +1133,8 @@ export function createMockApi(): MockApi {
       start: (input) => respond(input, () => {
         const now = new Date().toISOString();
         if (!input?.config?.subcategories || input.config.subcategories === 'all' || !input.config.industries || input.config.industries.includes(',')) throw new Error('请选择一个规定的二级类目');
+        const config = { ...defaultBuyinConfig, ...input.config, deliveryMode: 'per-ranking-product-v2' as const };
+        const committedProducts = config.productsPerTarget * config.timeRanges.length;
         const run: BuyinCollectionRun = {
           id: `buyin-run-${Date.now()}`,
           workspaceId: currentWorkspaceId,
@@ -1142,9 +1144,9 @@ export function createMockApi(): MockApi {
           connectionId: null,
           authorizationSubjectId: null,
           status: 'succeeded',
-          config: { ...defaultBuyinConfig, ...input.config, deliveryMode: 'per-product-v1' },
+          config,
           exitCode: 0,
-          importSummary: { committedProducts: 20, committedVideos: 400 },
+          importSummary: { committedProducts, committedVideos: committedProducts * config.videosPerProduct },
           errorMessage: null,
           startedAt: now,
           finishedAt: now,
@@ -1165,7 +1167,7 @@ export function createMockApi(): MockApi {
       resume: (runId, options) => respond(options, () => {
         const index = buyinRuns.findIndex((run) => run.id === runId);
         const run = buyinRuns[index];
-        if (!run || run.status !== 'paused' || run.config.deliveryMode !== 'per-product-v1') throw new Error('采集任务当前不可继续');
+        if (!run || run.status !== 'paused' || !run.config.deliveryMode) throw new Error('采集任务当前不可继续');
         const resumed = { ...run, status: 'queued' as const, errorMessage: null, finishedAt: null, updatedAt: new Date().toISOString() };
         buyinRuns[index] = resumed;
         return resumed;

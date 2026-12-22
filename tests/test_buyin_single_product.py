@@ -84,9 +84,10 @@ class RankingCheckpointTests(unittest.TestCase):
 
 
 class CollectorProtocolTests(unittest.TestCase):
-    def run_fixture(self, root, out, endpoint=None, env=None, reply='{"type":"ack","productId":"1"}\n', read_only=False):
+    def run_fixture(self, root, out, endpoint=None, env=None, reply='{"type":"ack","productId":"1"}\n', read_only=False, overrides=None):
         config = {"industries": "4", "subcategories": "1000003282", "productsPerTarget": 1,
                   "videosPerProduct": 1, "creatorLevel": "3", "sort": "2", "timeRanges": ["3"]}
+        config.update(overrides or {})
         command = [sys.executable, "-X", "utf8", str(Path(collector.__file__)),
                    "--collector-root", str(root), "--config", json.dumps(config),
                    "--out-dir", str(out), "--batch-date", "2026-12-01"]
@@ -152,6 +153,51 @@ runpy.run_path(script, run_name='__main__')
             self.assertEqual(resumed.returncode, 0, resumed.stderr)
             self.assertFalse((out / "pending.json").exists())
             self.assertEqual(json.loads((out / "committed.json").read_text(encoding="utf8")), ["1"])
+
+    def test_independent_rankings_keep_overlap_and_resume_by_period(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, out = self.fixture_paths(directory)
+            out.mkdir()
+            ranks = {"3": ["1", "2", "9"], "4": ["2", "3", "8"]}
+            (out / "index.json").write_text(json.dumps({period: [
+                {"product_id": pid, "promotion_id": f"{period}{pid}", "name": f"{period}:{pid}"}
+                for pid in ids] for period, ids in ranks.items()}), encoding="utf8")
+            config = {"deliveryMode": "per-ranking-product-v2", "productsPerTarget": 2, "timeRanges": ["3", "4"]}
+
+            def run(ack_pairs):
+                reply = ''.join(json.dumps({"type": "ack", "rankingPeriod": period, "productId": pid}) + '\n'
+                                for period, pid in ack_pairs)
+                return self.run_fixture(root, out, "http://127.0.0.1:9876", reply=reply, overrides=config)
+
+            stopped = run([("3", "1"), ("3", "2"), ("3", "2")])
+            self.assertNotEqual(stopped.returncode, 0)  # Week ACK cannot acknowledge the month entry.
+            self.assertEqual(json.loads((out / "committed.json").read_text()), ["3:1", "3:2"])
+            self.assertEqual(json.loads((out / "pending.json").read_text())["rankingPeriod"], "4")
+
+            resumed = run([("4", "2"), ("4", "3")])
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            delivered = [json.loads(line) for line in (stopped.stdout + resumed.stdout).splitlines()]
+            self.assertEqual([(b["rankingPeriod"], b["productId"],
+                               [(row["timeRange"], row["product"]["商品标题"]) for row in b["periods"]])
+                              for b in delivered[:-1]], [
+                ("3", "1", [("3", "3:1")]), ("3", "2", [("3", "3:2")]),
+                ("4", "2", [("4", "4:2")]), ("4", "2", [("4", "4:2")]), ("4", "3", [("4", "4:3")])])
+            self.assertEqual(delivered[-1], {"type": "done", "products": 4, "skipped": 0})
+
+    def test_skipped_week_entry_does_not_skip_same_product_in_month(self):
+        item = {"product_id": "1"}
+        selected = collector.select_ranked_products({"3": [item], "4": [item]}, 1, True)
+        completed, skipped, skips = set(), set(), []
+
+        def collect(product):
+            if product["rankingPeriod"] == "3":
+                raise collector.ProductCollectionIncomplete("3", "product metrics missing")
+
+        collector.collect_sequence(selected, completed, collect, lambda _: None, lambda _: None,
+                                   skipped, skips.append, lambda _: None)
+        self.assertEqual(skipped, {"3:1"})
+        self.assertEqual(completed, {"4:1"})
+        self.assertEqual(skips[0]["rankingPeriod"], "3")
 
     def test_unwritable_output_fails_before_collection(self):
         with tempfile.TemporaryDirectory() as directory:

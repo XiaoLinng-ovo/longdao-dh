@@ -47,6 +47,8 @@ DEFAULT_CHROME_DEBUG_PORT = 9222
 
 import argparse
 import csv
+from functools import lru_cache
+import importlib.util
 import json
 import math
 import os
@@ -54,6 +56,7 @@ import random
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
@@ -68,6 +71,21 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent
 PROFILE_DIR = Path(os.environ.get("BUYIN_CHROME_PROFILE", str(ROOT / ".chrome-profile")))
 OUT_DIR = ROOT / DEFAULT_OUTPUT_FOLDER
+
+
+@lru_cache(maxsize=1)
+def media_downloader():
+    path = Path(os.environ.get("APP_PROJECT_ROOT") or ROOT.parent) / "scripts" / "buyin-video-download.py"
+    spec = importlib.util.spec_from_file_location("buyin_media_downloader", path)
+    if spec is None or spec.loader is None:
+        raise ValueError("MEDIA_HELPER_UNAVAILABLE")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except (ImportError, OSError):
+        raise ValueError("MEDIA_HELPER_UNAVAILABLE") from None
+    return module
+
 
 BUYIN_HOST = "buyin.jinritemai.com"
 HOT_VIDEO_PATH = "/dashboard/inspiration-center/hot-video"
@@ -1475,69 +1493,36 @@ class PluginVideoDownloads:
             const video = el.querySelector('video');
             return video ? (video.currentSrc || video.src || '') : '';
         }""", timeout=2500)
-        parsed = urlparse(source) if isinstance(source, str) and source else None
-        if not parsed or parsed.scheme not in ('http', 'https') or not parsed.hostname or not parsed.hostname.endswith('zjcdn.com'):
-            raise ValueError('卡片没有可验证的 MP4 视频地址')
-        headers = {'Referer': 'https://buyin.jinritemai.com/',
-                   'User-Agent': page.evaluate('() => navigator.userAgent')}
-        response = page.request.get(source, headers=headers, timeout=max(120000, self.timeout * 1000))
-        try:
-            if response.status not in (200, 206):
-                raise ValueError(f'原生媒体地址 HTTP {response.status}')
-            content_type = (response.headers.get('content-type') or '').lower()
-            if content_type and 'video' not in content_type and 'octet-stream' not in content_type:
-                raise ValueError('原生下载返回的不是视频文件')
-            body = response.body()
-        finally:
-            response.dispose()
-        if not 0 < len(body) <= self.maximum_bytes:
-            raise ValueError('原生下载文件为空或超过 250MB')
-        temporary = target.with_suffix('.mp4.part')
-        try:
-            temporary.write_bytes(body)
-            probe = json.loads(self.media_command("ffprobe", ["-v", "error", "-show_entries", "format=format_name,duration", "-of", "json", str(temporary)]))["format"]
-            if "mp4" not in probe.get("format_name", "").split(","):
-                raise ValueError('原生下载返回的不是有效 MP4')
-            temporary.replace(target)
-        finally:
-            if temporary.exists():
-                temporary.unlink(missing_ok=True)
+        self.save_native_video(page, source, target, card_source=True)
 
     def native_download_url(self, page, source, video_id, target):
         """Download the exact MP4 URL returned in media_info, without relying on the card button."""
         target = Path(target)
         if self.verified_file_exists(target):
             return
-        parsed = urlparse(source) if isinstance(source, str) and source else None
-        allowed = ("zjcdn.com", "douyinvod.com", "bytecdn.cn", "byteimg.com")
-        if not parsed or parsed.scheme not in ("http", "https") or not parsed.hostname or not any(
-                parsed.hostname == host or parsed.hostname.endswith("." + host) for host in allowed):
-            raise ValueError("视频清单没有可验证的媒体地址")
-        headers = {'Referer': 'https://buyin.jinritemai.com/',
-                   'User-Agent': page.evaluate('() => navigator.userAgent')}
-        response = page.request.get(source, headers=headers, timeout=max(120000, self.timeout * 1000))
-        try:
-            if response.status not in (200, 206):
-                raise ValueError(f'媒体地址 HTTP {response.status}')
-            content_type = (response.headers.get('content-type') or '').lower()
-            if content_type and 'video' not in content_type and 'octet-stream' not in content_type:
-                raise ValueError('媒体地址返回的不是视频文件')
-            body = response.body()
-        finally:
-            response.dispose()
-        if not 0 < len(body) <= self.maximum_bytes:
-            raise ValueError('媒体文件为空或超过 250MB')
-        temporary = target.with_suffix('.mp4.part')
-        try:
-            temporary.write_bytes(body)
-            probe = json.loads(self.media_command('ffprobe', ['-v', 'error', '-show_entries',
-                'format=format_name,duration', '-of', 'json', str(temporary)]))['format']
-            if 'mp4' not in probe.get('format_name', '').split(','):
-                raise ValueError('媒体地址返回的不是有效 MP4')
+        self.save_native_video(page, source, target)
+
+    def save_native_video(self, page, source, target, *, card_source=False):
+        if not isinstance(source, str) or not source:
+            raise ValueError("MEDIA_HOST_REJECTED")
+        downloader = media_downloader()
+        agent = page.evaluate('() => navigator.userAgent')
+        with tempfile.TemporaryDirectory(prefix=".buyin-media-", dir=target.parent) as directory:
+            temporary = Path(directory) / "video.mp4.part"
+            try:
+                downloader.download_buyin_media(source, temporary, agent, card_source=card_source,
+                                                max_bytes=self.maximum_bytes)
+            except downloader.DownloadError as error:
+                raise ValueError(str(error)) from None
+            try:
+                probe = json.loads(self.media_command("ffprobe", ["-v", "error", "-protocol_whitelist", "file,pipe",
+                    "-show_entries", "format=format_name", "-of", "json", str(temporary)]))
+                formats = probe["format"]["format_name"].split(",")
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+                raise ValueError("MEDIA_INVALID_MP4") from None
+            if "mp4" not in formats:
+                raise ValueError("MEDIA_INVALID_MP4")
             temporary.replace(target)
-        finally:
-            if temporary.exists():
-                temporary.unlink(missing_ok=True)
 
     def wait_for_download_button(self, page, card, video_id, title, evidence):
         video = card.locator("video:visible")

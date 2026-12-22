@@ -13,6 +13,13 @@ export function bundle(id = '123456'): ProductBundle {
   })) };
 }
 
+export const rankingConfig = { ...config, deliveryMode: 'per-ranking-product-v2' as const };
+
+export function rankingBundle(id: string, rankingPeriod: '3' | '4'): ProductBundle {
+  const input = bundle(id);
+  return { ...input, rankingPeriod, periods: input.periods.filter(period => period.timeRange === rankingPeriod) };
+}
+
 test('only one approved second-level category is accepted, without fallback', () => {
   assert.ok(BUYIN_CATEGORIES.length > 30);
   assert.equal(new Set(BUYIN_CATEGORIES.map((c) => c.id)).size, BUYIN_CATEGORIES.length);
@@ -30,6 +37,18 @@ test('bundle must include each selected period exactly once and never another ca
   assert.throws(() => validateProductBundle(duplicate, config));
   const outside = bundle(); outside.periods[1].videos[0]['二级类目ID'] = '1000005069';
   assert.throws(() => validateProductBundle(outside, config), /SCOPE_MISMATCH/);
+});
+
+test('ranking delivery accepts only a single matching selected period', () => {
+  const week = rankingBundle('123456', '3');
+  const month = rankingBundle('123456', '4');
+  assert.equal(validateProductBundle(week, rankingConfig).rankingPeriod, '3');
+  assert.equal(validateProductBundle(month, rankingConfig).rankingPeriod, '4');
+  const weekOnly = { ...rankingConfig, timeRanges: ['3' as const] };
+  assert.equal(validateProductBundle(week, weekOnly).rankingPeriod, '3');
+  assert.throws(() => validateProductBundle(month, weekOnly), /BUYIN_INVALID_PRODUCT_BUNDLE/);
+  assert.throws(() => validateProductBundle(bundle(), rankingConfig), /BUYIN_INVALID_PRODUCT_BUNDLE/);
+  assert.throws(() => validateProductBundle({ ...week, periods: month.periods }, rankingConfig), /BUYIN_INVALID_PRODUCT_BUNDLE/);
 });
 
 test('fewer than target videos are accepted once the source confirms exhaustion', () => {

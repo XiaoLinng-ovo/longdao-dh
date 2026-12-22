@@ -170,14 +170,14 @@ export async function reconcileCollectedPluginVideos(options: {
   isPaused: () => Promise<boolean>;
 }) {
   const sources = await query<{ id: string; productId: string; videoId: string; bucket: string | null; objectKey: string | null }>(`
-    SELECT v.id,r.product_source_id AS "productId",v.metadata->>'sourceVideoId' AS "videoId",
+    SELECT DISTINCT v.id,r.product_source_id AS "productId",v.metadata->>'sourceVideoId' AS "videoId",
       a.bucket,a.object_key AS "objectKey"
     FROM buyin_collection_receipts r JOIN video_materials v ON v.workspace_id=$2
       AND v.metadata->>'collectionRunId'=r.run_id::text AND v.metadata->>'sourceProductId'=r.product_source_id
       AND v.metadata->>'collectionFormat'='buyin-csv-v1' AND v.metadata->>'archivedAt' IS NULL
     LEFT JOIN assets a ON a.id=v.asset_id AND a.workspace_id=v.workspace_id AND a.status='ready'
       AND a.deleted_at IS NULL AND a.byte_size>0 AND a.mime_type LIKE 'video/%'
-    WHERE r.run_id=$1 ORDER BY r.product_source_id,"videoId"`, [options.runId, options.workspaceId]);
+    WHERE r.run_id=$1 ORDER BY "productId","videoId"`, [options.runId, options.workspaceId]);
   const staged = archiveChild(options.runDirectory, 'plugin-videos');
   const directory = await realpath(staged).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return undefined;

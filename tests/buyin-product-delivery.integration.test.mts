@@ -15,7 +15,7 @@ import { archiveCollectedPluginVideos } from '../apps/server/src/modules/product
 import { createBuyinCollectionRun, executeBuyinCollectionRun, pauseBuyinCollectionRun, recoverInterruptedBuyinCollectionRuns, resumeBuyinCollectionRun, cancelBuyinCollectionRun, dispatchDueBuyinCollectionSchedules } from '../apps/server/src/modules/buyin-collection.ts';
 import { registerBuyinCollectionRoutes } from '../apps/server/src/modules/buyin-collections.ts';
 import { registerBuyinBrowserLoginRoutes, buyinBrowserLogins } from '../apps/server/src/modules/buyin-browser-login.ts';
-import { config, bundle } from './buyin-product-delivery.test.mts';
+import { config, bundle, rankingConfig, rankingBundle } from './buyin-product-delivery.test.mts';
 
 test('per-product delivery is atomic, idempotent, sequential and administrator-only', { skip: !process.env.DATABASE_URL, timeout: 150_000 }, async (t) => {
   const dispose = await billingTestDatabase();
@@ -211,6 +211,7 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       await mkdir(join(runtime, 'scripts'), { recursive: true });
       await mkdir(join(runtime, 'source'), { recursive: true });
       await copyFile(resolve('scripts/buyin-single-product-collector.py'), join(runtime, 'scripts/buyin-single-product-collector.py'));
+      await copyFile(resolve('scripts/buyin_memory.py'), join(runtime, 'scripts/buyin_memory.py'));
       await copyFile(resolve('tests/fixtures/buyin/buyin_hot_video.py'), join(runtime, 'source/buyin_hot_video.py'));
       const id = await makeRun('queued');
       try {
@@ -696,7 +697,8 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
         assert.match(result.log_excerpt, /Fixture storage access denied/);
         assert.deepEqual((await query('SELECT * FROM buyin_collection_receipts WHERE run_id=$1', [id]))!.rows, before);
         const attempts = (await readFile(join(out, 'repair-attempts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-        assert.deepEqual(attempts, [{ productId, ids: [missingId] }]);
+        assert.deepEqual(attempts, [{ productId, ids: [missingId] }, { productId, ids: [missingId] }],
+          'the still-missing video is attempted in both selected windows');
       } finally {
         storage.mock.restore();
         process.env.BUYIN_COLLECTOR_PLUGIN_DOWNLOADS = 'false';
@@ -716,6 +718,39 @@ test('per-product delivery is atomic, idempotent, sequential and administrator-o
       await query("INSERT INTO buyin_collection_schedules(workspace_id,enabled,config,next_run_at) VALUES($1,true,$2::jsonb,now()-interval '1 hour')", [workspace, JSON.stringify(legacy)]);
       assert.equal((await dispatchDueBuyinCollectionSchedules()).queued, 0);
       assert.equal((await query('SELECT enabled FROM buyin_collection_schedules WHERE workspace_id=$1', [workspace]))!.rows[0].enabled, false);
+    });
+    await t.test('overlapping rankings commit independently with separate limits and checkpoints', async () => {
+      const id = await makeRun('running', rankingConfig);
+      const weekOnly = rankingBundle('90001', '3');
+      const weekOverlap = rankingBundle('90002', '3');
+      const monthOverlap = rankingBundle('90002', '4');
+      const monthOnly = rankingBundle('90003', '4');
+      await commitBuyinProduct(id, workspace, rankingConfig, weekOnly);
+      await commitBuyinProduct(id, workspace, rankingConfig, weekOverlap);
+      await assert.rejects(commitBuyinProduct(id, workspace, rankingConfig, rankingBundle('90003', '3')), /PRODUCT_LIMIT_EXCEEDED/);
+      await commitBuyinProduct(id, workspace, rankingConfig, monthOverlap);
+      await commitBuyinProduct(id, workspace, rankingConfig, monthOnly);
+      assert.equal((await commitBuyinProduct(id, workspace, rankingConfig, monthOverlap)).duplicate, true);
+      await assert.rejects(commitBuyinProduct(id, workspace, rankingConfig, rankingBundle('90001', '4')), /PRODUCT_LIMIT_EXCEEDED/);
+      assert.equal(await receiptCount(id), 4);
+      assert.equal((await readRun(id)).import_summary.committedProducts, 4);
+      const rows = await query<{ productId: string; periods: Record<string, unknown> }>(`SELECT metadata->>'productId' AS "productId", metadata->'csvPeriods' AS periods
+        FROM products WHERE workspace_id=$1 AND metadata->>'productId' IN ('90001','90002','90003')`, [workspace]);
+      assert.deepEqual(Object.fromEntries(rows!.rows.map(row => [row.productId, Object.keys(row.periods).sort()])), {
+        '90001': ['近7天'], '90002': ['近30天', '近7天'], '90003': ['近30天'],
+      });
+      await query("UPDATE buyin_collection_runs SET status='succeeded' WHERE id=$1", [id]);
+
+      const skippedRun = await makeRun('running', rankingConfig);
+      const skip = { type: 'skipped', productId: '90004', attempts: 3, rankingPeriod: '3', timeRange: '3', reason: 'product metrics missing' };
+      await recordSkippedBuyinProduct(skippedRun, workspace, rankingConfig, skip);
+      assert.equal((await recordSkippedBuyinProduct(skippedRun, workspace, rankingConfig, skip)).duplicate, true);
+      await assert.rejects(commitBuyinProduct(skippedRun, workspace, rankingConfig, rankingBundle('90004', '3')), /ALREADY_SKIPPED/);
+      await commitBuyinProduct(skippedRun, workspace, rankingConfig, rankingBundle('90004', '4'));
+      await commitBuyinProduct(skippedRun, workspace, rankingConfig, rankingBundle('90005', '3'));
+      await assert.rejects(commitBuyinProduct(skippedRun, workspace, rankingConfig, rankingBundle('90006', '3')), /PRODUCT_LIMIT_EXCEEDED/);
+      assert.equal(await receiptCount(skippedRun), 2);
+      await query("UPDATE buyin_collection_runs SET status='succeeded' WHERE id=$1", [skippedRun]);
     });
     await t.test('only platform administrators can read or control collector state', async () => {
       await registerBuyinCollectionRoutes(app);

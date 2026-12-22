@@ -11,6 +11,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 from urllib.parse import parse_qs, urlparse
 
+import httpx
+
 import buyin_hot_video as app
 
 
@@ -24,6 +26,108 @@ def detail(count, total=None, exhausted=False):
             "videos": [{"content_id": str(i)} for i in range(count)],
             "collection": {"total_videos": total, "source_exhausted": exhausted,
                            "collected_videos": count}}
+
+
+class NativeDownloadTests(unittest.TestCase):
+    source = "https://video.zjcdn.com/fixture.mp4?signature=private"
+    video = "1234567890123456789"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.target = self.root / f"{self.video}.mp4"
+        self.downloader = object.__new__(app.PluginVideoDownloads)
+        self.page = SimpleNamespace(evaluate=lambda _: "test-browser")
+
+    def download(self, handler, *, card=False, fmt="mov,mp4"):
+        media = app.media_downloader()
+        real_client = httpx.Client
+        resolve = media.target
+
+        def dns(*args, **kwargs):
+            return [(2, 1, 6, '', ('8.8.8.8', 443))]
+
+        def handle(request):
+            self.assertEqual(request.url.host, "8.8.8.8")
+            self.assertEqual(request.headers["host"], "video.zjcdn.com")
+            self.assertEqual(request.headers["referer"], "https://buyin.jinritemai.com/")
+            self.assertEqual(request.headers["user-agent"], "test-browser")
+            self.assertNotIn("cookie", request.headers)
+            return handler(request)
+
+        def probe(tool, args):
+            self.assertEqual(tool, "ffprobe")
+            self.assertFalse(self.target.exists())
+            self.assertTrue(Path(args[-1]).is_file())
+            return json.dumps({"format": {"format_name": fmt}}).encode()
+
+        with patch.object(httpx, "Client", side_effect=lambda **kw: real_client(
+                transport=httpx.MockTransport(handle), **kw)), patch.object(
+                media, "target", side_effect=lambda value, **kw: resolve(value, dns, **kw)), patch.object(
+                self.downloader, "media_command", side_effect=probe):
+            if card:
+                entry = SimpleNamespace(evaluate=lambda *_, **kw: self.source)
+                self.downloader.native_download(self.page, entry, self.video, self.target)
+            else:
+                self.downloader.native_download_url(self.page, self.source, self.video, self.target)
+
+        self.assertEqual(list(self.root.iterdir()), [self.target])
+
+    def test_full_size_response_streams_without_playwright_request(self):
+        chunk = b"x" * (1024 * 1024)
+
+        class LargeStream(httpx.SyncByteStream):
+            def __iter__(self):
+                for _ in range(250):
+                    yield chunk
+
+        self.download(lambda _: httpx.Response(200, headers={"content-length": str(250 * len(chunk))},
+                                               stream=LargeStream()))
+        self.assertEqual(self.target.stat().st_size, 250 * len(chunk))
+
+    def test_card_uses_the_same_streaming_path(self):
+        self.download(lambda _: httpx.Response(200, stream=httpx.ByteStream(b"fixture")), card=True)
+        self.assertEqual(self.target.read_bytes(), b"fixture")
+
+    def test_rejections_leave_no_partial_or_final_file(self):
+        class InterruptedStream(httpx.SyncByteStream):
+            def __iter__(self):
+                yield b"first"
+                raise httpx.ReadError("fixture address must not be logged")
+
+        self.downloader.maximum_bytes = 8
+        fixtures = [
+            (lambda: httpx.Response(200, headers={"content-length": "9"}, stream=httpx.ByteStream(b"")),
+             "MEDIA_SIZE_LIMIT", "mp4"),
+            (lambda: httpx.Response(200, stream=httpx.ByteStream(b"too large")), "MEDIA_SIZE_LIMIT", "mp4"),
+            (lambda: httpx.Response(200, stream=InterruptedStream()), "MEDIA_READERROR", "mp4"),
+            (lambda: httpx.Response(200, stream=httpx.ByteStream(b"fixture")), "MEDIA_INVALID_MP4", "webm"),
+        ]
+        for response, code, fmt in fixtures:
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, f"^{code}$"):
+                try:
+                    self.download(lambda _: response(), fmt=fmt)
+                finally:
+                    self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_failed_direct_download_preserves_plugin_fallback(self):
+        product_id = "2345678901234567890"
+        page = SimpleNamespace(url=app.DETAIL_URL.format(pid=product_id))
+        product = {"product_id": product_id, "promotion_id": product_id}
+        item = {"content_id": self.video, "media_info": {"video_url": self.source}}
+        card = MagicMock()
+        card.count.return_value = 1
+        card.bounding_box.return_value = {"x": 0, "y": 0, "width": 10, "height": 10}
+        self.downloader.verified = self.root
+        self.downloader.on_verified = MagicMock()
+        with patch.object(app, "check_risk"), patch.object(app, "log"), patch.object(
+                self.downloader, "native_download_url", side_effect=ValueError("MEDIA_HTTP_403")), patch.object(
+                self.downloader, "card_for_video", return_value=card), patch.object(
+                self.downloader, "wait_with_risk_checks"), patch.object(self.downloader, "download") as download:
+            self.downloader.download_page(page, [item], {self.video}, product)
+        download.assert_called_once_with(page, self.video, "", self.target)
+        self.downloader.on_verified.assert_called_once_with(product_id, self.video)
 
 
 class DetailVideoQueryTests(unittest.TestCase):

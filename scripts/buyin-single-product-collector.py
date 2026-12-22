@@ -40,8 +40,24 @@ def deliver(bundle, outbox, save, incoming=None, outgoing=None):
     if not line:
         raise RuntimeError("Database acknowledgement channel closed")
     ack = json.loads(line)
-    if ack.get("type") != "ack" or ack.get("productId") != bundle["productId"]:
+    if (ack.get("type") != "ack" or ack.get("productId") != bundle["productId"]
+            or (bundle.get("rankingPeriod") is not None and ack.get("rankingPeriod") != bundle["rankingPeriod"])):
         raise RuntimeError("Database did not acknowledge this product")
+
+
+def selection_key(product_id, period=None):
+    return f"{period}:{product_id}" if period is not None else str(product_id)
+
+
+def select_ranked_products(index, limit, independent):
+    if independent:
+        return [{**product, "rankingPeriod": period} for period, products in index.items()
+                for product in products[:limit]]
+    selected = {}
+    for products in index.values():
+        for product in products:
+            selected.setdefault(str(product["product_id"]), product)
+    return list(selected.values())[:limit]
 
 
 def collect_sequence(products, completed, collect, commit, checkpoint, skipped=None, skip=None,
@@ -49,7 +65,9 @@ def collect_sequence(products, completed, collect, commit, checkpoint, skipped=N
     skipped = skipped if skipped is not None else set()
     for product in products:
         pid = str(product["product_id"])
-        if pid in completed or pid in skipped:
+        period = product.get("rankingPeriod")
+        key = selection_key(pid, period)
+        if key in completed or key in skipped:
             continue
         for attempt in range(1, 4):
             try:
@@ -61,14 +79,15 @@ def collect_sequence(products, completed, collect, commit, checkpoint, skipped=N
                     if skip is None:
                         raise
                     skip({"type": "skipped", "productId": pid, "attempts": 3,
-                          "timeRange": error.period, "reason": error.reason})
-                    skipped.add(pid)
+                          "timeRange": error.period, "reason": error.reason,
+                          **({"rankingPeriod": period} if period is not None else {})})
+                    skipped.add(key)
                 else:
                     sleep(attempt * 2)
         else:
             continue
         commit(bundle)
-        completed.add(pid)
+        completed.add(key)
         checkpoint(completed)
         if after_commit is not None:
             after_commit(product, bundle)
@@ -178,10 +197,11 @@ def main():
     completed = set(source.load_json(out / "committed.json") or [])
     skipped = set(source.load_json(out / "skipped.json") or [])
     previous = source.load_json(pending)
-    if previous and previous["productId"] not in completed | skipped:
+    previous_key = selection_key(previous["productId"], previous.get("rankingPeriod")) if previous else None
+    if previous and previous_key not in completed | skipped:
         deliver(previous, pending, source.save_json)
         target = skipped if previous.get("type") == "skipped" else completed
-        target.add(previous["productId"])
+        target.add(previous_key)
         source.save_json(out / ("skipped.json" if previous.get("type") == "skipped" else "committed.json"), sorted(target))
     pending.unlink(missing_ok=True)
     args_by_period = {}
@@ -254,17 +274,18 @@ def main():
                 if source.collection_targets(args) != [(int(industry), int(subcategory))]:
                     raise RuntimeError("Category selection changed; refusing broader collection")
             index = collect_ranking_index(source, page, out, int(industry), int(subcategory), args_by_period)
-            selected = {}
-            for products in index.values():
-                for product in products:
-                    selected.setdefault(str(product["product_id"]), product)
-            selected = list(selected.values())[:config["productsPerTarget"]]
+            selected = select_ranked_products(index, config["productsPerTarget"],
+                                              config.get("deliveryMode") == "per-ranking-product-v2")
+
+            def product_periods(product):
+                period = product.get("rankingPeriod")
+                return {period: args_by_period[period]} if period is not None else args_by_period
 
             def collect(product):
                 close_detail_sessions()
                 periods = []
-                for period, args in args_by_period.items():
-                    current = next((p for p in index[period] if p["product_id"] == product["product_id"]), None)
+                for period, args in product_periods(product).items():
+                    current = product if "rankingPeriod" in product else next((p for p in index[period] if p["product_id"] == product["product_id"]), None)
                     if current is None:
                         current = {**product, "page_views": None, "likes": None, "gmv_range": None}
                     promotion = str(current["promotion_id"])
@@ -311,7 +332,8 @@ def main():
                                     "videos": [stringify(v) for v in videos],
                                     "sourceExhausted": meta.get("source_exhausted") is True,
                                     "totalVideos": meta.get("total_videos")})
-                return {"type": "product", "productId": str(product["product_id"]), "periods": periods}
+                return {"type": "product", "productId": str(product["product_id"]), "periods": periods,
+                        **({"rankingPeriod": product["rankingPeriod"]} if "rankingPeriod" in product else {})}
 
             def commit(bundle):
                 deliver(bundle, pending, source.save_json, outgoing=sys.__stdout__)
@@ -322,12 +344,12 @@ def main():
 
             def skip(bundle):
                 deliver(bundle, pending, source.save_json, outgoing=sys.__stdout__)
-                source.save_json(out / "skipped.json", sorted(skipped | {bundle["productId"]}))
+                source.save_json(out / "skipped.json", sorted(skipped | {selection_key(bundle["productId"], bundle.get("rankingPeriod"))}))
                 pending.unlink(missing_ok=True)
 
             def download_missing(product, wanted):
                 visited_details = set()
-                for period, args in args_by_period.items():
+                for period, args in product_periods(product).items():
                     missing = {vid for vid in wanted if not downloads.verified_file_exists(
                         downloads.verified / f"{vid}.mp4")}
                     if not missing:
@@ -399,7 +421,7 @@ def main():
                     raise RuntimeError("Invalid plugin repair plan")
                 for product in selected:
                     pid = str(product["product_id"])
-                    if pid in previously_committed and plan["products"].get(pid):
+                    if selection_key(pid, product.get("rankingPeriod")) in previously_committed and plan["products"].get(pid):
                         download_missing(product, set(plan["products"][pid]))
         finally:
             close_detail_sessions()

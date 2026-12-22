@@ -96,8 +96,8 @@ export function BuyinCollectionDialog({ loadCategories, busy, error, config, onC
               {Array.from({ length: 8 }, (_, index) => String(index)).map((level) => <option key={level} value={level}>Lv {level}</option>)}
             </select>
           </label>
-          <label className="buyin-param-field">每类目商品数
-            <input aria-label="每类目商品数" type="number" min={1} max={100} value={params.productsPerTarget} disabled={busy}
+          <label className="buyin-param-field">每榜单商品数
+            <input aria-label="每榜单商品数" type="number" min={1} max={100} value={params.productsPerTarget} disabled={busy}
               onChange={(event) => setParams((current) => ({ ...current, productsPerTarget: bounded(event.target.value, current.productsPerTarget) }))} data-testid="buyin.collection.products" />
           </label>
           <label className="buyin-param-field">每商品视频数

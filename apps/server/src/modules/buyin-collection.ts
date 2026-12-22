@@ -27,7 +27,7 @@ export type BuyinCollectionStatus = 'queued' | 'running' | 'importing' | 'paused
 export type BuyinCollectionSourceMode = 'official_api' | 'browser_legacy';
 export type BuyinCollectionTimeRange = '3' | '4';
 export type BuyinCollectionConfig = {
-  deliveryMode?: 'per-product-v1';
+  deliveryMode?: 'per-product-v1' | 'per-ranking-product-v2';
   industries: string;
   subcategories: string;
   productsPerTarget: number;
@@ -126,7 +126,7 @@ export function normalizeBuyinCollectionConfig(value: unknown): BuyinCollectionC
   const timeRanges: BuyinCollectionTimeRange[] = [...new Set(selectedRanges)];
   const sort = input.sort === '1' || input.sort === '2' ? input.sort : DEFAULT_BUYIN_COLLECTION_CONFIG.sort;
   return {
-    ...(input.deliveryMode === 'per-product-v1' ? { deliveryMode: 'per-product-v1' as const } : {}),
+    ...(input.deliveryMode === 'per-product-v1' || input.deliveryMode === 'per-ranking-product-v2' ? { deliveryMode: input.deliveryMode } : {}),
     industries: asLimitedText(input.industries, DEFAULT_BUYIN_COLLECTION_CONFIG.industries),
     subcategories: asLimitedText(input.subcategories, DEFAULT_BUYIN_COLLECTION_CONFIG.subcategories),
     productsPerTarget: asBoundedInteger(input.productsPerTarget, DEFAULT_BUYIN_COLLECTION_CONFIG.productsPerTarget, 1, 100),
@@ -301,7 +301,7 @@ async function queueBuyinCollectionRun(client: PoolClient, workspaceId: string, 
   const active = await client.query<{ id: string }>(`SELECT id FROM buyin_collection_runs WHERE workspace_id=$1 AND status = ANY($2::text[]) LIMIT 1 FOR UPDATE`, [workspaceId, ACTIVE_STATUSES]);
   if (active.rowCount) throw new Error('BUYIN_COLLECTION_ALREADY_RUNNING');
   requireBuyinCategory(baseConfig);
-  const config = { ...baseConfig, deliveryMode: 'per-product-v1' as const };
+  const config = { ...baseConfig, deliveryMode: 'per-ranking-product-v2' as const };
 
   const inserted = await client.query<RunDatabaseRow>(`INSERT INTO buyin_collection_runs(workspace_id,requested_by,trigger_source,source_mode,status,config)
     VALUES($1,$2,$3,'browser_legacy','queued',$4::jsonb)
@@ -418,7 +418,7 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
           ? await recordSkippedBuyinProduct(run.id, run.workspaceId, run.config, message)
           : await commitBuyinProduct(run.id, run.workspaceId, run.config, message);
         if (await isCollectionRunPaused(run.id)) throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
-        child.stdin.write(JSON.stringify({ type: 'ack', productId: receipt.productId }) + '\n');
+        child.stdin.write(JSON.stringify({ type: 'ack', productId: receipt.productId, rankingPeriod: receipt.rankingPeriod }) + '\n');
       }
     }
     const exitCode = await closed;
@@ -432,7 +432,11 @@ async function executeProductProcess(run: RunRow, executable: string, args: stri
     if (Number(finalRun?.importSummary?.skippedCount ?? 0) !== doneSkipped) throw new Error('BUYIN_SKIP_COUNT_MISMATCH');
     const pluginReady = pluginArchive ? (await reconcile()).ready : undefined;
     if (protocolError) throw protocolError;
-    const pluginPending = pluginReady === undefined ? 0 : Math.max(0, Number(finalRun?.importSummary?.committedVideos ?? 0) - pluginReady);
+    const expectedVideos = pluginArchive && run.config.deliveryMode === 'per-ranking-product-v2'
+      ? (await query<{ count: number }>(`SELECT count(DISTINCT (product_source_id, video_id))::int AS count
+          FROM buyin_collection_receipts CROSS JOIN LATERAL unnest(video_ids) AS ids(video_id) WHERE run_id=$1`, [run.id]))?.rows[0]?.count ?? 0
+      : Number(finalRun?.importSummary?.committedVideos ?? 0);
+    const pluginPending = pluginReady === undefined ? 0 : Math.max(0, expectedVideos - pluginReady);
     return { log, pluginPending, pluginReady };
   } catch (error) {
     uploadsStopped = true;
@@ -471,7 +475,7 @@ async function executeBuyinCollectionRunInternal(runId: string) {
     await updateRun(runId, { status: 'failed', errorMessage: 'BUYIN_OFFICIAL_EXECUTOR_NOT_CONFIGURED', finished: true });
     return;
   }
-  if (run.config.deliveryMode !== 'per-product-v1') {
+  if (!run.config.deliveryMode) {
     await updateRun(runId, { status: 'paused', errorMessage: '旧批量任务已保留，请结束后重新选择二级类目。' });
     return;
   }
@@ -582,7 +586,7 @@ export async function resumeBuyinCollectionRun(workspaceId: string, runId: strin
     const current = result?.rows[0] ? runFromRow(result.rows[0]) : undefined;
     if (!current) throw new Error('BUYIN_COLLECTION_RUN_NOT_FOUND');
     if (current.status !== 'paused') throw new Error('BUYIN_COLLECTION_NOT_PAUSED');
-    if (current.config.deliveryMode !== 'per-product-v1') throw new Error('BUYIN_LEGACY_RUN_REQUIRES_NEW_SELECTION');
+    if (!current.config.deliveryMode) throw new Error('BUYIN_LEGACY_RUN_REQUIRES_NEW_SELECTION');
     requireBuyinCategory(current.config);
     await assertCollectorAvailable(current.outputDirectory ? resolve(current.outputDirectory) : undefined);
     if (buyinPluginDownloadsEnabled()) requireAvailablePluginBrowser();
@@ -654,7 +658,7 @@ export async function getBuyinCollectionStatus(workspaceId: string) {
     enabled: collectorEnabled(), latestRun: runs[0] ?? null, schedule: normalizedSchedule,
     progress: {
       completedCount: completed,
-      totalCount: run?.config.productsPerTarget ?? 0,
+      totalCount: run ? run.config.productsPerTarget * (run.config.deliveryMode === 'per-ranking-product-v2' ? run.config.timeRanges.length : 1) : 0,
       nextStart: completed + 1,
       nextEnd: completed + 1,
     },
@@ -667,7 +671,7 @@ export async function saveBuyinCollectionSchedule(workspaceId: string, updatedBy
   const config = normalizeBuyinCollectionConfig(input.config);
   if (enabled) {
     requireBuyinCategory(config);
-    config.deliveryMode = 'per-product-v1';
+    config.deliveryMode = 'per-ranking-product-v2';
   }
   const nextRunAt = enabled ? nextShanghaiRun(dailyHour).toISOString() : null;
   const result = await query<ScheduleDatabaseRow>(`INSERT INTO buyin_collection_schedules(workspace_id,enabled,daily_hour,config,next_run_at,updated_by)
@@ -687,7 +691,7 @@ export async function dispatchDueBuyinCollectionSchedules() {
     const ids: string[] = [];
     for (const row of schedules.rows) {
       const schedule = scheduleFromRow(row);
-      let valid = schedule.config.deliveryMode === 'per-product-v1';
+      let valid = Boolean(schedule.config.deliveryMode);
       try { requireBuyinCategory(schedule.config); } catch { valid = false; }
       if (valid) {
         const actor = await client.query(`SELECT 1 FROM platform_administrators pa

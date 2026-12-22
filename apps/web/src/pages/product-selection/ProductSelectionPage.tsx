@@ -67,12 +67,15 @@ function collectionStatusLabel(overview: BuyinCollectionOverview | undefined) {
 
 function collectionProgressLabel(overview: BuyinCollectionOverview | undefined) {
   const run = overview?.latestRun;
-  if (!run || run.config.deliveryMode !== 'per-product-v1') return '';
+  if (!run || !run.config.deliveryMode) return '';
   const skipped = Number(run.importSummary?.skippedCount ?? 0);
   const playable = run.importSummary?.pluginReady;
   const periods = run.config.timeRanges.map((period) => period === '3' ? '近7天' : '近30天').join('、');
   const sortLabel = run.config.sort === '1' ? '新增播放量' : '新增结算金额';
-  return `已入库 ${Number(run.importSummary?.committedProducts ?? 0)}/${run.config.productsPerTarget} 条商品 · ${Number(run.importSummary?.committedVideos ?? 0)} 条视频资料${typeof playable === 'number' ? ` · ${playable} 条原视频已入库` : ''}${skipped ? ` · 已跳过 ${skipped} 条商品` : ''} · 口径 ${periods} · 作者 Lv${run.config.creatorLevel} · ${sortLabel}排序`;
+  const independent = run.config.deliveryMode === 'per-ranking-product-v2';
+  const total = run.config.productsPerTarget * (independent ? run.config.timeRanges.length : 1);
+  const unit = independent ? '个榜单条目' : '条商品';
+  return `已入库 ${Number(run.importSummary?.committedProducts ?? 0)}/${total} ${unit} · ${Number(run.importSummary?.committedVideos ?? 0)} 条视频资料${typeof playable === 'number' ? ` · ${playable} 条原视频已入库` : ''}${skipped ? ` · 已跳过 ${skipped} ${unit}` : ''} · 口径 ${periods} · 作者 Lv${run.config.creatorLevel} · ${sortLabel}排序`;
 }
 
 export interface ProductSelectionPageProps {
@@ -433,7 +436,7 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
   const collectionBlocked = collectionActive || collectionPaused;
   const startCollection = async () => {
     const run = collectionOverview?.latestRun;
-    const resumePausedRun = collectionPaused && run && run.config.deliveryMode === 'per-product-v1' && typeof collectionResume === 'function';
+    const resumePausedRun = collectionPaused && run && run.config.deliveryMode && typeof collectionResume === 'function';
     if (!resumePausedRun) {
       if (!collectionBlocked && collectionOverview?.canManage) { setCollectionError(''); setCollectionDialogOpen(true); }
       return;
@@ -478,7 +481,7 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
       const schedule = await collectionSaveSchedule({
         enabled: !collectionOverview.schedule?.enabled,
         dailyHour: collectionOverview.schedule?.dailyHour ?? 7,
-        config: collectionOverview.schedule?.config.deliveryMode === 'per-product-v1' ? collectionOverview.schedule.config : collectionOverview.latestRun?.config,
+        config: collectionOverview.schedule?.config.deliveryMode ? collectionOverview.schedule.config : collectionOverview.latestRun?.config,
       });
       setCollectionOverview((current) => current ? { ...current, schedule } : current);
       logOperation('buyin.collection.schedule', schedule.enabled ? 'enabled' : 'disabled');
@@ -529,7 +532,7 @@ export function ProductSelectionPage({ snapshotId, searchKeyword, selectedProduc
         onClick={() => setHistoryScope(historyOpen ? null : scope)}>历史视频补录<ChevronDown size={15} aria-hidden="true" /></button>}
       <BuyinBrowserLoginPanel key={`browser-${scope}`} role={auth?.status === 'authenticated' ? auth.session?.role : null} />
       <BuyinPluginDesktopPanel key={`plugin-desktop-${scope}`} role={auth?.status === 'authenticated' ? auth.session?.role : null} collectionActive={collectionActive} />
-      {canViewCollectionState && collectionOverview?.enabled && collectionOverview.canManage && <><button type="button" className="btn outline" onClick={toggleDailyCollection} disabled={collectionLoading || collectionBlocked || (!collectionOverview.schedule?.enabled && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1' && collectionOverview.schedule?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.schedule">{collectionOverview.schedule?.enabled ? '关闭每日采集' : '开启每日采集'}</button><button type="button" className="btn outline" onClick={pauseCollection} disabled={collectionLoading || !collectionPausable} data-testid="buyin.collection.pause">{collectionPaused ? '已暂停' : '暂停采集'}</button>{collectionPaused && <button type="button" className="btn outline" disabled={collectionLoading} onClick={endCollection}>结束任务</button>}<button type="button" className="btn primary" onClick={startCollection} disabled={collectionLoading || collectionActive || (collectionPaused && collectionOverview.latestRun?.config.deliveryMode !== 'per-product-v1')} data-testid="buyin.collection.start">{collectionActive ? '采集中' : collectionPaused ? '继续采集' : '立即采集'}</button></>}
+      {canViewCollectionState && collectionOverview?.enabled && collectionOverview.canManage && <><button type="button" className="btn outline" onClick={toggleDailyCollection} disabled={collectionLoading || collectionBlocked || (!collectionOverview.schedule?.enabled && !collectionOverview.latestRun?.config.deliveryMode && !collectionOverview.schedule?.config.deliveryMode)} data-testid="buyin.collection.schedule">{collectionOverview.schedule?.enabled ? '关闭每日采集' : '开启每日采集'}</button><button type="button" className="btn outline" onClick={pauseCollection} disabled={collectionLoading || !collectionPausable} data-testid="buyin.collection.pause">{collectionPaused ? '已暂停' : '暂停采集'}</button>{collectionPaused && <button type="button" className="btn outline" disabled={collectionLoading} onClick={endCollection}>结束任务</button>}<button type="button" className="btn primary" onClick={startCollection} disabled={collectionLoading || collectionActive || (collectionPaused && !collectionOverview.latestRun?.config.deliveryMode)} data-testid="buyin.collection.start">{collectionActive ? '采集中' : collectionPaused ? '继续采集' : '立即采集'}</button></>}
     </BuyinCollectionToolbar>}
     {canViewCollectionState && collectionError && <BuyinCollectionNotice title="采集操作未完成" message={collectionError} />}
     {canViewCollectionState && !collectionError && collectionOverview?.latestRun?.errorMessage && ['paused', 'failed', 'partial'].includes(collectionOverview.latestRun.status) && <BuyinCollectionNotice title={collectionPaused ? '采集已暂停，请查看错误详情后继续' : collectionOverview.latestRun.status === 'partial' ? '部分商品未完成采集' : '最近一次采集未完成'} message={collectionOverview.latestRun.errorMessage} />}

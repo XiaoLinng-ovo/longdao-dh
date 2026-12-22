@@ -1,7 +1,12 @@
 ARG NODE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_IMAGE}
 ENV APP_PROJECT_ROOT=/app PYTHONUNBUFFERED=1
-RUN apt-get update && apt-get install -y --no-install-recommends chromium chromium-driver xvfb x11vnc python3 python3-venv python3-pip ffmpeg fonts-noto-cjk fonts-liberation ca-certificates curl tini unzip build-essential libnss3 libatk-bridge2.0-0 libgtk-3-0 libgbm1 libasound2 libx11-6 libxext6 libxrender1 libxtst6 && rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates \
+    && sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends chromium chromium-driver xvfb x11vnc python3 python3-venv python3-pip ffmpeg fonts-noto-cjk fonts-liberation curl tini unzip build-essential libnss3 libatk-bridge2.0-0 libgtk-3-0 libgbm1 libasound2 libx11-6 libxext6 libxrender1 libxtst6 \
+    && rm -rf /var/lib/apt/lists/*
 ENV PYTHONUTF8=1
 WORKDIR /app
 COPY package.json package-lock.json ./

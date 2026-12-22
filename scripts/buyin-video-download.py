@@ -1,4 +1,4 @@
-"""Bounded HTTPX media download for the server-owned Douyin login browser."""
+"""Bounded HTTPX media downloads for Douyin and Buyin."""
 import ipaddress
 import json
 import os
@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlsplit
 
 MAX_BYTES = 250 * 1024 * 1024
 CDN_SUFFIXES = ("douyinvod.com", "bytecdn.cn", "byteimg.com")
+BUYIN_CDN_SUFFIXES = ("zjcdn.com", *CDN_SUFFIXES)
 FAKE_IP = ipaddress.ip_network("198.18.0.0/15")
 
 
@@ -18,12 +19,12 @@ class DownloadError(Exception):
     pass
 
 
-def target(value, resolver=socket.getaddrinfo):
+def target(value, resolver=socket.getaddrinfo, *, cdn_suffixes=CDN_SUFFIXES):
     parsed = urlsplit(value)
     host = (parsed.hostname or "").lower()
     if (parsed.scheme != "https" or parsed.username or parsed.password or parsed.fragment
             or parsed.port not in (None, 443) or not any(
-                host.endswith("." + suffix) or host == suffix for suffix in CDN_SUFFIXES)):
+                host.endswith("." + suffix) or host == suffix for suffix in cdn_suffixes)):
         raise DownloadError("MEDIA_HOST_REJECTED")
     addresses = [ipaddress.ip_address(item[4][0]) for item in resolver(host, 443, type=socket.SOCK_STREAM)]
     if not addresses:
@@ -36,12 +37,39 @@ def target(value, resolver=socket.getaddrinfo):
 
 
 def download(value, output, referer, agent, client, resolve_target=target, max_bytes=MAX_BYTES):
-    import httpx
     origin = urlsplit(referer)
     if origin.scheme != "https" or origin.hostname != "www.douyin.com" or origin.username or origin.password:
         raise DownloadError("MEDIA_REFERER_REJECTED")
+    return _download(value, output, referer, agent, client, resolve_target, max_bytes,
+                     extra_headers={"Origin": "https://www.douyin.com", "Range": "bytes=0-"})
+
+
+def download_buyin_media(value, output, agent, *, card_source=False, max_bytes=MAX_BYTES):
+    try:
+        import httpx
+    except ImportError:
+        raise DownloadError("MEDIA_DEPENDENCY_MISSING") from None
+    suffixes = ("zjcdn.com",) if card_source else BUYIN_CDN_SUFFIXES
+
+    def resolve_target(url):
+        return target(url, cdn_suffixes=suffixes)
+
+    try:
+        with httpx.Client(timeout=httpx.Timeout(30, connect=10), follow_redirects=False, trust_env=False) as client:
+            return _download(value, output, "https://buyin.jinritemai.com/", agent,
+                             client, resolve_target, max_bytes, extra_headers={})
+    except httpx.TimeoutException:
+        raise DownloadError("MEDIA_TIMEOUT") from None
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError) as error:
+        raise DownloadError("MEDIA_" + type(error).__name__.upper()) from None
+
+
+def _download(value, output, referer, agent, client, resolve_target, max_bytes, *, extra_headers):
+    import httpx
     deadline = time.monotonic() + 120
     for _ in range(6):
+        if time.monotonic() > deadline:
+            raise DownloadError("MEDIA_TIMEOUT")
         host, address = resolve_target(value)
         # Trusted TUN/Fake-IP networks require hostname routing for TLS. Only
         # that explicit mode uses the legacy hostname request; ordinary DNS is pinned.
@@ -50,8 +78,7 @@ def download(value, output, referer, agent, client, resolve_target=target, max_b
                         and ipaddress.ip_address(address) in FAKE_IP)
         pinned = httpx.URL(value) if fake_network else httpx.URL(value).copy_with(host=address)
         headers = {"Host": host, "Accept": "*/*", "Accept-Encoding": "identity",
-                   "Origin": "https://www.douyin.com", "Referer": referer,
-                   "Range": "bytes=0-", "User-Agent": agent}
+                   "Referer": referer, "User-Agent": agent, **extra_headers}
         with client.stream("GET", pinned, headers=headers,
                            extensions={"sni_hostname": host}) as response:
             if response.status_code in (301, 302, 303, 307, 308):

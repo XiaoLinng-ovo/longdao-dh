@@ -7,7 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const sha = value => createHash('sha256').update(value).digest('hex');
 export const RUNTIME_CONFIG_FILES = ['index.mjs', 'index.d.mts', 'keys.mjs', 'package.json'];
 export const BUYIN_RUNTIME_FILES = ['scripts/buyin-browser-login.py', 'scripts/buyin-single-product-collector.py',
-  'scripts/check-buyin-runtime.py', 'scripts/buyin-video-download.py', 'scripts/buyin-video-requirements.txt', '爬取抖音百应/buyin_hot_video.py'];
+  'scripts/buyin_memory.py', 'scripts/check-buyin-runtime.py', 'scripts/buyin-video-download.py',
+  'scripts/buyin-video-requirements.txt', '爬取抖音百应/buyin_hot_video.py'];
 export const BUYIN_DESKTOP_DEPLOY_FILES = ['scripts/deploy-buyin-plugin-desktop.mjs', 'deploy/buyin-plugin-desktop/Dockerfile', 'deploy/buyin-plugin-desktop/compose.yaml'];
 export async function hashFile(path) {
   const hash = createHash('sha256');

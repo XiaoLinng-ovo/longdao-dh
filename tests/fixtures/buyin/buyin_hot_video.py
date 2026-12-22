@@ -41,6 +41,7 @@ class Browser:
         return self
     def new_page(self): return self
     def goto(self, *args, **kwargs): pass
+    def bring_to_front(self): pass
     def close(self): pass
 
 def sync_playwright(): return nullcontext(Browser())
@@ -82,20 +83,13 @@ def fetch_product(context, product, args, page=None):
     detail = {"info": {"price": 19}, "videos": [{"content_id": video_id} for video_id in ids], "collection": {"source_exhausted": True, "total_videos": len(ids)}, "incomplete_first": product['product_id'] == '1', "broken": (out / 'fail-first').exists() and product['product_id'] == '1'}
     if hasattr(args, 'video_page_snapshot'):
         args.video_page_snapshot.update(product=product)
-    downloads = getattr(args, 'plugin_downloads', None)
-    sample = out / 'sample.mp4'
-    if downloads is not None and sample.is_file():
-        video_id = '7690847101840456063'
-        (downloads.verified / f'{video_id}.mp4').write_bytes(sample.read_bytes())
-        if downloads.on_verified is not None:
-            downloads.on_verified(product['product_id'], video_id)
     return detail
 
 def download_current_detail(page, args, snapshot, downloads, wanted):
     out = Path(args.out_dir).parent
     product_id = snapshot['product']['product_id']
     committed = load_json(out / 'committed.json') or []
-    if product_id not in committed:
+    if product_id not in committed and f'{args.time_range}:{product_id}' not in committed:
         raise RuntimeError('Download began before metadata acknowledgement')
     with (out / 'repair-attempts.jsonl').open('a', encoding='utf8') as evidence:
         evidence.write(json.dumps({'productId': product_id, 'ids': sorted(wanted)}) + '\n')
