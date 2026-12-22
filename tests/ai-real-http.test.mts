@@ -149,7 +149,7 @@ test('读取模型响应中断时保留已收到的 HTTP 状态和底层错误�
   });
 });
 
-test('gpt-6.1-sol uses the gateway default temperature for reference video analysis', async () => {
+test('参考视频分析默认省略 temperature，新模型和旧模型均使用网关默认值', async () => {
   const requests: Array<Record<string, unknown>> = [];
   await withHttpServer((req, res) => {
     let body = '';
@@ -165,16 +165,53 @@ test('gpt-6.1-sol uses the gateway default temperature for reference video analy
         : { choices: [{ message: { content: '{"scene":"test scene"}' } }] }));
     });
   }, async (baseUrl) => {
-    const model = 'gpt-6.1-sol';
-    const provider = new OpenAiCompatibleProvider({ baseUrl, apiKey: 'test-secret', model, maxRetries: 0 });
-    const result = await provider.generate({
-      workspaceId: 'ws-1', taskId: 'task-default-temperature', taskType: 'frame-analysis',
-      provider: 'openai-compatible', model, inputReferences: {}, parameters: {},
+    const models = ['gpt-6.1-sol', 'gpt-6.2-sol', 'new-model-alias'];
+    for (const model of models) {
+      const provider = new OpenAiCompatibleProvider({ baseUrl, apiKey: 'test-secret', model, maxRetries: 0 });
+      const result = await provider.generate({
+        workspaceId: 'ws-1', taskId: 'task-default-temperature', taskType: 'frame-analysis',
+        provider: 'openai-compatible', model, inputReferences: {}, parameters: { temperature: 0.7 },
+      });
+      assert.equal(result.status, 'succeeded', model);
+    }
+    assert.deepEqual(requests.map(payload => payload.model), models);
+    for (const payload of requests) assert.equal(Object.hasOwn(payload, 'temperature'), false);
+  });
+});
+
+test('只有适配器明确支持且显式配置有效值时才发送 temperature', async () => {
+  const requests: Array<Record<string, unknown>> = [];
+  await withHttpServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      requests.push(JSON.parse(body));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }));
     });
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].model, model);
-    assert.equal(Object.hasOwn(requests[0], 'temperature'), false);
-    assert.equal(result.status, 'succeeded');
+  }, async (baseUrl) => {
+    const cases = [
+      { config: { temperature: 0.7 }, expected: undefined },
+      { config: { supportsTemperature: false, temperature: 0.7 }, expected: undefined },
+      { config: { supportsTemperature: true }, expected: undefined },
+      { config: { supportsTemperature: true, temperature: Number.NaN }, expected: undefined },
+      { config: { supportsTemperature: true, temperature: 2.1 }, expected: undefined },
+      { config: { supportsTemperature: true, temperature: 0 }, expected: 0 },
+      { config: { supportsTemperature: true, temperature: 0.4 }, expected: 0.4 },
+    ];
+    for (const [index, { config, expected }] of cases.entries()) {
+      const model = 'sampler-fixture';
+      const provider = new OpenAiCompatibleProvider({ baseUrl, apiKey: 'test-secret', model, maxRetries: 0, ...config });
+      const result = await provider.generate({
+        workspaceId: 'ws-1', taskId: 'task-explicit-temperature', taskType: 'storyboard',
+        provider: 'openai-compatible', model, inputReferences: {}, parameters: {},
+      });
+      assert.equal(result.status, 'succeeded');
+      assert.equal(Object.hasOwn(requests[index], 'temperature'), expected !== undefined);
+      assert.equal(requests[index].temperature, expected);
+    }
+    assert.equal(requests.length, cases.length);
   });
 });
 
@@ -257,7 +294,7 @@ test('OpenAI 兼容 Provider 真实发起 HTTP 请求并解析结构化输出', 
     assert.equal(captured[0].auth, 'Bearer sk-real-test');
     const payload = JSON.parse(captured[0].body);
     assert.equal(payload.model, 'fake-model-a');
-    assert.equal(payload.temperature, 0.7);
+    assert.equal(Object.hasOwn(payload, 'temperature'), false);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

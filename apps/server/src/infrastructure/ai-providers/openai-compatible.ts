@@ -20,6 +20,9 @@ export type OpenAiCompatibleConfig = {
   identity?: AiSourceIdentity;
   nativeVideoPolicy?: ReferenceVideoPolicy;
   structuredOutputMode?: StructuredOutputMode;
+  // Set only for connections whose active model and mode support custom sampling.
+  supportsTemperature?: boolean;
+  temperature?: number;
 };
 
 type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } }
@@ -158,6 +161,10 @@ export class OpenAiCompatibleProvider implements AiProvider {
         ? { type: 'json_schema', json_schema: { name: contract.name, strict: true, schema: contract.schema } }
         : { type: 'json_object' }
       : undefined;
+    const configuredTemperature = this.config.temperature;
+    const temperature = this.config.supportsTemperature === true && typeof configuredTemperature === 'number'
+      && Number.isFinite(configuredTemperature) && configuredTemperature >= 0 && configuredTemperature <= 2
+      ? configuredTemperature : undefined;
     const policy = analysisRequestPolicy(input.taskType, input.parameters);
     const maxRetries = Math.max(0, Math.min(this.config.maxRetries ?? 2, policy?.maxRetries ?? 5));
     const timeoutMs = Math.max(5_000, Math.min(this.config.timeoutMs ?? policy?.timeoutMs ?? 120_000, policy?.timeoutMs ?? Infinity));
@@ -182,8 +189,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
             body: JSON.stringify({
               model: this.config.model,
               messages,
-              // Let this reasoning model use its gateway default.
-              ...(this.config.model === 'gpt-6.1-sol' ? {} : { temperature: 0.7 }),
+              ...(temperature === undefined ? {} : { temperature }),
               ...(responseFormat ? { response_format: responseFormat } : {}),
             }),
             signal,
