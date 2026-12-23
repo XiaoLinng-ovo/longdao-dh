@@ -6,6 +6,7 @@
 
 | 文档 | 用途 |
 | --- | --- |
+| [零基础用户操作手册](user-operation-manual.md) | 注册、加入企业、选品、创作、素材管理和常见问题（有步骤截图） |
 | [commerce-multi-tenant-proposal-2026-11-20.md](commerce-multi-tenant-proposal-2026-11-20.md) | 智能带货多企业设计主方案：企业成员、商品素材与裂变任务隔离、固定 AI 网关、企业 key 与共享语音；尚未实施 |
 | `development-task-board.md` | 当前开发任务看板，随开发进度实时更新 |
 | `implementation-roadmap.md` | 原始实现规划和当前执行计划 |

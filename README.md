@@ -585,6 +585,8 @@ docker compose -f deploy/local-linux/compose.yaml down
 
 ## 相关文档
 
+- [零基础用户操作手册](docs/user-operation-manual.md)
+
 - [源码交付与独立部署](docs/source-distribution.md)
 - [Server 模式开发说明](docs/server-mode-development.md)
 - [本地 PostgreSQL 快速启动](docs/local-postgres-quickstart.md)
