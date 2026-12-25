@@ -16,7 +16,7 @@ export { pluginBrowserEndpoint } from './buyin-plugin-browser.js';
 const ACTIVE_STATUSES = ['queued', 'running', 'importing', 'paused'] as const;
 const INTERRUPTED_STATUSES = ['queued', 'running', 'importing'] as const;
 const MAX_LOG_LENGTH = 16_000;
-const DEFAULT_TIMEOUT_MS = 90 * 60_000;
+const DEFAULT_TIMEOUT_MS = 12 * 60 * 60_000;
 const PLUGIN_UPLOAD_CONCURRENCY = 2;
 const MAX_PENDING_PLUGIN_UPLOADS = 8;
 const activeCollectorChildren = new Map<string, ChildProcess>();
@@ -159,8 +159,8 @@ function collectorRunsRoot() {
   return resolve(process.env.BUYIN_COLLECTOR_RUNS_DIR?.trim() || 'incoming/buyin-collector');
 }
 
-function collectorTimeoutMs() {
-  const value = Number(process.env.BUYIN_COLLECTOR_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS);
+export function collectorTimeoutMs(env: NodeJS.ProcessEnv = process.env) {
+  const value = Number(env.BUYIN_COLLECTOR_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS);
   return Number.isFinite(value) && value >= 60_000 && value <= 12 * 60 * 60_000 ? value : DEFAULT_TIMEOUT_MS;
 }
 

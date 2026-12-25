@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import {
   DEFAULT_BUYIN_COLLECTION_CONFIG,
+  collectorTimeoutMs,
   nextShanghaiRun,
   normalizeBuyinCollectionConfig,
   readBuyinVideoArchiveConfig,
@@ -128,4 +129,10 @@ test('classifies Playwright driver OOM and caps the collector driver heap', () =
   assert.equal(inherits.MALLOC_ARENA_MAX, '4');
   const explicit = buyinCollectorChildEnv({ NODE_OPTIONS: '--max-old-space-size=1024' });
   assert.equal(explicit.NODE_OPTIONS, '--max-old-space-size=1024');
+});
+
+test('single collection defaults to 12 hours and respects valid explicit overrides', () => {
+  assert.equal(collectorTimeoutMs({}), 43_200_000);
+  assert.equal(collectorTimeoutMs({ BUYIN_COLLECTOR_TIMEOUT_MS: 'invalid' }), 43_200_000);
+  assert.equal(collectorTimeoutMs({ BUYIN_COLLECTOR_TIMEOUT_MS: '5400000' }), 5_400_000);
 });
