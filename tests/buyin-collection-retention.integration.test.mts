@@ -11,7 +11,7 @@ import { BUYIN_RETENTION_MS, cleanupExpiredBuyinCollections } from '../apps/serv
 import { searchImportedProducts } from '../apps/server/src/modules/product-selection/providers/imported-product-store.ts';
 import { rankingBundle, rankingConfig } from './buyin-product-delivery.test.mts';
 
-test('batch timestamps survive industry rescoring; expiry keeps recollected products and protects references', { skip: !process.env.DATABASE_URL }, async () => {
+test('retained products participate in combined industry scoring without renewing batch timestamps or expiry', { skip: !process.env.DATABASE_URL }, async () => {
   const dispose = await billingTestDatabase();
   const directory = await mkdtemp(join(tmpdir(), 'buyin-retention-'));
   const previousDirectory = process.env.BUYIN_COLLECTOR_RUNS_DIR;
@@ -33,7 +33,7 @@ test('batch timestamps survive industry rescoring; expiry keeps recollected prod
         VALUES($1,$2,'manual','running',$3,$4,$5)`, [id, workspace, config, time, path]);
       for (const product of products) {
         const input = rankingBundle(product, period);
-        Object.assign(input.periods[0].product, { '近月结算金额': '1468662.33', '总结算金额': '1468662.33', '近周占比': '0.5', '总播放量': '2500000', '类目结算金额': '100000' });
+        Object.assign(input.periods[0].product, { '近月结算金额': '1468662.33', '总结算金额': '1468662.33', '近周占比': '0.5', '总播放量': product === '104' ? '100000' : '2500000', '类目结算金额': '100000' });
         await commitBuyinProduct(id, workspace, config, input);
       }
       await query("UPDATE buyin_collection_runs SET status='succeeded',finished_at=$2 WHERE id=$1", [id, time]);
@@ -59,10 +59,15 @@ test('batch timestamps survive industry rescoring; expiry keeps recollected prod
     assert.deepEqual(Object.keys(after).sort(), ['101', '102', '103', '104', '105']);
     assert.equal(after['101'].metadata.collectionRunId, old.id);
     assert.equal(after['101'].metadata.collectionBatchAt, first.toISOString());
-    assert.equal(before['101'].metadata.scoringUpdatedAt, after['101'].metadata.scoringUpdatedAt);
+    assert.notEqual(before['101'].metadata.scoringUpdatedAt, after['101'].metadata.scoringUpdatedAt);
+    assert.equal(after['101'].metadata.scoringUpdatedAt, after['102'].metadata.scoringUpdatedAt);
+    assert.equal(after['101'].metadata.scoringScope, 'industry');
     assert.notEqual(before['101'].score, null);
-    assert.equal(before['101'].score, after['101'].score);
-    assert.notEqual(after['101'].metadata.scoringUpdatedAt, after['102'].metadata.scoringUpdatedAt);
+    assert.equal(before['101'].metrics.categoryEfficiencyRank, 1);
+    assert.equal(after['104'].metrics.categoryEfficiencyRank, 1);
+    assert.equal(after['101'].metrics.categoryEfficiencyRank, 2);
+    assert.notEqual(before['101'].score, after['101'].score);
+    assert.equal(after['102'].metrics.categoryEfficiencyRank, 3);
     for (const id of ['102', '103', '104']) {
       assert.equal(after[id].metadata.collectionRunId, recent.id);
       assert.equal(after[id].metadata.collectionBatchAt, second.toISOString());
@@ -78,7 +83,12 @@ test('batch timestamps survive industry rescoring; expiry keeps recollected prod
     assert.equal(swept.products, 1);
     assert.equal(swept.videos, 1);
     assert.equal(swept.runs, 2);
-    assert.deepEqual(Object.keys(await catalogue('7d')).sort(), ['102', '103', '104']);
+    const remaining = await catalogue('7d');
+    assert.deepEqual(Object.keys(remaining).sort(), ['102', '103', '104']);
+    assert.equal(remaining['102'].metrics.categoryEfficiencyRank, 2);
+    assert.equal(remaining['104'].metrics.categoryEfficiencyRank, 1);
+    assert.equal(remaining['102'].metadata.collectionBatchAt, second.toISOString());
+    assert.notEqual(remaining['102'].metadata.scoringUpdatedAt, after['102'].metadata.scoringUpdatedAt);
     assert.deepEqual(Object.keys(await catalogue('30d')), []);
     assert.equal((await catalogue())['104'].metadata.collectionRunId, recent.id);
     const archived = await query(`SELECT p.status, v.metadata->>'archivedAt' AS archived

@@ -390,7 +390,7 @@ export function ProductGrid({
             <div title="行业内效率排名的评分，综合分权重40%"><small>千次播放结算得分</small><b>{scoringMetrics.efficiencyScore}</b></div>
           </div>
           {batchTime && <p className="product-scoring-updated" title="最近一次实际采到此商品的批次；北京时间">采集批次时间：<time dateTime={batchTime.iso}>{batchTime.text}</time></p>}
-          <p className="product-scoring-updated" title="评分基准更新时间，不代表此商品被重新采集；北京时间">评分更新时间：{scoreTime ? <time dateTime={scoreTime.iso}>{scoreTime.text}</time> : '暂无'}</p>
+          <p className="product-scoring-updated" title="未过期商品的行业评分重算时间，不代表此商品被重新采集或延长保留期；北京时间">评分更新时间：{scoreTime ? <time dateTime={scoreTime.iso}>{scoreTime.text}</time> : '暂无'}</p>
         </div>
       </article>;
     })}</div>}
