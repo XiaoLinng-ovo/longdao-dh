@@ -20,6 +20,7 @@ import { cleanupExpiredAuditLogs } from '../modules/settings/security.js';
 import { isDatabaseConfigured, query } from '../infrastructure/postgres.js';
 import { dispatchFissionBatches } from '../modules/fission-batches.js';
 import {scanGenerationAnomalies} from '../modules/generation-anomalies.js';
+import { cleanupExpiredBuyinCollections } from '../modules/buyin-collection-retention.js';
 import { dispatchDueBuyinCollectionSchedules, recoverInterruptedBuyinCollectionRuns, stopBuyinCollectionProcesses } from '../modules/buyin-collection.js';
 import { PaymentService } from '../modules/billing/payments.js';
 import { recoverReconciliations } from '../modules/billing/reconciliation.js';
@@ -93,6 +94,25 @@ function scheduleCredentialRefresh() {
   sweep();
   credentialRefreshTimer = setInterval(sweep, 10 * 60_000);
   credentialRefreshTimer.unref?.();
+}
+
+let buyinRetentionTimer: NodeJS.Timeout | undefined;
+
+function scheduleBuyinRetentionCleanup() {
+  let working = false;
+  const sweep = () => {
+    if (working) return;
+    working = true;
+    trackScheduledWork(cleanupExpiredBuyinCollections()
+      .then(result => {
+        if (Object.values(result).some(Boolean)) console.info('[buyin-retention]', result);
+      })
+      .catch(error => logScheduledFailure('buyin-retention', error))
+      .finally(() => { working = false; }));
+  };
+  sweep();
+  buyinRetentionTimer = setInterval(sweep, 60 * 60_000);
+  buyinRetentionTimer.unref?.();
 }
 
 let auditRetentionTimer: NodeJS.Timeout | undefined;
@@ -210,6 +230,7 @@ export function registerWorkers() {
   scheduleGenerationTimeoutSweep();
   scheduleCredentialRefresh();
   scheduleAuditRetentionCleanup();
+  scheduleBuyinRetentionCleanup();
   scheduleBuyinCollectionRuns();
 
   if (!isRedisConfigured()) {
@@ -302,6 +323,7 @@ export function stopWorkers() {
     clearInterval(buyinCollectionTimer);
     buyinCollectionTimer = undefined;
   }
+  if (buyinRetentionTimer) { clearInterval(buyinRetentionTimer); buyinRetentionTimer = undefined; }
   return Promise.allSettled([...scheduledWork]);
 }
 

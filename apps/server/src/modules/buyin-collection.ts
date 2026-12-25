@@ -155,7 +155,7 @@ function collectorEnabled() {
   return process.env.BUYIN_COLLECTOR_ENABLED?.trim().toLowerCase() === 'true';
 }
 
-function collectorRunsRoot() {
+export function collectorRunsRoot() {
   return resolve(process.env.BUYIN_COLLECTOR_RUNS_DIR?.trim() || 'incoming/buyin-collector');
 }
 

@@ -98,7 +98,7 @@ export async function upsertProduct(
      ON CONFLICT (workspace_id, external_platform, external_id)
      DO UPDATE SET title = EXCLUDED.title,
                    category_path = EXCLUDED.category_path,
-                   metadata = products.metadata || EXCLUDED.metadata ||
+                   metadata = (products.metadata - 'collectionRetainedForReference') || EXCLUDED.metadata ||
                      CASE WHEN EXCLUDED.metadata ? 'csvPeriods' THEN jsonb_build_object('csvPeriods',
                        COALESCE(products.metadata->'csvPeriods','{}'::jsonb) || (EXCLUDED.metadata->'csvPeriods')) ELSE '{}'::jsonb END,
                    status = 'active',

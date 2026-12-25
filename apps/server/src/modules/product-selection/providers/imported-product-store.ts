@@ -441,6 +441,51 @@ async function isImportedCollectionActive(workspaceId: string): Promise<boolean>
   return result?.rows[0]?.cleared === true;
 }
 
+/** Score a real collection against its original peers, not the latest mixture of batches. */
+async function scoreCollectedBatches(client: PoolClient, rows: ImportedRow[], workspaceId: string) {
+  const batchKey = (row: ImportedRow) => `${row.metadata.collectionRunId}:${row.metadata.dataPeriod}`;
+  const tracked = rows.filter(row => row.metadata.collectionFormat === 'buyin-csv-v1' && typeof row.metadata.collectionRunId === 'string');
+  const runIds = [...new Set(tracked.map(row => String(row.metadata.collectionRunId)))];
+  const workspaceIds = [...new Set([workspaceId, ...tracked.map(row => String(row.metadata.sharedCatalogueWorkspaceId ?? workspaceId))])];
+  const history = runIds.length ? await client.query<{ run_id: string; data_period: string; source_product_id: string; product: JsonObject; collected_at: Date }>(`
+    SELECT s.run_id,s.data_period,s.source_product_id,s.product,s.collected_at FROM buyin_collection_snapshots s
+    JOIN buyin_collection_runs r ON r.id=s.run_id
+    WHERE s.run_id::text=ANY($1::text[]) AND r.workspace_id::text=ANY($2::text[])`, [runIds, workspaceIds]) : { rows: [] };
+  const groups = new Map<string, typeof history.rows>();
+  for (const entry of history.rows) {
+    const key = `${entry.run_id}:${entry.data_period}`;
+    const group = groups.get(key) ?? [];
+    group.push(entry);
+    groups.set(key, group);
+  }
+  const scores = new Map<string, ProductSelectionProduct>();
+  for (const [key, entries] of groups) {
+    const products = entries.map(entry => {
+      const metadata = asObject(entry.product.metadata);
+      return importedRowToProduct({ id: entry.source_product_id, externalId: `doubao-baiying:csv:${entry.source_product_id}`,
+        title: asString(entry.product.title), categoryPath: [asString(metadata.primaryCategoryName), asString(metadata.secondaryCategoryName)].filter(Boolean),
+        metadata, metrics: asObject(entry.product.metrics) }, workspaceId);
+    });
+    const latestInput = new Date(Math.max(...entries.map(entry => entry.collected_at.getTime()))).toISOString();
+    for (const product of snapshotProductScores(products, undefined, { now: () => latestInput }).products) {
+      scores.set(`${key}:${product.id}`, product);
+    }
+  }
+  const byId = new Map<string, ProductSelectionProduct>();
+  for (const row of tracked) {
+    const product = importedRowToProduct(row, workspaceId);
+    const scored = scores.get(`${batchKey(row)}:${product.id}`);
+    if (!scored) continue; // Legacy runs may predate retained observations.
+    byId.set(product.id, { ...product, score: scored.score, metrics: { ...product.metrics,
+      score: scored.score, categoryEfficiencyRank: scored.metrics.categoryEfficiencyRank,
+      categorySettlementPerThousandPlays: scored.metrics.categorySettlementPerThousandPlays },
+      metadata: { ...product.metadata, scoring: scored.metadata.scoring, missingFields: scored.metadata.missingFields,
+        dataQuality: scored.metadata.dataQuality, scoringUpdatedAt: scored.metadata.scoringUpdatedAt,
+        scoringVersion: scored.metadata.scoringVersion, scoringScope: 'collection-batch', scoringIndustry: scored.metadata.scoringIndustry } });
+  }
+  return byId;
+}
+
 export async function searchImportedProducts(input: ProductSelectionFilters): Promise<ProductSelectionSearchResult | null> {
   if (!isDatabaseConfigured()) return null;
   // The web client uses API period codes; snapshots and score caches use display labels.
@@ -458,11 +503,13 @@ export async function searchImportedProducts(input: ProductSelectionFilters): Pr
       'SELECT values FROM commerce.workspace_settings WHERE workspace_id=$1 AND section=$2',
       [input.workspaceId, scoreSection],
     );
-    const result = snapshotProductScores(rows.map((row) => importedRowToProduct(row, input.workspaceId)), saved.rows[0]?.values);
+    const batchScores = await scoreCollectedBatches(client, rows, input.workspaceId);
+    const result = snapshotProductScores(rows.map((row) => importedRowToProduct(row, input.workspaceId))
+      .filter(product => !batchScores.has(product.id)), saved.rows[0]?.values);
     if (result.changed) await client.query(`INSERT INTO commerce.workspace_settings(workspace_id,section,values) VALUES($1,$2,$3::jsonb)
       ON CONFLICT(workspace_id,section) DO UPDATE SET values=EXCLUDED.values,updated_at=now()`,
     [input.workspaceId, scoreSection, JSON.stringify(result.snapshot)]);
-    return { rows, scored: result.products, hasImportedRows, hasModeRows };
+    return { rows, scored: [...result.products, ...batchScores.values()], hasImportedRows, hasModeRows };
   });
   if (!hasImportedRows && !await isImportedCollectionActive(input.workspaceId)) return null;
   const keyword = input.keyword?.trim().toLowerCase();

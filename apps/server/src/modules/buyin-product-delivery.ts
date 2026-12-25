@@ -63,7 +63,7 @@ export async function commitBuyinProduct(runId: string, workspaceId: string, con
   const hash = createHash('sha256').update(JSON.stringify(bundle)).digest('hex');
   return withTransaction(async (client) => {
     // Pause/cancel and product delivery serialize on the run row.
-    const run = await client.query<{ status: string; summary: { skippedProducts?: SkippedProduct[] } | null }>('SELECT status,import_summary AS summary FROM buyin_collection_runs WHERE id=$1 AND workspace_id=$2 FOR UPDATE', [runId, workspaceId]);
+    const run = await client.query<{ status: string; batchAt: Date; summary: { skippedProducts?: SkippedProduct[] } | null }>('SELECT status,COALESCE(started_at,created_at) AS "batchAt",import_summary AS summary FROM buyin_collection_runs WHERE id=$1 AND workspace_id=$2 FOR UPDATE', [runId, workspaceId]);
     if (run.rows[0]?.status !== 'running') throw new Error('BUYIN_COLLECTION_NOT_RUNNING');
     const skipped = (run.rows[0].summary?.skippedProducts ?? []).filter(row => row.rankingPeriod === bundle.rankingPeriod);
     if (skipped.some(row => row.productId === bundle.productId)) throw new Error('BUYIN_ALREADY_SKIPPED');
@@ -77,7 +77,7 @@ export async function commitBuyinProduct(runId: string, workspaceId: string, con
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`buyin-video-archive:${workspaceId}`]);
     const videoIds = new Set<string>();
     for (const period of bundle.periods) {
-      await importBuyinCsv({ client, workspaceId, collectionRunId: runId, replace: false,
+      await importBuyinCsv({ client, workspaceId, collectionRunId: runId, collectionBatchAt: run.rows[0].batchAt.toISOString(), replace: false,
         productsFile: 'stream:product', videosFile: 'stream:videos', dataPeriod: period.timeRange === '3' ? '近7天' : '近30天',
         rows: { products: [period.product], videos: period.videos, confirmedEmpty: period.sourceExhausted && period.totalVideos === 0 } });
       for (const video of period.videos) videoIds.add(video['视频ID']);

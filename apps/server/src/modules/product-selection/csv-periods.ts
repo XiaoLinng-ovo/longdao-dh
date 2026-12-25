@@ -40,13 +40,13 @@ export function projectCsvProduct<T extends ProductRow>(row: T, period?: string)
   const snapshot = object(object(row.metadata.csvPeriods)[period]);
   if (!Object.keys(snapshot).length) return row.metadata.dataPeriod === period && !row.metadata.csvPeriods ? row : null;
   return { ...row, title: String(snapshot.title ?? row.title), metrics: object(snapshot.metrics),
-    metadata: { ...row.metadata, ...object(snapshot.metadata), csvPeriods: row.metadata.csvPeriods } };
+    metadata: { ...row.metadata, collectionRunId: null, collectionBatchAt: null, ...object(snapshot.metadata), csvPeriods: row.metadata.csvPeriods } };
 }
 
 // Only collected values belong to a period. Download, review and authorization state belong to shared media.
 const videoFields = [
   'collectionFormat', 'importedFrom', 'importedAt', 'dataPeriod', 'collectionPeriodDays',
-  'collectionBatchId', 'collectionSourceFiles', 'sourceVideoId', 'sourceProductId',
+  'collectionBatchId', 'collectionRunId', 'collectionBatchAt', 'collectionSourceFiles', 'sourceVideoId', 'sourceProductId',
   'productName', 'productUrl', 'categoryPath', 'coverUrl', 'creatorLevelRaw', 'creatorFollowers',
   'creatorRegion', 'publishedAt', 'likes', 'comments', 'shares', 'salesCountRaw',
   'settlementAmountRaw', 'conversionRateRaw', 'conversionRateExact', 'clickThroughRate',
@@ -65,5 +65,5 @@ export function projectCsvVideo<T extends VideoRow>(row: T, period?: string): T 
   if (!Object.keys(snapshot).length) return metadata.dataPeriod === period && !metadata.csvPeriods ? row : null;
   return { ...row, title: String(snapshot.title), creatorName: snapshot.creatorName as string | null,
     views: Number(snapshot.views), conversionRate: Number(snapshot.conversionRate), durationSeconds: Number(snapshot.durationSeconds),
-    metadata: { ...metadata, ...object(snapshot.metadata), csvPeriods: metadata.csvPeriods } };
+    metadata: { ...metadata, collectionRunId: null, collectionBatchAt: null, ...object(snapshot.metadata), csvPeriods: metadata.csvPeriods } };
 }

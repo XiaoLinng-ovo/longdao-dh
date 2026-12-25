@@ -323,7 +323,7 @@ describe('ProductGrid lower-bound scoring estimates', () => {
 const referenceProduct = {
   id: 'reference-row', name: '截图布局商品', category: '食品饮料', subcategory: '方便食品', leafCategory: '方便面',
   price: 79, gmv: 416000, sales: 5266, settlement: 341000, commissionRate: 5.1, growth: 8.9, conversionRate: 4.9, score: 66.5,
-  metadata: { brand: '示例品牌', rank: 2, recentMonthSettlementWan: 300, scoringUpdatedAt: '2026-10-16T01:02:03.000Z', scoringIndustry: '食品饮料',
+  metadata: { brand: '示例品牌', rank: 2, recentMonthSettlementWan: 300, collectionBatchAt: '2026-10-15T03:04:05.000Z', collectionRunId: 'batch-one', scoringUpdatedAt: '2026-10-16T01:02:03.000Z', scoringIndustry: '食品饮料',
     rawCollection: { periodMetrics: { '7d': { settlement: '¥195万' }, '30d': { settlement: '300万元' } } },
     scoring: { recentWeekShare: 0.65, recentWeekShareScore: 100, categorySettlementPerThousandPlays: 200, categoryEfficiencyRank: 11, categoryEfficiencyScore: 50 } },
 };
@@ -404,6 +404,8 @@ describe('ProductGrid reference-style rows', () => {
     expect(within(dialog).getByText('GMV（估算）').parentElement).toHaveTextContent('GMV（估算）41.6万元');
     expect(within(dialog).getByText('加权综合得分').parentElement).toHaveTextContent('加权综合得分66.5');
     expect(within(dialog).getByText('行业内效率排名').parentElement).toHaveTextContent('第11名');
+    expect(within(dialog).getByText('采集批次时间（北京时间）').parentElement).toHaveTextContent('2026-10-15 11:04:05');
+    expect(within(dialog).getByText('采集批次 ID').parentElement).toHaveTextContent('batch-one');
     expect(within(dialog).getByText('评分更新时间（北京时间）').parentElement).toHaveTextContent('2026-10-16 09:02:03');
   });
 

@@ -140,8 +140,7 @@ function formatNumber(value: number, maximumFractionDigits = 1) {
   return value.toLocaleString('zh-CN', { maximumFractionDigits });
 }
 
-function scoringUpdatedAt(product: Product) {
-  const value = product.metadata?.scoringUpdatedAt;
+function beijingTimestamp(value: unknown) {
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return null;
   const parts = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit',
     day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(value));
@@ -241,7 +240,8 @@ function ProductDetailDialog({ product, selectionMode, period, onClose }: { prod
             <DetailField label="商品ID" value={firstValue(metadata.productId, rawCollection.productId, product.id)} />
             <DetailField label="数据范围" value={metadata.sharedCatalogueWorkspaceId ? '平台共享商品库' : '当前工作空间数据'} />
             <DetailField label="数据来源" value={product.source ?? metadata.platform ?? rawCollection.platform} />
-            <DetailField label="采集时间" value={metadata.collectedAt ?? rawCollection.collectedAt} />
+            <DetailField label="采集批次时间（北京时间）" value={beijingTimestamp(metadata.collectionBatchAt ?? metadata.collectedAt)?.text} />
+            {typeof metadata.collectionRunId === 'string' && <DetailField label="采集批次 ID" value={metadata.collectionRunId} />}
             <DetailField label="统计窗口" value={period} />
             <DetailField label="可信状态" title={getScoreTitle(product)} value={getDataConfidence(product)} />
             <DetailField label="GMV口径" value={metadata.gmvCalculationMode === 'settlement_div_commission_estimate' ? '按结算金额与佣金率估算，非平台成交GMV' : '来源统计口径'} />
@@ -257,7 +257,7 @@ function ProductDetailDialog({ product, selectionMode, period, onClose }: { prod
             <DetailField label="结算金额" title={formatCny(product.settlement, false)} value={formatMoney(product.settlement, firstValue(metadata.settlementAmountRaw, rawCollection.settlementAmountRaw))} />
             <DetailField label="佣金率" value={displayMetric(product.commissionRate, firstValue(metadata.commissionRateRaw, rawCollection.commissionRateRaw), '%')} />
             <DetailField label="行业内效率排名" value={getScoringMetrics(product).rank} />
-            <DetailField label="评分更新时间（北京时间）" value={scoringUpdatedAt(product)?.text ?? '暂无'} />
+            <DetailField label="评分更新时间（北京时间）" value={beijingTimestamp(product.metadata?.scoringUpdatedAt)?.text ?? '暂无'} />
           </div></section>
           {SHOW_COLLECTION_DIAGNOSTICS && isCreatorCollection && <section><h4>本次达人采集</h4><div className="product-detail-fields">
             <DetailField label="统计周期" value={metadata.dataPeriod} />
@@ -351,7 +351,8 @@ export function ProductGrid({
       const { metadata, rawCollection } = getCollections(product);
       const collectedText = (value: string) => value === '-' ? '待补数据' : value;
       const scoringMetrics = getScoringMetrics(product);
-      const scoreTime = scoringUpdatedAt(product);
+      const batchTime = beijingTimestamp(product.metadata?.collectionBatchAt ?? product.metadata?.collectedAt);
+      const scoreTime = beijingTimestamp(product.metadata?.scoringUpdatedAt);
       const brand = getProductValue(product, 'brand', 'brandName');
       const categoryLabel = [product.category, product.subcategory, product.leafCategory].filter(Boolean).join(' · ');
       return <article
@@ -388,7 +389,8 @@ export function ProductGrid({
             <div title={`所属行业：${displayRaw(metadata.scoringIndustry ?? product.category)}；按行业完整商品库的千次播放结算效率排名，搜索、筛选和翻页不改变名次；缺少效率数据不参与排名`}><small>行业内效率排名</small><b>{scoringMetrics.rank}</b></div>
             <div title="行业内效率排名的评分，综合分权重40%"><small>千次播放结算得分</small><b>{scoringMetrics.efficiencyScore}</b></div>
           </div>
-          <p className="product-scoring-updated" title="仅采集数据或评分基准更新时重新计算；北京时间">评分更新时间：{scoreTime ? <time dateTime={scoreTime.iso}>{scoreTime.text}</time> : '暂无'}</p>
+          {batchTime && <p className="product-scoring-updated" title="最近一次实际采到此商品的批次；北京时间">采集批次时间：<time dateTime={batchTime.iso}>{batchTime.text}</time></p>}
+          <p className="product-scoring-updated" title="评分基准更新时间，不代表此商品被重新采集；北京时间">评分更新时间：{scoreTime ? <time dateTime={scoreTime.iso}>{scoreTime.text}</time> : '暂无'}</p>
         </div>
       </article>;
     })}</div>}
